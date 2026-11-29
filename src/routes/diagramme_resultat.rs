@@ -358,6 +358,16 @@ pub(super) async fn page(
     ctx.insert("saisie".into(), json!(saisie));
     ctx.insert("reference_libelle".into(), json!(reference_libelle));
     ctx.insert("reference_vide".into(), json!(reference.values().all(Option::is_none)));
+    // Retour du bouton « moyennes nationales » : les cases remplies.
+    if let Some(liste) = query.get("remplies") {
+        let cases: Vec<&str> = liste
+            .split(',')
+            .filter_map(|k| CASES.iter().find(|c| c.cle == k))
+            .map(|c| c.libelle)
+            .collect();
+        ctx.insert("remplies".into(), json!(cases));
+    }
+    ctx.insert("moyennes_source".into(), json!(moyennes_source(&session.type_elevage)));
     // Retour d'un import de tableur : les cases reconnues.
     if let Some(liste) = query.get("importees") {
         let cases: Vec<&str> = liste
@@ -412,6 +422,80 @@ pub(super) async fn enregistrer_reference(
         "/diagramme-resultat?debut={}&fin={}&comparer=reference",
         retour("debut"),
         retour("fin")
+    );
+    Ok(Redirect::to(&url).into_response())
+}
+
+/// Marge sur coût alimentaire et renouvellement des naisseurs-engraisseurs
+/// publiée par l'IFIP (indicateur de marge mensuel, article du 09/11/2026 :
+/// « 1 771 € par truie présente et par an » en octobre 2026). Le détail en €
+/// (produits, aliment, renouvellement) est réservé aux abonnés : il n'est
+/// pas repris.
+const MARGE_IFIP: (f64, &str) = (1771.0, "marge IFIP octobre 2026");
+
+/// D'où viennent les moyennes nationales proposées pour cette orientation.
+fn moyennes_source(type_elevage: &str) -> String {
+    if type_elevage == "naisseur_engraisseur" {
+        format!("IFIP GT-Porc 2024 (technique) et {}", MARGE_IFIP.1)
+    } else {
+        "IFIP GT-Porc 2024 (technique)".into()
+    }
+}
+
+/// Moyennes nationales connues, case par case : les références techniques
+/// IFIP de l'orientation et, pour les naisseurs-engraisseurs, la marge IFIP.
+fn moyennes_nationales(type_elevage: &str) -> AppResult<BTreeMap<&'static str, f64>> {
+    let (orientation, _, _) = gte_periode::references(type_elevage)?;
+    let mut v = BTreeMap::new();
+    for case in CASES {
+        if let Some(x) = case.ifip.and_then(|k| orientation.get("valeurs")?.get(k)?.as_f64()) {
+            v.insert(case.cle, x);
+        }
+    }
+    if type_elevage == "naisseur_engraisseur" {
+        v.insert("marge", MARGE_IFIP.0);
+    }
+    Ok(v)
+}
+
+/// Remplit les cases de référence encore vides avec les moyennes nationales.
+/// Une case déjà saisie ou importée n'est jamais remplacée.
+pub(super) async fn remplir_moyennes(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let moyennes = moyennes_nationales(&session.type_elevage)?;
+    let mut remplies = Vec::new();
+    let mut tx = state.pool.begin().await?;
+    for (cle, v) in &moyennes {
+        let fait = sqlx::query(
+            "INSERT INTO arbre_reference(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur WHERE arbre_reference.valeur IS NULL",
+        )
+        .bind(*cle)
+        .bind(*v)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if fait > 0 {
+            remplies.push(*cle);
+        }
+    }
+    if !remplies.is_empty() {
+        sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('arbre_reference_libelle',?) ON CONFLICT(cle) DO NOTHING")
+            .bind(format!("Moyennes nationales ({})", moyennes_source(&session.type_elevage)))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let retour = |k: &str| form_text(&form, k).unwrap_or_default();
+    let url = format!(
+        "/diagramme-resultat?debut={}&fin={}&comparer=reference&remplies={}",
+        retour("debut"),
+        retour("fin"),
+        if remplies.is_empty() { "aucune".to_string() } else { remplies.join(",") }
     );
     Ok(Redirect::to(&url).into_response())
 }
@@ -777,6 +861,35 @@ mod tests {
         let v = valeurs_du_tableur(&tableur::lire_texte("TMP\tPrix de vente\n60,9\t1,751\n"));
         assert_eq!(v.get("tmp"), Some(&60.9));
         assert_eq!(v.get("prix_vente"), Some(&1.751));
+    }
+
+    #[tokio::test]
+    async fn moyennes_nationales_sans_ecraser_les_chiffres_saisis() {
+        let state = crate::routes::documents::tests::state().await;
+        let p = &state.pool;
+        sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS arbre_reference(cle TEXT PRIMARY KEY, valeur REAL);\
+             INSERT INTO arbre_reference(cle,valeur) VALUES('tmp',60.9);",
+        )
+        .execute(p)
+        .await
+        .unwrap();
+        let form: HashMap<String, String> =
+            [("csrf_token".to_string(), "test".to_string()), ("debut".to_string(), "2026-01-01".to_string()), ("fin".to_string(), "2026-06-30".to_string())]
+                .into_iter()
+                .collect();
+        let r = remplir_moyennes(State(state.clone()), Extension(session()), Form(form.clone())).await.unwrap();
+        let lieu = r.headers().get("location").unwrap().to_str().unwrap().to_string();
+        assert!(lieu.contains("remplies=") && lieu.contains("marge") && !lieu.contains("tmp"), "{lieu}");
+        let tmp: f64 = sqlx::query_scalar("SELECT valeur FROM arbre_reference WHERE cle='tmp'").fetch_one(p).await.unwrap();
+        assert_eq!(tmp, 60.9);
+        let marge: f64 = sqlx::query_scalar("SELECT valeur FROM arbre_reference WHERE cle='marge'").fetch_one(p).await.unwrap();
+        assert_eq!(marge, 1771.0);
+        let porcs: f64 = sqlx::query_scalar("SELECT valeur FROM arbre_reference WHERE cle='porcs'").fetch_one(p).await.unwrap();
+        assert_eq!(porcs, 25.9);
+        // Deuxième clic : tout est déjà rempli.
+        let r = remplir_moyennes(State(state.clone()), Extension(session()), Form(form)).await.unwrap();
+        assert!(r.headers().get("location").unwrap().to_str().unwrap().ends_with("remplies=aucune"));
     }
 
     #[tokio::test]

@@ -64,6 +64,7 @@
 </section>
 
 <div class="dr-legende"><span><i style="background:#1f3f73"></i>Mon élevage : {{ debut_fr }} au {{ fin_fr }}</span><span><i style="background:#e3e7ec;border:1px solid #9aa7b2"></i>{{ comp_libelle }}</span><span><b class="dr-bon">vert</b> = mieux, <b class="dr-mauvais">rouge</b> = moins bien</span></div>
+{% if remplies is defined %}<p class="{% if remplies %}ok{% else %}rust-empty{% endif %} no-print dr-import-retour">{% if remplies %}✅ {{ remplies|length }} case{% if remplies|length > 1 %}s{% endif %} remplie{% if remplies|length > 1 %}s{% endif %} avec les moyennes nationales : {{ remplies|join(', ') }}. Les autres cases restent à importer ou à saisir.{% else %}Les cases qui ont une moyenne nationale sont déjà remplies : rien n’a été changé.{% endif %}</p>{% endif %}
 {% if importees is defined %}<p class="{% if importees %}ok{% else %}rust-empty{% endif %} no-print dr-import-retour">{% if importees %}✅ {{ importees|length }} valeur{% if importees|length > 1 %}s{% endif %} importée{% if importees|length > 1 %}s{% endif %} : {{ importees|join(', ') }}.{% else %}Aucune valeur reconnue dans le tableur : chaque ligne doit avoir le nom de la case (ex. « Prix aliment ») et son chiffre à côté.{% endif %}</p>{% endif %}
 {% if comparer == 'reference' and reference_vide %}<p class="rust-empty no-print">Aucun chiffre de référence : importez un tableur ou remplissez le bloc « Chiffres de référence » en bas de la page.</p>{% endif %}
 
@@ -77,8 +78,13 @@
 </ul></div>
 
 {% if session.peut_modifier %}
-<details class="card" {% if comparer == 'reference' and (reference_vide or importees is defined) %}open{% endif %}><summary>📋 Chiffres de référence (colonne de comparaison)</summary>
+<details class="card" {% if comparer == 'reference' and (reference_vide or importees is defined or remplies is defined) %}open{% endif %}><summary>📋 Chiffres de référence (colonne de comparaison)</summary>
 <p class="muted">Les chiffres de votre groupement, de votre centre de gestion ou d’un autre élevage. Importez-les d’un tableur ou recopiez-les dans les cases. Une case laissée vide n’est pas comparée. Montants en € par truie présente et par an.</p>
+<form method="post" action="/diagramme-resultat/reference/moyennes" class="dr-import"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="debut" value="{{ debut }}"><input type="hidden" name="fin" value="{{ fin }}">
+<h3>Moyennes nationales</h3>
+<p class="muted">Remplit les cases encore vides avec les moyennes publiées : {{ moyennes_source }}. Les chiffres déjà saisis ou importés ne sont pas touchés. Les montants en € du détail (produits, aliment, renouvellement, prix) ne sont pas publiés en accès libre : ils restent à importer ou à saisir.</p>
+<p><button>Remplir avec les moyennes nationales</button></p>
+</form>
 <form method="post" action="/diagramme-resultat/reference/import" enctype="multipart/form-data" class="dr-import"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="debut" value="{{ debut }}"><input type="hidden" name="fin" value="{{ fin }}">
 <h3>Importer un tableur</h3>
 <p class="muted">Excel (.xlsx), LibreOffice (.ods) ou CSV. Chaque ligne donne le nom d’une case (ex. « Prix aliment », « Kg vif / truie », « TMP ») et son chiffre. S’il y a une colonne « Réf. » ou « Moyenne », c’est elle qui est prise. Vous pouvez aussi copier les cellules dans le tableur et les coller ici. Seules les cases reconnues sont remplacées.</p>

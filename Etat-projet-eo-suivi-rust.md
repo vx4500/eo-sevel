@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.88.0** — Import de tableur pour les chiffres de référence du diagramme, impression sans menu.
+Version actuelle : **2.88.1** — Bouton « Remplir avec les moyennes nationales » dans le diagramme résultat élevage.
 
+
+Version Rust 2.88.1 : POST /diagramme-resultat/reference/moyennes (remplir_moyennes) : remplit seulement les cases de référence vides (ON CONFLICT … WHERE valeur IS NULL) avec les références techniques IFIP GT-Porc 2024 de l’orientation (clés ifip des CASES) et, en naisseur-engraisseur, la marge IFIP d’octobre 2026 (MARGE_IFIP = 1 771 €/truie/an, indicateur de marge mensuel publié le 09/11/2026) ; libellé posé seulement s’il n’y en a pas ; retour ?remplies=.
 
 Version Rust 2.88.0 : nouveau module routes/tableur.rs (lecture .xlsx/.ods par zip + flate2, CSV/collage avec séparateur tabulation > point-virgule > virgule) ; POST /diagramme-resultat/reference/import (multipart, 11 Mo) : libellés reconnus par noms connus (NOMS, MOTS_EN_PLUS), colonne « Réf./Moyenne » prise si présente, seules les cases reconnues remplacées, retour ?importees= ; comparaison « cooperl » renommée « reference » (ancien lien accepté), plus aucun nom de marque sur la page ; style.css : à l’impression, fil d’Ariane, onglets de rubrique, barre du bas, toasts et alertes masqués sur toutes les pages.
 

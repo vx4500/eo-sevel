@@ -495,6 +495,7 @@ pub fn router(state: AppState) -> Router {
         .route("/comparateur", get(comparateur::liste).post(comparateur::creer))
         .route("/diagramme-resultat", get(diagramme_resultat::page))
         .route("/diagramme-resultat/reference", post(diagramme_resultat::enregistrer_reference))
+        .route("/diagramme-resultat/reference/moyennes", post(diagramme_resultat::remplir_moyennes))
         .route(
             "/diagramme-resultat/reference/import",
             post(diagramme_resultat::importer_reference).layer(DefaultBodyLimit::max(11 * 1024 * 1024)),
