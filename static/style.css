@@ -126,7 +126,11 @@ nav .grp .sous a:hover{background:rgba(200,130,63,.3);color:#fff}
 
 /* ===== Impression (GTTT et autres) ===== */
 @media print {
-  nav, #fab, #fab-panel, #farm-alert-panel, .no-print, .no-print-form, .no-print-btn, .rust-footer { display:none !important; }
+  /* Seul le document s'imprime : ni menus, ni fil d'Ariane, ni onglets de
+     rubrique, ni barre du bas. */
+  nav, #fab, #fab-panel, #farm-alert-panel, .no-print, .no-print-form, .no-print-btn, .rust-footer,
+  #fil-ariane, .fil-ariane, #onglets-section, .section-tabs, .nav-pouce, #toast-container, #page-alert,
+  .eo-attente, .eo-imprimer-page { display:none !important; }
   body { background:#fff; }
   .card { box-shadow:none; border:1px solid #ccc; break-inside:avoid; }
   main, .content { margin:0; padding:0; max-width:100%; }

@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.87.0** — Diagramme résultat élevage (arbre de marge) et impression du comparatif.
+Version actuelle : **2.88.0** — Import de tableur pour les chiffres de référence du diagramme, impression sans menu.
 
+
+Version Rust 2.88.0 : nouveau module routes/tableur.rs (lecture .xlsx/.ods par zip + flate2, CSV/collage avec séparateur tabulation > point-virgule > virgule) ; POST /diagramme-resultat/reference/import (multipart, 11 Mo) : libellés reconnus par noms connus (NOMS, MOTS_EN_PLUS), colonne « Réf./Moyenne » prise si présente, seules les cases reconnues remplacées, retour ?importees= ; comparaison « cooperl » renommée « reference » (ancien lien accepté), plus aucun nom de marque sur la page ; style.css : à l’impression, fil d’Ariane, onglets de rubrique, barre du bas, toasts et alertes masqués sur toutes les pages.
 
 Version Rust 2.87.0 : nouveau module routes/diagramme_resultat.rs (GET /diagramme-resultat, POST /diagramme-resultat/reference, section economique, menu Ma gestion → Résultats, profils avec truies). Arbre de 24 cases (marge sur coût alimentaire et renouvellement → produits / aliment / renouvellement → indicateurs techniques), calculé avec gte_periode (charger, charger_couts + variation de stock, tableau) et une requête EXTRAS_SQL (sevrés/portée, prix de vente €/kg carcasse et plus-value hors réformes, truies mortes, prix cochette et réforme). Comparaison au choix : période précédente de même longueur, références IFIP du livret, chiffres Cooperl saisis (table arbre_reference dans 0002, libellé dans parametre.arbre_reference_libelle). Écart coloré selon le sens de chaque case. Impression A4 paysage une page. Comparateur : bouton « Imprimer la comparaison » (A4 paysage, formulaires masqués). Tests : nombres_et_couleurs_des_ecarts, chaque_case_de_l_arbre_existe_une_seule_fois, calcul_sur_une_base_avec_ventes_et_achats, la_page_s_affiche_pour_les_trois_comparaisons.
 

@@ -4,8 +4,9 @@
 //! chaque case la valeur de l'élevage, une valeur de comparaison et l'écart.
 //!
 //! La comparaison se choisit : la période précédente de même longueur,
-//! les références nationales IFIP de la GTE, ou les chiffres de référence
-//! Cooperl saisis à la main (enregistrés dans `arbre_reference`).
+//! les références nationales IFIP de la GTE, ou des chiffres de référence
+//! (groupement, centre de gestion…) saisis à la main ou importés d'un
+//! tableur (enregistrés dans `arbre_reference`).
 //!
 //! Les chiffres viennent des mêmes calculs que la GTE (`gte_periode`) :
 //! le diagramme et la GTE donnent la même réponse sur la même période.
@@ -71,7 +72,7 @@ const ENFANTS: &[(&str, &[&str])] = &[
 const COMPARAISONS: [(&str, &str); 3] = [
     ("precedente", "Période précédente"),
     ("ifip", "Références IFIP (moyenne nationale)"),
-    ("cooperl", "Chiffres Cooperl (saisis)"),
+    ("reference", "Chiffres de référence (saisis ou importés)"),
 ];
 
 type Valeurs = BTreeMap<&'static str, Option<f64>>;
@@ -235,7 +236,7 @@ fn noeud(cle: &str, moi: &Valeurs, comp: &Valeurs) -> Value {
     })
 }
 
-async fn reference_cooperl(pool: &SqlitePool) -> AppResult<(Valeurs, Option<String>)> {
+async fn reference_saisie(pool: &SqlitePool) -> AppResult<(Valeurs, Option<String>)> {
     let lignes: Vec<(String, Option<f64>)> =
         sqlx::query_as("SELECT cle,CAST(valeur AS REAL) FROM arbre_reference").fetch_all(pool).await?;
     let mut v = Valeurs::new();
@@ -276,6 +277,8 @@ pub(super) async fn page(
     let comparer = query
         .get("comparer")
         .map(String::as_str)
+        // Ancien nom de la colonne saisie (liens enregistrés avant 2.87.1).
+        .map(|c| if c == "cooperl" { "reference" } else { c })
         .filter(|c| COMPARAISONS.iter().any(|(k, _)| k == c))
         .unwrap_or("precedente")
         .to_string();
@@ -294,7 +297,7 @@ pub(super) async fn page(
     };
     let moi = indicateurs(&state.pool, &debut, &fin, rendement, conduite, &orientation).await?;
 
-    let (cooperl, cooperl_libelle) = reference_cooperl(&state.pool).await?;
+    let (reference, reference_libelle) = reference_saisie(&state.pool).await?;
     let (comp, comp_libelle) = match comparer.as_str() {
         "ifip" => {
             let mut v = Valeurs::new();
@@ -306,9 +309,9 @@ pub(super) async fn page(
             }
             (v, "IFIP GT-Porc 2024".to_string())
         }
-        "cooperl" => (
-            cooperl.clone(),
-            cooperl_libelle.clone().unwrap_or_else(|| "Référence Cooperl".into()),
+        "reference" => (
+            reference.clone(),
+            reference_libelle.clone().unwrap_or_else(|| "Chiffres de référence".into()),
         ),
         _ => {
             let periodes = gte_periode::periodes_precedentes(&debut, &fin, 2);
@@ -330,7 +333,7 @@ pub(super) async fn page(
                 "cle": c.cle,
                 "libelle": c.libelle,
                 "unite": c.unite,
-                "valeur": cooperl.get(c.cle).copied().flatten(),
+                "valeur": reference.get(c.cle).copied().flatten(),
             })
         })
         .collect();
@@ -353,13 +356,22 @@ pub(super) async fn page(
     );
     ctx.insert("comp_libelle".into(), json!(comp_libelle));
     ctx.insert("saisie".into(), json!(saisie));
-    ctx.insert("cooperl_libelle".into(), json!(cooperl_libelle));
-    ctx.insert("cooperl_vide".into(), json!(cooperl.values().all(Option::is_none)));
+    ctx.insert("reference_libelle".into(), json!(reference_libelle));
+    ctx.insert("reference_vide".into(), json!(reference.values().all(Option::is_none)));
+    // Retour d'un import de tableur : les cases reconnues.
+    if let Some(liste) = query.get("importees") {
+        let cases: Vec<&str> = liste
+            .split(',')
+            .filter_map(|k| CASES.iter().find(|c| c.cle == k))
+            .map(|c| c.libelle)
+            .collect();
+        ctx.insert("importees".into(), json!(cases));
+    }
     ctx.insert("nom_elevage".into(), json!(nom_elevage));
     render(&state, "diagramme_resultat.html", Value::Object(ctx))
 }
 
-/// Enregistre les chiffres de référence Cooperl (une valeur par case ; une
+/// Enregistre les chiffres de référence saisis (une valeur par case ; une
 /// case vide efface la valeur).
 pub(super) async fn enregistrer_reference(
     State(state): State<AppState>,
@@ -397,9 +409,239 @@ pub(super) async fn enregistrer_reference(
     tx.commit().await?;
     let retour = |k: &str| form_text(&form, k).unwrap_or_default();
     let url = format!(
-        "/diagramme-resultat?debut={}&fin={}&comparer=cooperl",
+        "/diagramme-resultat?debut={}&fin={}&comparer=reference",
         retour("debut"),
         retour("fin")
+    );
+    Ok(Redirect::to(&url).into_response())
+}
+
+/// Autres noms d'une case dans les tableurs de référence (groupements,
+/// centres de gestion). Écrits sans accents ni petits mots, comme
+/// `normaliser` les rend ; le libellé de la case est toujours accepté.
+const NOMS: &[(&str, &[&str])] = &[
+    ("marge", &["marge", "marge cout alimentaire renouvellement", "marge cout alimentaire", "marge cout aliment renouvellement", "mcar"]),
+    ("produit", &["produits animaux", "produit animaux", "produit animal", "produits", "produit"]),
+    ("kg_vif", &["kg vif truie", "kg vifs truie", "kg vif", "kg vifs", "kg vifs produits truie", "kg produits truie"]),
+    ("porcs", &["porcs produits truie", "porcs produits", "porcs truie", "nb porcs produits truie"]),
+    ("sevres_portee", &["sevres portee", "sevres", "porcelets sevres portee"]),
+    ("pertes_sv", &["pertes sevrage vente", "pertes sv", "perte sevrage vente", "mortalite sevrage vente", "pertes sevrage vente %"]),
+    ("poids_vente", &["poids vente", "poids vif vente", "poids moyen vente", "poids vif moyen vente"]),
+    ("gmq_sv", &["gmq sevrage vente", "gmq sv", "gmq"]),
+    ("prix_vente", &["prix vente", "prix moyen vente", "prix porc", "prix moyen porc"]),
+    ("gamme", &["gamme", "porcs gamme", "taux gamme", "pct gamme"]),
+    ("tmp", &["tmp", "taux muscle pieces", "taux muscle"]),
+    ("plus_value", &["plus value", "plus values", "plus value tech qt"]),
+    ("aliment", &["aliment", "cout aliment", "cout alimentaire", "alimentation", "cout alimentation"]),
+    ("ic_global", &["indice global", "ic global", "indice consommation global", "ic elevage", "indice elevage"]),
+    ("aliment_total_truie", &["aliment truie porcs", "aliment total truie", "aliment total", "aliment truie porc"]),
+    ("conso_truie", &["aliment truies truie", "aliment truies", "aliment truie", "conso truie", "consommation truie", "aliment truie an"]),
+    ("ic_sv", &["ic sevrage vente", "ic sv", "indice sevrage vente", "indice consommation sevrage vente"]),
+    ("prix_aliment", &["prix aliment", "prix moyen aliment", "prix aliment tonne"]),
+    ("cout_tonne_croit", &["cout aliment tonne produite", "cout tonne produite", "cout alimentaire tonne", "cout aliment tonne", "cout tonne croit", "cout aliment tonne croit"]),
+    ("renouvellement", &["renouvellement", "cout renouvellement"]),
+    ("cout_ia", &["cout ia truie", "cout ia", "semence", "cout semence", "cout insemination"]),
+    ("pertes_truies", &["pertes truies an", "pertes truies", "pertes truie", "mortalite truies", "truies mortes"]),
+    ("cochette", &["cochettes", "cochette", "prix cochette", "prix cochettes"]),
+    ("reforme", &["reforme", "reformes", "prix reforme", "truies reforme", "prix truie reforme"]),
+];
+
+/// Texte réduit pour comparer des libellés : minuscules, sans accents, sans
+/// parenthèses, sans ponctuation ni petits mots.
+fn normaliser(texte: &str) -> String {
+    let mut sans_parentheses = String::new();
+    let mut profondeur = 0;
+    for c in texte.chars() {
+        match c {
+            '(' => profondeur += 1,
+            ')' => profondeur = (profondeur - 1).max(0),
+            _ if profondeur == 0 => sans_parentheses.push(c),
+            _ => {}
+        }
+    }
+    let simple: String = sans_parentheses
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'œ' => 'o',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect();
+    const PETITS: &[&str] = &["de", "du", "des", "la", "le", "les", "l", "par", "sur", "et", "en", "a", "au", "aux", "d", "u", "pour", "nb"];
+    simple.split_whitespace().filter(|m| !PETITS.contains(m)).collect::<Vec<_>>().join(" ")
+}
+
+/// Mots qu'un libellé peut avoir en plus d'un nom connu sans changer de
+/// sens (« Coût aliment / truie / an » reste l'aliment).
+const MOTS_EN_PLUS: &[&str] = &[
+    "truie", "truies", "an", "annee", "moyen", "moyenne", "total", "presente", "presentes", "eur", "euros", "kg", "t",
+    "tonne", "unite", "valeur", "ref", "reference", "moi", "elevage", "ht",
+];
+
+/// Case désignée par un libellé de tableur : un nom connu contenu mot pour
+/// mot dans le libellé, sans autre mot que ceux de `MOTS_EN_PLUS`
+/// (« Produits vétérinaires » n'est pas « Produits »). Le nom le plus long
+/// l'emporte.
+fn case_du_libelle(libelle: &str) -> Option<&'static str> {
+    let texte = normaliser(libelle);
+    if texte.is_empty() || texte.len() > 80 {
+        return None;
+    }
+    let entoure = format!(" {texte} ");
+    let mut meilleur: Option<(&'static str, usize, bool)> = None;
+    for case in CASES {
+        let noms = NOMS.iter().find(|(k, _)| *k == case.cle).map(|(_, n)| *n).unwrap_or(&[]);
+        let libelle_case = normaliser(case.libelle);
+        for nom in noms.iter().map(|n| normaliser(n)).chain(std::iter::once(libelle_case)) {
+            if nom.is_empty() || !entoure.contains(&format!(" {nom} ")) {
+                continue;
+            }
+            let mots_nom: Vec<&str> = nom.split_whitespace().collect();
+            if !texte.split_whitespace().all(|m| mots_nom.contains(&m) || MOTS_EN_PLUS.contains(&m)) {
+                continue;
+            }
+            let exact = nom == texte;
+            let mieux = match meilleur {
+                None => true,
+                Some((_, longueur, deja_exact)) => (exact && !deja_exact) || (exact == deja_exact && nom.len() > longueur),
+            };
+            if mieux {
+                meilleur = Some((case.cle, nom.len(), exact));
+            }
+        }
+    }
+    meilleur.map(|(cle, _, _)| cle)
+}
+
+/// Nombre écrit dans une cellule : « 2 684 », « 1,751 », « -12,5 % »,
+/// « 301 €/t »… `None` si la cellule n'est pas un nombre.
+fn nombre_cellule(cellule: &str) -> Option<f64> {
+    let compact: String = cellule
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\u{202f}' && *c != '\u{a0}')
+        .collect();
+    let compact = compact.trim_start_matches(['+', '€']);
+    let fin = compact.char_indices().rev().find(|(_, c)| c.is_ascii_digit()).map(|(i, _)| i + 1)?;
+    let (chiffres, unite) = compact.split_at(fin);
+    if !unite.chars().all(|c| "€%/kgtjUuneroatvif.".contains(c)) {
+        return None;
+    }
+    let chiffres = if chiffres.contains(',') { chiffres.replace('.', "").replace(',', ".") } else { chiffres.to_string() };
+    let ok = chiffres.trim_start_matches('-').chars().all(|c| c.is_ascii_digit() || c == '.')
+        && chiffres.chars().filter(|c| *c == '.').count() <= 1;
+    if !ok {
+        return None;
+    }
+    chiffres.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Colonne des chiffres de référence quand le tableur en a plusieurs
+/// (ex. « Moi » et « Réf. ») : l'en-tête qui parle de référence ou de
+/// moyenne.
+fn colonne_reference(grille: &[Vec<String>]) -> Option<usize> {
+    for ligne in grille {
+        for (i, cellule) in ligne.iter().enumerate() {
+            let n = normaliser(cellule);
+            let mots: Vec<&str> = n.split_whitespace().collect();
+            if !mots.is_empty()
+                && mots.len() <= 4
+                && mots.iter().any(|m| {
+                    ["ref", "refs", "reference", "references", "moyenne", "moy", "groupe", "groupement", "objectif", "objectifs"].contains(m)
+                })
+                && case_du_libelle(cellule).is_none()
+            {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Valeurs reconnues dans un tableur : pour chaque ligne dont une cellule
+/// nomme une case, le nombre de la colonne de référence s'il y en a une,
+/// sinon le premier nombre à droite du libellé, sinon celui juste dessous.
+/// La première valeur trouvée pour une case est gardée.
+pub(super) fn valeurs_du_tableur(grille: &[Vec<String>]) -> BTreeMap<&'static str, f64> {
+    let colonne_ref = colonne_reference(grille);
+    let mut valeurs = BTreeMap::new();
+    for (l, ligne) in grille.iter().enumerate() {
+        for (i, cellule) in ligne.iter().enumerate() {
+            if nombre_cellule(cellule).is_some() {
+                continue;
+            }
+            let Some(cle) = case_du_libelle(cellule) else { continue };
+            if valeurs.contains_key(cle) {
+                continue;
+            }
+            let dans_colonne_ref = colonne_ref.filter(|c| *c > i).and_then(|c| ligne.get(c)).and_then(|v| nombre_cellule(v));
+            let a_droite = || ligne[i + 1..].iter().take_while(|v| case_du_libelle(v).is_none()).find_map(|v| nombre_cellule(v));
+            let dessous = || grille.get(l + 1).and_then(|s| s.get(i)).and_then(|v| nombre_cellule(v));
+            let valeur = match colonne_ref {
+                Some(c) if c > i => dans_colonne_ref,
+                _ => a_droite().or_else(dessous),
+            };
+            if let Some(v) = valeur {
+                valeurs.insert(cle, v);
+            }
+        }
+    }
+    valeurs
+}
+
+/// Importe les chiffres de référence d'un tableur déposé ou de cellules
+/// collées. Seules les cases reconnues sont remplacées ; les autres gardent
+/// leur valeur.
+pub(super) async fn importer_reference(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    multipart: Multipart,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    let (form, fichier, nom) = parity::multipart_fields(multipart, "fichier").await?;
+    verify_csrf(&session, &form)?;
+    let fichier = fichier.filter(|f| !f.is_empty());
+    let collage = form_text(&form, "collage");
+    let grille = match (&fichier, &collage) {
+        (Some(octets), _) => {
+            if octets.len() > 10 * 1024 * 1024 {
+                return Err(AppError::Invalid("Fichier trop volumineux (10 Mo au plus).".into()));
+            }
+            tableur::lire(octets, nom.as_deref().unwrap_or("")).map_err(AppError::Invalid)?
+        }
+        (None, Some(texte)) => tableur::lire_texte(texte),
+        (None, None) => {
+            return Err(AppError::Invalid("Choisissez un tableur ou collez les cellules copiées.".into()));
+        }
+    };
+    let valeurs = valeurs_du_tableur(&grille);
+    let mut tx = state.pool.begin().await?;
+    for (cle, v) in &valeurs {
+        sqlx::query("INSERT INTO arbre_reference(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur")
+            .bind(*cle)
+            .bind(*v)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(l) = form_text(&form, "libelle") {
+        sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('arbre_reference_libelle',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur")
+            .bind(l)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let retour = |k: &str| form_text(&form, k).unwrap_or_default();
+    let url = format!(
+        "/diagramme-resultat?debut={}&fin={}&comparer=reference&importees={}",
+        retour("debut"),
+        retour("fin"),
+        if valeurs.is_empty() { "aucune".to_string() } else { valeurs.keys().copied().collect::<Vec<_>>().join(",") }
     );
     Ok(Redirect::to(&url).into_response())
 }
@@ -478,10 +720,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn libelles_de_tableur_reconnus() {
+        assert_eq!(case_du_libelle("Marge sur coût alimentaire et renouvellement"), Some("marge"));
+        assert_eq!(case_du_libelle("Aliment / truie + porcs"), Some("aliment_total_truie"));
+        assert_eq!(case_du_libelle("Aliment truies / truie"), Some("conso_truie"));
+        assert_eq!(case_du_libelle("Coût aliment / tonne produite"), Some("cout_tonne_croit"));
+        assert_eq!(case_du_libelle("Coût aliment / truie / an"), Some("aliment"));
+        assert_eq!(case_du_libelle("PRIX ALIMENT (€/t)"), Some("prix_aliment"));
+        assert_eq!(case_du_libelle("% pertes sevrage-vente"), Some("pertes_sv"));
+        assert_eq!(case_du_libelle("Plus-value"), Some("plus_value"));
+        assert_eq!(case_du_libelle("Réforme (€/U)"), Some("reforme"));
+        assert_eq!(case_du_libelle("Kg vif / truie"), Some("kg_vif"));
+        assert_eq!(case_du_libelle("Produits vétérinaires"), None);
+        assert_eq!(case_du_libelle("Taux de réforme"), None);
+        assert_eq!(case_du_libelle("Nb IA / truie"), None);
+        assert_eq!(case_du_libelle("GMQ post-sevrage"), None);
+        for case in CASES {
+            assert_eq!(case_du_libelle(case.libelle), Some(case.cle), "{}", case.libelle);
+        }
+    }
+
+    #[test]
+    fn nombres_des_cellules() {
+        assert_eq!(nombre_cellule("2 684"), Some(2684.0));
+        assert_eq!(nombre_cellule("2\u{202f}684 €"), Some(2684.0));
+        assert_eq!(nombre_cellule("1,751"), Some(1.751));
+        assert_eq!(nombre_cellule("-12,5 %"), Some(-12.5));
+        assert_eq!(nombre_cellule("301 €/t"), Some(301.0));
+        assert_eq!(nombre_cellule("2.684,5"), Some(2684.5));
+        assert_eq!(nombre_cellule("116.1"), Some(116.1));
+        assert_eq!(nombre_cellule("01/04/26"), None);
+        assert_eq!(nombre_cellule("B1"), None);
+        assert_eq!(nombre_cellule("TMP"), None);
+    }
+
+    #[test]
+    fn tableau_avec_colonne_moi_et_reference() {
+        let g = tableur::lire_texte(
+            "Indicateur\tMoi\tRéf. groupement\n\
+             Marge sur coût alimentaire et renouvellement\t2 684\t2 790\n\
+             Prix aliment\t301\t305\n\
+             TMP\t61,0\t60,9\n\
+             Produits vétérinaires\t40\t35\n",
+        );
+        let v = valeurs_du_tableur(&g);
+        assert_eq!(v.get("marge"), Some(&2790.0));
+        assert_eq!(v.get("prix_aliment"), Some(&305.0));
+        assert_eq!(v.get("tmp"), Some(&60.9));
+        assert_eq!(v.len(), 3);
+        // Deux colonnes seulement : le nombre à droite du libellé.
+        let v = valeurs_du_tableur(&tableur::lire_texte("Kg vif / truie;2 950\nCochettes (€/U);355\n"));
+        assert_eq!(v.get("kg_vif"), Some(&2950.0));
+        assert_eq!(v.get("cochette"), Some(&355.0));
+        // Libellé au-dessus du nombre.
+        let v = valeurs_du_tableur(&tableur::lire_texte("TMP\tPrix de vente\n60,9\t1,751\n"));
+        assert_eq!(v.get("tmp"), Some(&60.9));
+        assert_eq!(v.get("prix_vente"), Some(&1.751));
+    }
+
     #[tokio::test]
     async fn la_page_s_affiche_pour_les_trois_comparaisons() {
         let state = crate::routes::documents::tests::state().await;
-        for comparer in ["precedente", "ifip", "cooperl"] {
+        for comparer in ["precedente", "ifip", "reference", "cooperl"] {
             let q: HashMap<String, String> = [
                 ("debut".to_string(), "2026-04-01".to_string()),
                 ("fin".to_string(), "2026-10-12".to_string()),

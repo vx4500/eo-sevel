@@ -27,6 +27,7 @@ pub mod session_web;
 mod adoptions;
 mod comparateur;
 mod diagramme_resultat;
+mod tableur;
 mod acces;
 mod ambiance;
 mod ameliorations;
@@ -494,6 +495,10 @@ pub fn router(state: AppState) -> Router {
         .route("/comparateur", get(comparateur::liste).post(comparateur::creer))
         .route("/diagramme-resultat", get(diagramme_resultat::page))
         .route("/diagramme-resultat/reference", post(diagramme_resultat::enregistrer_reference))
+        .route(
+            "/diagramme-resultat/reference/import",
+            post(diagramme_resultat::importer_reference).layer(DefaultBodyLimit::max(11 * 1024 * 1024)),
+        )
         .route("/comparateur/{id}", get(comparateur::fiche))
         .route("/comparateur/depuis-facture", post(comparateur::creer_depuis_facture))
         .route("/comparateur/{id}/depuis-facture", post(comparateur::ajouter_depuis_facture))

@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "eo-sevel"
-version = "2.87.0"
+version = "2.88.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -656,6 +656,7 @@ dependencies = [
  "chrono",
  "csv",
  "dashmap",
+ "flate2",
  "hex",
  "lopdf",
  "mdns-sd",
