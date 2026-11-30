@@ -368,6 +368,7 @@
     <button type="button" class="fab-t" data-type="chaleur">Chaleur</button>
     <button type="button" class="fab-t" data-type="echo">Écho</button>
     <button type="button" class="fab-t" data-type="mise_bas">Mise-bas</button>
+    <button type="button" class="fab-t" data-type="note">📝 Note</button>
     <details class="fab-autres"><summary>Autres…</summary><div>
       <button type="button" class="fab-t" data-type="eld">ELD / poids</button>
       <button type="button" class="fab-t" data-type="sortie">Sortie truie</button>
@@ -541,6 +542,12 @@
         <label>N° de la mère<input name="mere_national" disabled></label>
       </div>
       <p class="fab-aide">L’âge se calcule depuis la date de naissance. Le poids rejoint les mesures de la truie.</p>
+    </div>
+    <div class="fab-f" data-for="note" hidden>
+      <label>Note
+        <textarea name="texte" id="fab-note-texte" rows="4" maxlength="2000" disabled required placeholder="Ce qu’il faut retenir ou faire : truie à surveiller, réparation, commande…"></textarea>
+      </label>
+      <p class="fab-aide">La note rejoint la liste des tâches et le calendrier à la date choisie, jusqu’à ce qu’elle soit cochée faite. Le micro du clavier du téléphone permet de la dicter.</p>
     </div>
     <div class="fab-f" data-for="comportement" hidden>
       <label>Bande
@@ -942,13 +949,13 @@
     });
     var quai=type==='quai';
     if(quai) chargerCasesQuai();
-    var loss=type==='perte', bandLoss=type==='perte_bande', movement=type==='mouvement', sevrage=type==='sevrage', cochette=type==='cochette', comportement=type==='comportement';
+    var loss=type==='perte', bandLoss=type==='perte_bande', movement=type==='mouvement', sevrage=type==='sevrage', cochette=type==='cochette', comportement=type==='comportement', noteLibre=type==='note';
     if(cochette) chargerCochette();
     if(comportement) initComportement();
     form.action=movement?'/transferts/porcs':'/saisie-rapide';
     // Une cochette n'existe pas encore, un comportement n'est pas rattaché à
     // une truie précise : il n'y a pas de truie à choisir dans ces deux cas.
-    var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement;
+    var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement||noteLibre;
     sow.disabled=sansTruie; sow.required=!sansTruie;
     document.getElementById('fab-truie-wrap').hidden=sansTruie;
     sowLabel.textContent=loss?'Numéro de la truie':'Truie';
@@ -966,7 +973,8 @@
     // L'observation en texte libre ne ressort dans aucune analyse : sur une
     // perte comme sur un sevrage, elle allonge l'écran sans rien apporter à
     // l'étude des résultats. Les types où elle sert la gardent.
-    var sansNote=type==='sortie'||loss||sevrage||cochette;
+    var sansNote=type==='sortie'||loss||sevrage||cochette||noteLibre;
+    if(noteLibre) setTimeout(function(){var t=document.getElementById('fab-note-texte'); if(t) t.focus();},50);
     noteWrap.hidden=sansNote; note.disabled=sansNote;
 
     // Sevrage: initialisation spécifique

@@ -121,6 +121,8 @@ nav .grp .sous a:hover{background:rgba(200,130,63,.3);color:#fff}
 .fab-autres>div{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 #fab-panel label{display:block;margin-bottom:8px;font-size:13px}
 #fab-panel input,#fab-panel select{width:100%;padding:8px;border:1px solid var(--line,#dfe4e0);border-radius:8px}
+#fab-panel textarea{display:block;width:100%;box-sizing:border-box;margin-top:3px;padding:8px;border:1px solid var(--line,#dfe4e0);border-radius:8px;font:inherit;resize:vertical}
+.fab-aide{font-size:12px;color:#667c72;margin:4px 0 8px}
 .fab-ok{width:100%;padding:10px;background:var(--cuivre,#b06a2c);color:#fff;border:0;border-radius:9px;
   font-size:15px;cursor:pointer;margin-top:4px}
 

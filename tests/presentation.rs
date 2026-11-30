@@ -80,9 +80,9 @@ fn saisie_rapide_prepare_le_sevrage_avant_lenvoi() {
         "les truies doivent être sérialisées avant FormData"
     );
     // Perte de porcs par bande, mouvement, sevrage, création de cochette et
-    // observation comportementale et quai abattoir ne portent sur aucune truie déjà au
-    // cheptel : le sélecteur doit être neutralisé pour les six.
-    assert!(template.contains("var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement;"));
+    // observation comportementale, quai abattoir et note libre ne portent sur aucune
+    // truie déjà au cheptel : le sélecteur doit être neutralisé pour les sept.
+    assert!(template.contains("var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement||noteLibre;"));
     assert!(template.contains("sow.disabled=sansTruie;"));
     assert!(template.contains("selected=sevrageWholeSelection.slice()"));
     assert!(!template.contains("inp.previousSibling.checked"));
@@ -388,8 +388,10 @@ fn la_saisie_rapide_ne_demande_que_ce_qui_ne_se_calcule_pas() {
     // La case reste utile hors maternité, mais repliée et restreinte à la bande.
     assert!(base.contains("id=\"fab-perte-detail\""));
     assert!(base.contains("/api/bande/'+encodeURIComponent(bande)+'/cases"));
-    // L'observation quitte la perte et le sevrage.
-    assert!(base.contains("var sansNote=type==='sortie'||loss||sevrage||cochette;"));
+    // L'observation quitte la perte et le sevrage ; la note libre a son propre texte.
+    assert!(base.contains("var sansNote=type==='sortie'||loss||sevrage||cochette||noteLibre;"));
+    assert!(base.contains("data-type=\"note\""));
+    assert!(parity.contains("\"note\" => {"));
 
     // Mise-bas : réponse en deux boutons, surveillance visible, splayleg noté
     // avec ce qu'il faut savoir écrit à côté.

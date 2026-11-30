@@ -1911,6 +1911,31 @@ pub(super) async fn saisie_rapide(
                 updated_cases.push(case_id);
             }
         }
+        "note" => {
+            // Note prise à la volée : une tâche datée, à cocher une fois
+            // faite. Le titre est la première ligne, le texte entier reste
+            // dans la note s'il est plus long.
+            let texte = form_text(&form, "texte")
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| AppError::Invalid("Écrivez la note".into()))?;
+            if texte.chars().count() > 2000 {
+                return Err(AppError::Invalid("Note trop longue (2 000 caractères au plus)".into()));
+            }
+            let premiere = texte.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            let titre: String = if premiere.chars().count() > 120 {
+                format!("{}…", premiere.chars().take(119).collect::<String>().trim_end())
+            } else {
+                premiere.to_string()
+            };
+            let detail = (texte != titre).then_some(texte.clone());
+            sqlx::query("INSERT INTO tache(titre,type,echeance,note,fait,cree_le) VALUES(?,'Note',?,?,0,CURRENT_TIMESTAMP)")
+                .bind(&titre)
+                .bind(&date)
+                .bind(detail)
+                .execute(&state.pool)
+                .await?;
+        }
         _ => return Err(AppError::Invalid("Type de saisie non reconnu".into())),
     }
     if ajax_mode {
@@ -2630,6 +2655,30 @@ mod perte_porcelet_tests {
     /// des porcelets sous la mère — au lieu du nombre né vivant moins les
     /// pertes déjà déclarées. Une perte plausible (inférieure aux 10 nés
     /// vifs) doit désormais être acceptée.
+    #[tokio::test]
+    async fn note_de_saisie_rapide_devient_une_tache() -> anyhow::Result<()> {
+        let (state, _, _) = test_state().await?;
+        let form = |texte: &str| -> HashMap<String, String> {
+            [("csrf_token", "csrf-test"), ("type", "note"), ("texte", texte), ("date", "2026-11-30")]
+                .into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        saisie_rapide(State(state.clone()), Extension(session()), Form(form("  Changer la tétine case 12  "))).await?;
+        let (titre, type_, echeance, note, fait): (String, String, String, Option<String>, i64) =
+            sqlx::query_as("SELECT titre,type,echeance,note,fait FROM tache ORDER BY id DESC LIMIT 1").fetch_one(&state.pool).await?;
+        assert_eq!((titre.as_str(), type_.as_str(), echeance.as_str(), note, fait), ("Changer la tétine case 12", "Note", "2026-11-30", None, 0));
+        // Plusieurs lignes : la première sert de titre, le texte entier est gardé.
+        saisie_rapide(State(state.clone()), Extension(session()), Form(form("Truie 500590\nà chercher en gestante"))).await?;
+        let (titre, note): (String, Option<String>) =
+            sqlx::query_as("SELECT titre,note FROM tache ORDER BY id DESC LIMIT 1").fetch_one(&state.pool).await?;
+        assert_eq!(titre, "Truie 500590");
+        assert_eq!(note.as_deref(), Some("Truie 500590\nà chercher en gestante"));
+        // Note vide : refusée.
+        assert!(saisie_rapide(State(state.clone()), Extension(session()), Form(form("   "))).await.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn perte_porc_enregistre_le_poids() -> anyhow::Result<()> {
         let (state, _, _) = test_state().await?;
