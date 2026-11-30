@@ -88,6 +88,7 @@
 <form method="post" action="/diagramme-resultat/reference/import" enctype="multipart/form-data" class="dr-import"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="debut" value="{{ debut }}"><input type="hidden" name="fin" value="{{ fin }}">
 <h3>Importer un tableur</h3>
 <p class="muted">Excel (.xlsx), LibreOffice (.ods) ou CSV. Chaque ligne donne le nom d’une case (ex. « Prix aliment », « Kg vif / truie », « TMP ») et son chiffre. S’il y a une colonne « Réf. » ou « Moyenne », c’est elle qui est prise. Vous pouvez aussi copier les cellules dans le tableur et les coller ici. Seules les cases reconnues sont remplacées.</p>
+<p><a class="button ghost" href="/diagramme-resultat/reference/modele.csv" download>⬇ Télécharger le modèle de tableur</a> <small class="muted">toutes les cases, avec les chiffres déjà enregistrés : complétez la colonne « Référence » puis importez le fichier.</small></p>
 <div class="dr-saisie">
 <label>Fichier<input type="file" name="fichier" accept=".xlsx,.ods,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet,text/csv"></label>
 <label>Nom de la référence <small>(facultatif)</small><input name="libelle" placeholder="ex. Moyenne groupement 2025"></label>

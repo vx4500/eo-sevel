@@ -679,6 +679,39 @@ pub(super) fn valeurs_du_tableur(grille: &[Vec<String>]) -> BTreeMap<&'static st
     valeurs
 }
 
+/// Contenu du modèle de tableur : une ligne par case (nom, unité, chiffre
+/// de référence actuel), avec l'en-tête « Référence » que l'import
+/// reconnaît comme colonne des chiffres. Le fichier rempli se réimporte tel
+/// quel.
+fn modele_csv(valeurs: &Valeurs) -> String {
+    // BOM UTF-8 + point-virgule + virgule décimale : Excel et LibreOffice
+    // en français l'ouvrent directement en colonnes.
+    let mut body = String::from("\u{feff}Case;Unité;Référence\r\n");
+    for case in CASES {
+        let v = valeurs
+            .get(case.cle)
+            .copied()
+            .flatten()
+            .map(|x| format!("{:.*}", case.decimales, x).replace('.', ","))
+            .unwrap_or_default();
+        body.push_str(&format!("{};{};{}\r\n", case.libelle, case.unite, v));
+    }
+    body
+}
+
+/// Télécharge le modèle de tableur des chiffres de référence, déjà rempli
+/// avec les chiffres enregistrés.
+pub(super) async fn modele_reference(State(state): State<AppState>) -> AppResult<Response> {
+    let (valeurs, _) = reference_saisie(&state.pool).await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=modele_chiffres_reference.csv"),
+    );
+    Ok((headers, modele_csv(&valeurs)).into_response())
+}
+
 /// Importe les chiffres de référence d'un tableur déposé ou de cellules
 /// collées. Seules les cases reconnues sont remplacées ; les autres gardent
 /// leur valeur.
@@ -823,6 +856,43 @@ mod tests {
         for case in CASES {
             assert_eq!(case_du_libelle(case.libelle), Some(case.cle), "{}", case.libelle);
         }
+    }
+
+    #[test]
+    fn le_modele_rempli_se_reimporte() {
+        let mut valeurs = Valeurs::new();
+        for case in CASES {
+            valeurs.insert(case.cle, None);
+        }
+        valeurs.insert("prix_aliment", Some(301.0));
+        valeurs.insert("tmp", Some(60.9));
+        valeurs.insert("ic_global", Some(2.61));
+        let csv = modele_csv(&valeurs);
+        assert!(csv.starts_with("\u{feff}Case;Unité;Référence\r\n"));
+        assert_eq!(csv.lines().count(), CASES.len() + 1);
+        assert!(csv.contains("Prix aliment;€/t;301\r\n"));
+        // Fichier vierge : rien n'est importé.
+        let vide = modele_csv(&CASES.iter().map(|c| (c.cle, None)).collect());
+        assert!(valeurs_du_tableur(&tableur::lire_texte(&vide)).is_empty());
+        // Chaque case remplie revient à sa place.
+        let mut rempli = String::new();
+        for (i, ligne) in vide.lines().enumerate() {
+            rempli.push_str(ligne);
+            if i > 0 {
+                rempli.push_str(&format!("{},5", i * 10));
+            }
+            rempli.push('\n');
+        }
+        let lu = valeurs_du_tableur(&tableur::lire_texte(&rempli));
+        assert_eq!(lu.len(), CASES.len());
+        for (i, case) in CASES.iter().enumerate() {
+            assert_eq!(lu.get(case.cle), Some(&((i + 1) as f64 * 10.0 + 0.5)), "{}", case.libelle);
+        }
+        let lu = valeurs_du_tableur(&tableur::lire_texte(&csv));
+        assert_eq!(lu.get("prix_aliment"), Some(&301.0));
+        assert_eq!(lu.get("tmp"), Some(&60.9));
+        assert_eq!(lu.get("ic_global"), Some(&2.61));
+        assert_eq!(lu.len(), 3);
     }
 
     #[test]

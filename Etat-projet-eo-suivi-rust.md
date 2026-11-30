@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.88.2** — « 📝 Note » dans la saisie rapide.
+Version actuelle : **2.88.3** — Modèle de tableur des chiffres de référence du diagramme.
 
+
+Version Rust 2.88.3 : GET /diagramme-resultat/reference/modele.csv (diagramme_resultat::modele_reference) : CSV BOM + « ; » + virgule décimale, en-tête Case;Unité;Référence, une ligne par case (libellé, unité, valeur enregistrée dans arbre_reference) ; l'en-tête « Référence » est la colonne lue par l'import, le fichier rempli se réimporte tel quel. Bouton « ⬇ Télécharger le modèle de tableur » dans le bloc d'import. Test le_modele_rempli_se_reimporte (aller-retour des 24 cases).
 
 Version Rust 2.88.2 : saisie rapide (base.html) : type « note » (bouton 📝 Note après Mise-bas) avec zone de texte #fab-note-texte (2000 caractères, dictée possible), sans truie ni observation ; parity::saisie_rapide branche "note" → INSERT tache(type='Note', echeance=date, titre=1re ligne coupée à 120 caractères, note=texte complet si plus long) ; visible dans tâches, tableau de bord, planning, semaine et calendrier jusqu’à « fait ». Test note_de_saisie_rapide_devient_une_tache.
 
