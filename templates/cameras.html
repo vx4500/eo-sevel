@@ -1,59 +1,179 @@
 {% extends "base.html" %}
 {% block title %}Caméras — EO_Sevel{% endblock %}
-{% block content %}<div class="equipment-console">
+{% block content %}<div class="equipment-console cam-page">
 <section class="equipment-head">
-  <div><p class="equipment-eyebrow">MES ÉQUIPEMENTS</p><h1>Caméras</h1><p>L’image de chaque caméra s’affiche dans la page de sa salle.</p></div>
-  <span class="equipment-state {% if cameras %}actif{% else %}attente{% endif %}">{% if cameras %}{{ cameras|length }} caméra{% if cameras|length > 1 %}s{% endif %}{% else %}À configurer{% endif %}</span>
+  <div><p class="equipment-eyebrow">MES ÉQUIPEMENTS</p><h1>📹 Caméras</h1><p>Toutes les caméras de l’élevage d’un coup d’œil. Touchez une image pour la voir en grand.</p></div>
+  {% if cameras %}<div class="cam-actions-tete">
+    <button type="button" class="cam-bouton" id="cam-tout-direct">▶ Tout en direct</button>
+    <a class="cam-bouton" href="/equipements/cameras/passages">📸 Passages</a>
+  </div>{% else %}<span class="equipment-state attente">À configurer</span>{% endif %}
 </section>
 
-{% if resultat == 'enregistre' %}<section class="card"><p><b>✓ Caméra enregistrée.</b> Vérifiez l’image ci-dessous.</p></section>
-{% elif resultat == 'supprimee' %}<section class="card"><p><b>✓ Caméra supprimée.</b></p></section>{% endif %}
+{% if resultat == 'enregistre' %}<p class="cam-message">✓ Caméra enregistrée. Vérifiez son image ci-dessous.</p>
+{% elif resultat == 'supprimee' %}<p class="cam-message">✓ Caméra supprimée.</p>{% endif %}
 
-<section class="card"><h2>Fonctionnement</h2>
-<p>L’image est prise dans le flux vidéo <b>seulement quand une page l’affiche</b>, puis la connexion est fermée : sans détection de personnes, rien n’est enregistré et le serveur ne travaille pas quand personne ne regarde. Préférez le <b>flux secondaire</b> de la caméra (plus petit, plus rapide).</p>
-<p class="muted">Adresse habituelle : <code>rtsp://192.168.1.2:554/Streaming/Channels/102</code>. Le mot de passe reste sur le serveur.</p>
-<h3>👤 Détection de personnes</h3>
-<p>Pour chaque caméra, vous pouvez cocher <b>« Détecter les personnes »</b> : à chaque passage d’une personne, une photo est gardée <b>30 jours</b> (au plus une toutes les 30 s par caméra), avec un SMS si vous le demandez. Les animaux, la pluie, les ombres et les phares ne gardent pas de photo.</p>
-<p class="muted">Caméra Reolink : le serveur lui demande chaque seconde si elle voit un mouvement et n’analyse la photo que pendant un mouvement. Autre caméra : une image est analysée toutes les 5 secondes. L’analyse se fait sur ce serveur, rien ne part sur Internet.</p>
-<p><a class="button ghost" href="/equipements/cameras/passages">📸 Voir les passages</a></p>
-</section>
+{% if cameras %}
+<div class="cam-chiffres">
+  <div><b>{{ stats.actives }}</b><small>caméra{% if stats.actives > 1 %}s{% endif %} active{% if stats.actives > 1 %}s{% endif %}</small></div>
+  <div class="{% if stats.hors_ligne %}alerte{% else %}ok{% endif %}"><b>{% if stats.hors_ligne %}{{ stats.hors_ligne }}{% else %}✓{% endif %}</b><small>{% if stats.hors_ligne %}hors ligne{% else %}toutes en ligne{% endif %}</small></div>
+  <div><b>{{ stats.detection }}</b><small>avec détection de personnes</small></div>
+  <a href="/equipements/cameras/passages"><b>{{ stats.passages_jour }}</b><small>passage{% if stats.passages_jour > 1 %}s{% endif %} aujourd’hui</small></a>
+</div>
 
+<div class="cam-mur">
 {% for c in cameras %}
-<section class="card" id="camera-{{ c.id }}"><h2>📷 {{ c.nom }} {% if c.salle %}<span class="sl-badge">{{ c.salle }}</span>{% else %}<span class="sl-badge jaune">sans salle</span>{% endif %}{% if not c.actif %} <span class="sl-badge jaune">désactivée</span>{% endif %}{% if c.detection %} <span class="sl-badge">👤 détection</span>{% endif %}</h2>
-{% if c.detection %}<p><a href="/equipements/cameras/passages?camera={{ c.id }}">📸 {{ c.passages_jour }} passage{% if c.passages_jour > 1 %}s{% endif %} aujourd’hui</a></p>{% endif %}
-{% if c.actif %}<p><img src="/salles/camera/{{ c.id }}/image" alt="Caméra injoignable : vérifiez l’adresse et le mot de passe" loading="lazy" style="max-width:100%;width:640px;border-radius:8px;background:#0002;min-height:60px"></p>
-{% if c.hors_ligne_depuis %}<p class="muted">⚠ hors ligne depuis {{ c.hors_ligne_depuis }}</p>{% endif %}{% endif %}
-{% if session.est_admin %}
-<form class="rust-actions" method="post" action="/equipements/cameras"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="id" value="{{ c.id }}">
-  <label>Nom<input name="nom" value="{{ c.nom }}" required></label>
-  <label>Salle<select name="salle_id"><option value="">— aucune —</option>{% for s in salles %}<option value="{{ s.id }}" {% if s.id == c.salle_id %}selected{% endif %}>{{ s.nom }}</option>{% endfor %}</select></label>
-  <label>Adresse du flux<input name="url" value="{{ c.url }}" required size="45" autocomplete="off"></label>
-  <label>Identifiant<input name="identifiant" value="{{ c.identifiant or '' }}" autocomplete="off"></label>
-  <label>Mot de passe<input type="password" name="mot_de_passe" autocomplete="new-password" placeholder="{% if c.mdp %}enregistré — laisser vide pour le garder{% endif %}"></label>
-  <label><input type="checkbox" name="actif" {% if c.actif %}checked{% endif %}> Active</label>
-  <label><input type="checkbox" name="detection" {% if c.detection %}checked{% endif %}> Détecter les personnes (photo de chaque passage)</label>
-  <label><input type="checkbox" name="detection_sms" {% if c.detection_sms %}checked{% endif %}> SMS à chaque passage (au plus un toutes les 10 min)</label>
-  <button>Enregistrer</button>
-</form>
-<form method="post" action="/equipements/cameras/{{ c.id }}/supprimer" onsubmit="return confirm('Supprimer la caméra {{ c.nom }} ?')"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer</button></form>
-{% endif %}
-</section>
+<article class="cam-tuile{% if not c.actif %} eteinte{% endif %}{% if c.hors_ligne_depuis %} hors-ligne{% endif %}" id="camera-{{ c.id }}">
+  <div class="cam-ecran">
+    {% if c.actif %}<img id="cam-img-{{ c.id }}" data-camera="{{ c.id }}" src="/salles/camera/{{ c.id }}/image" alt="Image de la caméra {{ c.nom }}" loading="lazy" title="Toucher pour agrandir">
+    {% else %}<div class="cam-vide">Caméra désactivée</div>{% endif %}
+    <div class="cam-bandeau-haut">
+      <span class="cam-nom"><i class="cam-point"></i>{{ c.nom }}</span>
+      {% if c.salle %}<span class="cam-etiquette">{{ c.salle }}</span>{% endif %}
+    </div>
+    <div class="cam-bandeau-bas">
+      {% if c.detection and c.actif %}<span class="cam-veille" title="Une photo est gardée à chaque passage de personne">● VEILLE PERSONNES</span>{% endif %}
+      <span class="cam-heure" id="cam-heure-{{ c.id }}">{% if c.hors_ligne_depuis %}hors ligne depuis {{ c.hors_ligne_depuis }}{% endif %}</span>
+    </div>
+  </div>
+  <div class="cam-pied">
+    <div class="cam-infos">
+      {% if c.detection %}<a href="/equipements/cameras/passages?camera={{ c.id }}">📸 <b>{{ c.passages_jour }}</b> passage{% if c.passages_jour > 1 %}s{% endif %} aujourd’hui</a>
+      {% if c.dernier_passage_texte %}<small>dernier : {{ c.dernier_passage_texte }}</small>{% endif %}
+      {% else %}<small class="cam-discret">Sans détection de personnes</small>{% endif %}
+    </div>
+    <div class="cam-boutons">
+      {% if c.actif %}<button type="button" class="cam-bouton" data-direct="{{ c.id }}">▶ Direct</button>
+      <button type="button" class="cam-bouton" data-grand="{{ c.id }}" title="Plein écran">🔍</button>{% endif %}
+      {% if session.est_admin %}<button type="button" class="cam-bouton" data-reglages="{{ c.id }}" title="Réglages">⚙</button>{% endif %}
+    </div>
+  </div>
+  {% if session.est_admin %}
+  <div class="cam-reglages" id="cam-reglages-{{ c.id }}" hidden>
+    <form method="post" action="/equipements/cameras"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="id" value="{{ c.id }}">
+      <div class="cam-champs">
+        <label>Nom<input name="nom" value="{{ c.nom }}" required></label>
+        <label>Salle<select name="salle_id"><option value="">— aucune —</option>{% for s in salles %}<option value="{{ s.id }}" {% if s.id == c.salle_id %}selected{% endif %}>{{ s.nom }}</option>{% endfor %}</select></label>
+        <label class="large">Adresse du flux<input name="url" value="{{ c.url }}" required autocomplete="off"></label>
+        <label>Identifiant<input name="identifiant" value="{{ c.identifiant or '' }}" autocomplete="off"></label>
+        <label>Mot de passe<input type="password" name="mot_de_passe" autocomplete="new-password" placeholder="{% if c.mdp %}enregistré — laisser vide{% endif %}"></label>
+      </div>
+      <div class="cam-interrupteurs">
+        <label class="cam-interrupteur"><input type="checkbox" name="actif" {% if c.actif %}checked{% endif %}><span></span>Caméra active</label>
+        <label class="cam-interrupteur"><input type="checkbox" name="detection" {% if c.detection %}checked{% endif %}><span></span>Détecter les personnes <small>photo de chaque passage</small></label>
+        <label class="cam-interrupteur"><input type="checkbox" name="detection_sms" {% if c.detection_sms %}checked{% endif %}><span></span>SMS à chaque passage <small>au plus un toutes les 10 min</small></label>
+      </div>
+      <div class="cam-boutons"><button>Enregistrer</button></div>
+    </form>
+    <form method="post" action="/equipements/cameras/{{ c.id }}/supprimer" onsubmit="return confirm('Supprimer la caméra {{ c.nom }} et ses photos de passage ?')" class="cam-supprimer"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer la caméra</button></form>
+  </div>
+  {% endif %}
+</article>
 {% endfor %}
+</div>
+
+{% if recents %}
+<section class="card cam-recents">
+  <h2>📸 Derniers passages <a href="/equipements/cameras/passages">tout voir →</a></h2>
+  <div class="cam-bande">
+  {% for p in recents %}<a class="cam-vignette" href="/equipements/cameras/passages?jour={{ p.quand[:10] }}#passage-{{ p.id }}">
+    <span class="cp-photo"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage {{ p.quand_texte }}" loading="lazy">{% for b in p.boites %}<span class="cp-boite" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"></span>{% endfor %}</span>
+    <small><b>{{ p.quand_texte }}</b> · {{ p.camera or 'caméra supprimée' }}</small>
+  </a>{% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endif %}
 
 {% if session.est_admin %}
-<section class="card"><h2>Ajouter une caméra</h2>
-<form class="rust-actions" method="post" action="/equipements/cameras"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
-  <label>Nom<input name="nom" placeholder="Mater 1" required></label>
-  <label>Salle<select name="salle_id"><option value="">— aucune —</option>{% for s in salles %}<option value="{{ s.id }}">{{ s.nom }}</option>{% endfor %}</select></label>
-  <label>Adresse du flux<input name="url" placeholder="rtsp://192.168.1.2:554/Streaming/Channels/102" required size="45" autocomplete="off"></label>
-  <label>Identifiant<input name="identifiant" placeholder="admin" autocomplete="off"></label>
-  <label>Mot de passe<input type="password" name="mot_de_passe" autocomplete="new-password"></label>
-  <label><input type="checkbox" name="actif" checked> Active</label>
-  <label><input type="checkbox" name="detection"> Détecter les personnes (photo de chaque passage)</label>
-  <label><input type="checkbox" name="detection_sms"> SMS à chaque passage (au plus un toutes les 10 min)</label>
-  <button>Ajouter</button>
+<details class="card cam-plie" {% if not cameras %}open{% endif %}><summary>➕ Ajouter une caméra</summary>
+<form method="post" action="/equipements/cameras"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+  <div class="cam-champs">
+    <label>Nom<input name="nom" placeholder="Mater 1" required></label>
+    <label>Salle<select name="salle_id"><option value="">— aucune —</option>{% for s in salles %}<option value="{{ s.id }}">{{ s.nom }}</option>{% endfor %}</select></label>
+    <label class="large">Adresse du flux<input name="url" placeholder="rtsp://192.168.1.2:554/Streaming/Channels/102" required autocomplete="off"></label>
+    <label>Identifiant<input name="identifiant" placeholder="admin" autocomplete="off"></label>
+    <label>Mot de passe<input type="password" name="mot_de_passe" autocomplete="new-password"></label>
+  </div>
+  <div class="cam-interrupteurs">
+    <label class="cam-interrupteur"><input type="checkbox" name="actif" checked><span></span>Caméra active</label>
+    <label class="cam-interrupteur"><input type="checkbox" name="detection"><span></span>Détecter les personnes <small>photo de chaque passage</small></label>
+    <label class="cam-interrupteur"><input type="checkbox" name="detection_sms"><span></span>SMS à chaque passage <small>au plus un toutes les 10 min</small></label>
+  </div>
+  <div class="cam-boutons"><button>Ajouter</button></div>
 </form>
-</section>
+</details>
 {% else %}<section class="card"><p class="muted">Réglages réservés à l’administrateur.</p></section>{% endif %}
+
+<details class="card cam-plie"><summary>ℹ️ Comment ça marche</summary>
+<p>L’image est prise dans le flux vidéo <b>seulement quand une page l’affiche</b>, puis la connexion est fermée : sans détection de personnes, rien n’est enregistré et le serveur ne travaille pas quand personne ne regarde. En « Direct », l’image se renouvelle toutes les 2 secondes tant que la page est ouverte. Préférez le <b>flux secondaire</b> de la caméra (plus petit, plus rapide).</p>
+<p><b>👤 Détection de personnes</b> : à chaque passage d’une personne, une photo est gardée <b>30 jours</b> (au plus une toutes les 30 s par caméra), avec un SMS si vous le demandez. Les animaux, la pluie, les ombres et les phares ne gardent pas de photo. Caméra Reolink : le serveur ne regarde que pendant un mouvement signalé par la caméra. Autre caméra : une image est analysée toutes les 5 secondes. Tout se fait sur ce serveur, rien ne part sur Internet.</p>
+<p class="muted">Adresse habituelle : <code>rtsp://192.168.1.2:554/Streaming/Channels/102</code>. Le mot de passe reste sur le serveur.</p>
+</details>
 <p><a href="/equipements">← Retour à Mes équipements</a></p>
-</div>{% endblock %}
+</div>
+
+<script>
+(function () {
+  // Direct : chaque image se renouvelle toutes les 2 s tant que la page est
+  // visible ; rien ne tourne sinon.
+  var directs = {};
+  function heure(id, texte) { var h = document.getElementById('cam-heure-' + id); if (h) h.textContent = texte; }
+  function suivante(id) {
+    if (!directs[id] || document.hidden) return;
+    var img = document.getElementById('cam-img-' + id), nouvelle = new Image();
+    nouvelle.onload = function () {
+      img.src = nouvelle.src;
+      heure(id, '● direct · ' + new Date().toLocaleTimeString('fr-FR'));
+      if (directs[id]) directs[id] = setTimeout(function () { suivante(id); }, 2000);
+    };
+    nouvelle.onerror = function () { if (directs[id]) directs[id] = setTimeout(function () { suivante(id); }, 5000); };
+    nouvelle.src = '/salles/camera/' + id + '/image?t=' + Date.now();
+  }
+  function basculer(id, allumer) {
+    var bouton = document.querySelector('[data-direct="' + id + '"]'), tuile = document.getElementById('camera-' + id);
+    if (allumer === undefined) allumer = !directs[id];
+    if (!allumer) { clearTimeout(directs[id]); delete directs[id]; }
+    else if (!directs[id]) { directs[id] = true; suivante(id); }
+    if (bouton) bouton.textContent = allumer ? '■ Arrêter' : '▶ Direct';
+    if (tuile) tuile.classList.toggle('en-direct', !!allumer);
+    var tout = document.getElementById('cam-tout-direct');
+    if (tout) tout.textContent = Object.keys(directs).length ? '■ Tout arrêter' : '▶ Tout en direct';
+  }
+  document.querySelectorAll('[data-direct]').forEach(function (b) {
+    b.addEventListener('click', function () { basculer(b.dataset.direct); });
+  });
+  var tout = document.getElementById('cam-tout-direct');
+  if (tout) tout.addEventListener('click', function () {
+    var allumer = !Object.keys(directs).length;
+    document.querySelectorAll('[data-direct]').forEach(function (b) { basculer(b.dataset.direct, allumer); });
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) Object.keys(directs).forEach(suivante);
+  });
+  document.querySelectorAll('.cam-ecran img[data-camera]').forEach(function (img) {
+    img.addEventListener('load', function () {
+      var id = img.dataset.camera;
+      if (!directs[id] && !img.closest('.hors-ligne')) heure(id, 'image de ' + new Date().toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'}));
+    });
+  });
+  // Plein écran : toucher l'image ou 🔍 ; Échap ou nouveau toucher pour revenir.
+  function grand(id) {
+    var img = document.getElementById('cam-img-' + id);
+    if (img) img.classList.toggle('camera-grande');
+  }
+  document.querySelectorAll('[data-grand]').forEach(function (b) { b.addEventListener('click', function () { grand(b.dataset.grand); }); });
+  document.querySelectorAll('.cam-ecran img[data-camera]').forEach(function (img) { img.addEventListener('click', function () { grand(img.dataset.camera); }); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') document.querySelectorAll('.camera-grande').forEach(function (i) { i.classList.remove('camera-grande'); });
+  });
+  // Réglages repliés sous chaque caméra.
+  document.querySelectorAll('[data-reglages]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var r = document.getElementById('cam-reglages-' + b.dataset.reglages);
+      r.hidden = !r.hidden;
+      b.classList.toggle('actif', !r.hidden);
+    });
+  });
+})();
+</script>
+{% endblock %}

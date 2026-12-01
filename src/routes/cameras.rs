@@ -187,6 +187,16 @@ pub(super) async fn image(State(state): State<AppState>, Path(id): Path<i64>) ->
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], jpeg).into_response())
 }
 
+/// « 14:32 » pour aujourd'hui, sinon « 30/11 14:32 ».
+fn quand_court(quand: &str, aujourdhui: &str) -> String {
+    let heure = quand.get(11..16).unwrap_or("");
+    if quand.starts_with(aujourdhui) {
+        heure.to_string()
+    } else {
+        format!("{}/{} {heure}", quand.get(8..10).unwrap_or(""), quand.get(5..7).unwrap_or(""))
+    }
+}
+
 pub(super) async fn page(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
@@ -199,16 +209,40 @@ pub(super) async fn page(
         "SELECT c.id, c.nom, c.url, c.identifiant, \
          (c.mot_de_passe IS NOT NULL AND c.mot_de_passe<>'') AS mdp, c.salle_id, c.actif, s.nom AS salle, \
          c.detection, c.detection_sms, \
-         (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.quand >= date('now','localtime')) AS passages_jour \
+         (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.quand >= date('now','localtime')) AS passages_jour, \
+         (SELECT MAX(p.quand) FROM camera_passage p WHERE p.camera_id=c.id) AS dernier_passage \
          FROM camera c LEFT JOIN salle s ON s.id=c.salle_id ORDER BY s.ordre, s.nom, c.nom",
     )
     .await?;
+    let aujourdhui = Local::now().format("%Y-%m-%d").to_string();
     for camera in &mut cameras {
         let depuis = camera.get("id").and_then(Value::as_i64).and_then(hors_ligne_depuis);
-        if let (Some(depuis), Some(objet)) = (depuis, camera.as_object_mut()) {
-            objet.insert("hors_ligne_depuis".into(), json!(depuis));
+        let dernier = camera.get("dernier_passage").and_then(Value::as_str).map(|q| quand_court(q, &aujourdhui));
+        if let Some(objet) = camera.as_object_mut() {
+            if let Some(depuis) = depuis {
+                objet.insert("hors_ligne_depuis".into(), json!(depuis));
+            }
+            objet.insert("dernier_passage_texte".into(), json!(dernier));
         }
     }
+    let mut recents = generic_rows(
+        pool,
+        "SELECT p.id, p.quand, p.personnes, p.boites, c.nom AS camera FROM camera_passage p \
+         LEFT JOIN camera c ON c.id=p.camera_id ORDER BY p.quand DESC LIMIT 6",
+    )
+    .await?;
+    for passage in &mut recents {
+        let texte = passage["quand"].as_str().map(|q| quand_court(q, &aujourdhui));
+        passage["quand_texte"] = json!(texte);
+        passage["boites"] = passage["boites"].as_str().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(json!([]));
+    }
+    ctx.insert("stats".into(), json!({
+        "actives": cameras.iter().filter(|c| c["actif"].as_i64() == Some(1)).count(),
+        "hors_ligne": cameras.iter().filter(|c| c.get("hors_ligne_depuis").is_some()).count(),
+        "detection": cameras.iter().filter(|c| c["actif"].as_i64() == Some(1) && c["detection"].as_i64() == Some(1)).count(),
+        "passages_jour": cameras.iter().filter_map(|c| c["passages_jour"].as_i64()).sum::<i64>(),
+    }));
+    ctx.insert("recents".into(), Value::Array(recents));
     ctx.insert("cameras".into(), Value::Array(cameras));
     ctx.insert("salles".into(), Value::Array(generic_rows(pool, "SELECT id, nom FROM salle ORDER BY ordre, nom").await?));
     ctx.insert("resultat".into(), json!(query.get("resultat")));
@@ -851,6 +885,10 @@ mod tests {
         assert!(html.contains("left:25"), "boîte placée sur la photo");
         let Html(html) = page(State(state.clone()), Extension(session), Query(HashMap::new())).await.unwrap();
         assert!(html.contains("Détecter les personnes"));
+        assert!(html.contains("cam-tuile"), "mur d'images");
+        assert!(html.contains("Derniers passages"));
+        assert_eq!(quand_court("2026-12-01 14:32:05", "2026-12-01"), "14:32");
+        assert_eq!(quand_court("2026-11-30 08:05:00", "2026-12-01"), "30/11 08:05");
     }
 
     #[test]
