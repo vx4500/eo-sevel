@@ -35,13 +35,13 @@
 </section>
 
 <section class="dashboard-kpis" aria-label="Indicateurs principaux">
-  <div class="dashboard-kpi"><span class="kpi-symbol">B</span><div><b>{{ stats.band_configured }}</b><small>Bandes configurées · {{ stats.band_active }} cycles ouverts</small></div></div>
+  <div class="dashboard-kpi"><span class="kpi-symbol">B</span><div>{% if stats.band_configured is not none %}<b>{{ stats.band_configured }}</b><small>Bandes configurées · {{ stats.band_active }} cycles ouverts</small>{% else %}<b>{{ stats.band_active }}</b><small>Cycles ouverts · <a href="/parametres#conduite-bandes">conduite à configurer</a></small>{% endif %}</div></div>
   <div class="dashboard-kpi"><span class="kpi-symbol">T</span><div><b>{{ stats.truies }}</b><small>Truies actives</small></div></div>
   <div class="dashboard-kpi"><span class="kpi-symbol">PV</span><div><b>{{ stats.porcs_vendus_annee }}</b><small>Porcs vendus {{ annee }}</small></div></div>
   <div class="dashboard-kpi"><span class="kpi-symbol">€/kg</span><div><b>{% if stats.prix_ht_kg is not none %}{{ stats.prix_ht_kg|decimal3 }} €{% else %}—{% endif %}</b><small>Prix HT {{ annee }}</small></div></div>
   <div class="dashboard-kpi"><span class="kpi-symbol">M5</span><div><b>{% if stats.prix_dernieres_ventes is not none %}{{ stats.prix_dernieres_ventes|decimal3 }} €{% else %}—{% endif %}</b><small>Moyenne 5 ventes</small></div></div>
   <div class="dashboard-kpi alert-kpi"><span class="kpi-symbol">P</span><div><b>{{ stats.morts_annee }}</b><small>Pertes déclarées {{ annee }}</small></div></div>
-  <div class="dashboard-kpi"><span class="kpi-symbol">€</span><div><b>{{ stats.marge|euro }}</b><small>Marge partielle</small></div></div>
+  <div class="dashboard-kpi"><span class="kpi-symbol">€</span><div><b>{{ stats.marge|euro0 }}</b><small>Marge partielle</small></div></div>
 </section>
 
 <section class="band-control">

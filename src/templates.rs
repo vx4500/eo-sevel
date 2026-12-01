@@ -401,6 +401,7 @@ pub fn build() -> anyhow::Result<Environment<'static>> {
     )?;
     env.add_filter("date_fr", date_fr);
     env.add_filter("euro", euro);
+    env.add_filter("euro0", euro0);
     env.add_filter("decimal1", decimal1);
     env.add_filter("decimal2", decimal2);
     env.add_filter("decimal3", decimal3);
@@ -420,9 +421,31 @@ fn date_fr(value: Value) -> String {
         .unwrap_or_else(|_| "—".to_string())
 }
 
+/// Sépare les milliers par une espace fine insécable : « 7 694 738 ».
+fn milliers(entier: &str) -> String {
+    let (signe, chiffres) = entier.strip_prefix('-').map_or(("", entier), |c| ("-", c));
+    let mut sortie = String::new();
+    for (i, c) in chiffres.chars().enumerate() {
+        if i > 0 && (chiffres.len() - i) % 3 == 0 {
+            sortie.push('\u{202f}');
+        }
+        sortie.push(c);
+    }
+    format!("{signe}{sortie}")
+}
+
+/// Montant en euros, centimes compris : « 7 694 738,05 € ».
 fn euro(value: Value) -> String {
     let number = f64::try_from(value).unwrap_or(0.0);
-    format!("{number:.2} €").replace('.', ",")
+    let texte = format!("{number:.2}");
+    let (entier, centimes) = texte.split_once('.').unwrap_or((&texte, "00"));
+    format!("{},{centimes} €", milliers(entier))
+}
+
+/// Montant arrondi à l'euro, pour les grands chiffres : « 7 694 738 € ».
+fn euro0(value: Value) -> String {
+    let number = f64::try_from(value).unwrap_or(0.0);
+    format!("{} €", milliers(&format!("{number:.0}")))
 }
 
 fn decimal1(value: Value) -> String {
@@ -450,6 +473,16 @@ fn id_in_csv(value: Value, id: i64) -> bool {
 mod tests {
     use minijinja::Value;
     use std::fs;
+
+    #[test]
+    fn montants_en_euros_avec_les_milliers_separes() {
+        assert_eq!(super::euro(Value::from(7_694_738.05)), "7\u{202f}694\u{202f}738,05 €");
+        assert_eq!(super::euro(Value::from(300.0)), "300,00 €");
+        assert_eq!(super::euro(Value::from(-1482.5)), "-1\u{202f}482,50 €");
+        assert_eq!(super::euro(Value::from(-0.004)), "-0,00 €");
+        assert_eq!(super::euro0(Value::from(7_694_738.05)), "7\u{202f}694\u{202f}738 €");
+        assert_eq!(super::euro0(Value::from(999.6)), "1\u{202f}000 €");
+    }
 
     #[test]
     fn tous_les_modeles_html_sont_valides() {

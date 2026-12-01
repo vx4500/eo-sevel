@@ -58,8 +58,88 @@ pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
             .await?;
     }
     vente_directe(pool).await?;
+    comme_un_elevage_equipe(pool).await?;
     completer_economie(pool).await?;
     prune(pool).await?;
+    Ok(())
+}
+
+/// Salles ajoutées à la démo, sur le modèle d'un site naisseur-engraisseur
+/// réel : nom, type, nombre de cases.
+const SALLES_DEMO: &[(&str, &str, i64)] = &[
+    ("Verraterie", "verraterie", 1),
+    ("Gestante", "gestante", 1),
+    ("Mater 1", "maternite", 1),
+    ("Mater 2", "maternite", 1),
+    ("Mater 3", "maternite", 1),
+    ("Post-sevrage 1", "post_sevrage", 3),
+    ("Post-sevrage 2", "post_sevrage", 3),
+    ("Post-sevrage 3", "post_sevrage", 3),
+    ("Engraissement 1", "engraissement", 5),
+    ("Engraissement 2", "engraissement", 5),
+    ("Engraissement 3", "engraissement", 5),
+    ("Engraissement 4", "engraissement", 5),
+    ("Engraissement 5", "engraissement", 5),
+];
+
+/// Complément réservé au portail fictif : la démo montre les mêmes menus et
+/// réglages qu'un élevage équipé (modules, conduite réglée, salles d'un site
+/// complet). Une seule fois par base ; aucune saisie existante modifiée.
+async fn comme_un_elevage_equipe(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(&mut *tx)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Complément d'équipement réservé à la démonstration");
+    let inserted = sqlx::query("INSERT OR IGNORE INTO parametre(cle,valeur) VALUES('demo_environnement_v1','1')")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if inserted == 0 {
+        tx.commit().await?;
+        return Ok(());
+    }
+    let bandes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bande WHERE active=1").fetch_one(&mut *tx).await?;
+    let reglages = [
+        ("module_equipements", "1".to_string()),
+        ("module_machine_soupe", "1".to_string()),
+        ("module_prestataires", "1".to_string()),
+        ("module_charcutiers_rfid", "1".to_string()),
+        ("module_genetique", "1".to_string()),
+        ("module_vente_directe", "1".to_string()),
+        ("type_elevage", "naisseur_engraisseur".to_string()),
+        ("equipements_masques", "laezh,treizh,kren".to_string()),
+        ("nombre_bandes", bandes.max(1).to_string()),
+    ];
+    for (cle, valeur) in reglages {
+        sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO NOTHING")
+            .bind(cle)
+            .bind(valeur)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // Les salles vont sur le site principal (celui de la maternité de démo).
+    let site: Option<i64> = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT site_id FROM salle WHERE nom='Maternité démo' LIMIT 1),(SELECT MIN(id) FROM site))",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(site) = site {
+        for (ordre, (nom, genre, cases)) in SALLES_DEMO.iter().enumerate() {
+            let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM salle WHERE nom=?").bind(nom).fetch_one(&mut *tx).await?;
+            if existe == 0 {
+                sqlx::query("INSERT INTO salle(site_id,nom,type,nb_cases,ordre) VALUES(?,?,?,?,?)")
+                    .bind(site)
+                    .bind(nom)
+                    .bind(genre)
+                    .bind(cases)
+                    .bind(ordre as i64 + 2)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -349,6 +429,29 @@ async fn vente_directe(pool: &SqlitePool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn la_demo_a_les_menus_et_les_salles_d_un_elevage_equipe() -> anyhow::Result<()> {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        assert!(comme_un_elevage_equipe(&p).await.is_err(), "jamais sur une vraie base");
+        sqlx::raw_sql("INSERT INTO parametre(cle,valeur) VALUES('demo_portal','1'),('module_genetique','0');
+          INSERT INTO site(id,code,nom) VALUES(1,'P','Site principal (démo)');
+          INSERT INTO salle(site_id,nom,type,nb_cases,ordre) VALUES(1,'Maternité démo','maternité',1,1);
+          INSERT INTO bande(code,active) VALUES('DEMO-B1',1),('DEMO-B2',1),('DEMO-B3',1);").execute(&p).await?;
+        comme_un_elevage_equipe(&p).await?;
+        comme_un_elevage_equipe(&p).await?;
+        let lire = |cle: &'static str| {
+            let p = p.clone();
+            async move { sqlx::query_scalar::<_, String>("SELECT valeur FROM parametre WHERE cle=?").bind(cle).fetch_one(&p).await }
+        };
+        assert_eq!(lire("module_equipements").await?, "1");
+        assert_eq!(lire("nombre_bandes").await?, "3");
+        assert_eq!(lire("module_genetique").await?, "0", "un réglage déjà fait est gardé");
+        let salles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM salle").fetch_one(&p).await?;
+        assert_eq!(salles, 1 + SALLES_DEMO.len() as i64, "ajoutées une seule fois");
+        Ok(())
+    }
     #[tokio::test]
     async fn economie_additive_idempotente_et_reservee_a_la_demo() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new()

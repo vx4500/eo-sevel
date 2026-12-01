@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.90.0** — Caméras : détection des véhicules et des animaux.
+Version actuelle : **2.90.1** — Montants avec milliers séparés, tableau de bord corrigé, démo équipée.
 
+
+Version Rust 2.90.1 : filtre euro avec milliers séparés par une espace fine insécable (milliers()), nouveau filtre euro0 (arrondi à l'euro) pour la case Marge partielle du tableau de bord ; case « Bandes configurées » : sans nombre_bandes, affiche les cycles ouverts et « conduite à configurer » au lieu de « None ». Démo : demo_portal::comme_un_elevage_equipe (marqueur demo_environnement_v1) active les modules équipements, machine à soupe, prestataires, charcutiers RFID, génétique, vente directe, type naisseur-engraisseur, modules d'équipement masqués comme à La Basse Chevrie, nombre_bandes = bandes actives, et ajoute 13 salles d'un site complet (SALLES_DEMO). Tests montants_en_euros_avec_les_milliers_separes, la_demo_a_les_menus_et_les_salles_d_un_elevage_equipe.
 
 Version Rust 2.90.0 : détection étendue. detection.rs : Genre (personne/vehicule/animal), CLASSES COCO retenues (personne ; vélo, voiture, moto, bus, camion ; oiseau, chat, chien, cheval, mouton, vache), classe la plus probable de chaque case gardée seulement si elle est dans la liste (un container « train » n'est pas repris en camion), NMS par famille, objets() remplace personnes(). Colonnes camera.detection_vehicules / detection_animaux et camera_passage.genres (db::colonne_genres_passage). Boucle : familles cochées par caméra ; photo si personne ou si véhicule/animal absent à la même place (recouvrement > 0,6) à l'analyse précédente (nouveautes, Suivi.deja_la non mis à jour pendant la pause de 30 s) ; SMS seulement pour une personne. Boîtes enregistrées avec genre et nom, résumé « 1 camion · 1 chien » (boites_et_resume, anciens passages = personnes). Pages : interrupteurs véhicules/animaux, badge VEILLE 👤 🚚 🐕, cadres de couleur étiquetés, filtre Quoi sur /equipements/cameras/passages (?genre=), cartes de passages sombres.
 
