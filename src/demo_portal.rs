@@ -59,6 +59,8 @@ pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
     }
     vente_directe(pool).await?;
     comme_un_elevage_equipe(pool).await?;
+    cases_et_animaux(pool).await?;
+    completer_vitrine(pool).await?;
     plan_demo(pool).await?;
     ambiance_fictive(pool).await?;
     completer_economie(pool).await?;
@@ -147,6 +149,512 @@ async fn plan_demo(pool: &SqlitePool) -> anyhow::Result<()> {
             .bind(h)
             .execute(&mut *tx)
             .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Tailles de `parts` lots qui se partagent `n` animaux, les premiers lots
+/// prenant l'éventuel reste.
+fn partager(n: i64, parts: usize) -> Vec<i64> {
+    if parts == 0 {
+        return Vec::new();
+    }
+    let p = parts as i64;
+    (0..p).map(|i| n / p + i64::from(i < n % p)).collect()
+}
+
+/// Salles attribuées à chaque bande, dans l'ordre : les salles se partagent
+/// entre les bandes ; s'il y a plus de bandes que de salles, des bandes
+/// partagent une salle.
+fn repartir(bandes: usize, salles: &[i64]) -> Vec<Vec<i64>> {
+    let s = salles.len();
+    if bandes == 0 || s == 0 {
+        return vec![Vec::new(); bandes];
+    }
+    (0..bandes)
+        .map(|i| {
+            if bandes >= s {
+                vec![salles[i * s / bandes]]
+            } else {
+                salles[i * s / bandes..(i + 1) * s / bandes].to_vec()
+            }
+        })
+        .collect()
+}
+
+async fn nouvelle_case(
+    c: &mut sqlx::SqliteConnection,
+    salle: i64,
+    nom: &str,
+    truies: Option<i64>,
+    porcelets: Option<i64>,
+) -> anyhow::Result<i64> {
+    Ok(sqlx::query("INSERT INTO casesalle(salle_id,nom,nb_max_truies,nb_max_porcelets) VALUES(?,?,?,?)")
+        .bind(salle)
+        .bind(nom)
+        .bind(truies)
+        .bind(porcelets)
+        .execute(&mut *c)
+        .await?
+        .last_insert_rowid())
+}
+
+async fn placer_truie(c: &mut sqlx::SqliteConnection, truie: i64, bande: i64, salle: i64, case: i64, date: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE truie SET salle_id=?,case_id=? WHERE id=?").bind(salle).bind(case).bind(truie).execute(&mut *c).await?;
+    sqlx::query("INSERT INTO transfert(date,espece,bande_id,salle_dest_id,case_dest_id,nombre,truie_id,note) VALUES(?,'truie',?,?,?,1,?,'Donnée de démonstration')")
+        .bind(date)
+        .bind(bande)
+        .bind(salle)
+        .bind(case)
+        .bind(truie)
+        .execute(&mut *c)
+        .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn deplacer_porcs(
+    c: &mut sqlx::SqliteConnection,
+    bande: i64,
+    date: &str,
+    source: Option<(i64, i64)>,
+    salle: i64,
+    case: i64,
+    nombre: i64,
+) -> anyhow::Result<()> {
+    if nombre <= 0 {
+        return Ok(());
+    }
+    sqlx::query("INSERT INTO transfert(date,espece,bande_id,salle_source_id,case_source_id,salle_dest_id,case_dest_id,nombre,note) VALUES(?,'porc',?,?,?,?,?,?,'Donnée de démonstration')")
+        .bind(date)
+        .bind(bande)
+        .bind(source.map(|s| s.0))
+        .bind(source.map(|s| s.1))
+        .bind(salle)
+        .bind(case)
+        .bind(nombre)
+        .execute(&mut *c)
+        .await?;
+    Ok(())
+}
+
+/// Complément réservé au portail fictif : crée les cases des salles de la
+/// démo et y range les animaux selon l'âge de chaque bande active, comme
+/// dans un élevage en bandes à 3 semaines. Truies en maternité (une place
+/// chacune, avec leur portée) jusqu'au sevrage à 28 jours, puis en
+/// verraterie jusqu'à 63 jours, puis en gestante. Porcs en post-sevrage de
+/// 28 à 77 jours, puis en engraissement (ou chez le prestataire pour les
+/// bandes engraissées dehors). Chaque déplacement est un vrai transfert
+/// daté, pour que les effectifs et l'historique se calculent comme chez un
+/// éleveur. Une seule fois par base, seulement si ces salles n'ont pas de case.
+async fn cases_et_animaux(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(&mut *tx)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Cases de démonstration réservées à la démonstration");
+    let mut salle = std::collections::HashMap::new();
+    for (nom, _, _) in SALLES_DEMO {
+        let id: Option<i64> = sqlx::query_scalar("SELECT id FROM salle WHERE nom=?").bind(nom).fetch_optional(&mut *tx).await?;
+        let Some(id) = id else {
+            tx.commit().await?;
+            return Ok(());
+        };
+        salle.insert(*nom, id);
+    }
+    let mut deja = 0_i64;
+    for id in salle.values() {
+        deja += sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM casesalle WHERE salle_id=?").bind(id).fetch_one(&mut *tx).await?;
+    }
+    let inserted = sqlx::query("INSERT OR IGNORE INTO parametre(cle,valeur) VALUES('demo_cases_v1','1')")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if inserted == 0 || deja > 0 {
+        tx.commit().await?;
+        return Ok(());
+    }
+    let s = |nom: &str| salle[nom];
+    let aujourdhui = chrono::Local::now().date_naive();
+    let jour = |mb: chrono::NaiveDate, plus: i64| (mb + chrono::Duration::days(plus)).format("%Y-%m-%d").to_string();
+    let bandes: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT id,date_mb,engraisseur_id FROM bande WHERE active=1 AND date_mb IS NOT NULL ORDER BY date_mb DESC,id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let (mut mater, mut verr, mut gest, mut ps, mut engr, mut dehors) = (vec![], vec![], vec![], vec![], vec![], vec![]);
+    for (id, date_mb, engraisseur) in bandes {
+        let Ok(mb) = chrono::NaiveDate::parse_from_str(date_mb.get(..10).unwrap_or(&date_mb), "%Y-%m-%d") else { continue };
+        let age = (aujourdhui - mb).num_days();
+        if age < 0 {
+            continue;
+        }
+        if age < 28 {
+            mater.push((id, mb));
+        } else if age < 63 {
+            verr.push((id, mb));
+        } else {
+            gest.push((id, mb));
+        }
+        if (28..77).contains(&age) {
+            ps.push((id, mb));
+        } else if (77..180).contains(&age) {
+            if engraisseur.is_some() { dehors.push((id, mb)) } else { engr.push((id, mb)) }
+        }
+    }
+    let truies_de = |bande: i64| {
+        sqlx::query_scalar::<_, i64>("SELECT t.id FROM truie t JOIN bande b ON b.code=t.bande_code WHERE b.id=? AND t.reformee=0 ORDER BY t.num_travail").bind(bande)
+    };
+
+    // Maternité : une place par truie, la bande la plus jeune dans la plus
+    // grande salle.
+    let mut places: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for ((bande, mb), salles) in mater.iter().zip(repartir(mater.len(), &[s("Mater 3"), s("Mater 1"), s("Mater 2")])) {
+        let truies = truies_de(*bande).fetch_all(&mut *tx).await?;
+        let mut reste = truies.iter();
+        for (salle_id, n) in salles.iter().zip(partager(truies.len() as i64, salles.len())) {
+            for truie in reste.by_ref().take(n as usize) {
+                let numero = places.entry(*salle_id).or_insert(0);
+                *numero += 1;
+                let case = nouvelle_case(&mut tx, *salle_id, &format!("Place {numero}"), Some(1), Some(16)).await?;
+                placer_truie(&mut tx, *truie, *bande, *salle_id, case, &jour(*mb, -5)).await?;
+            }
+        }
+    }
+    // Verraterie et gestante : cases collectives de 25 truies.
+    for (salle_id, lot, entree) in [(s("Verraterie"), &verr, 28), (s("Gestante"), &gest, 63)] {
+        let mut numero = 0;
+        for (bande, mb) in lot.iter() {
+            let truies = truies_de(*bande).fetch_all(&mut *tx).await?;
+            for groupe in truies.chunks(25) {
+                numero += 1;
+                let case = nouvelle_case(&mut tx, salle_id, &format!("Case {numero}"), Some(25), None).await?;
+                for truie in groupe {
+                    placer_truie(&mut tx, *truie, *bande, salle_id, case, &jour(*mb, entree)).await?;
+                }
+            }
+        }
+    }
+    // Post-sevrage et engraissement : les cases prévues pour chaque salle.
+    let mut cases_de: std::collections::HashMap<i64, Vec<i64>> = std::collections::HashMap::new();
+    for (nom, genre, n) in SALLES_DEMO {
+        if *genre == "post_sevrage" || *genre == "engraissement" {
+            let mut ids = Vec::new();
+            for k in 1..=*n {
+                ids.push(nouvelle_case(&mut tx, s(nom), &format!("Case {k}"), None, None).await?);
+            }
+            cases_de.insert(s(nom), ids);
+        }
+    }
+    let sevres = |bande: i64| {
+        sqlx::query_scalar::<_, i64>("SELECT CAST(COALESCE(SUM(nb_sevres),0) AS INTEGER) FROM evenement WHERE bande_id=? AND type='sevrage'").bind(bande)
+    };
+    let salles_ps = [s("Post-sevrage 1"), s("Post-sevrage 2"), s("Post-sevrage 3")];
+    for ((bande, mb), salles) in ps.iter().zip(repartir(ps.len(), &salles_ps)) {
+        let total = sevres(*bande).fetch_one(&mut *tx).await?;
+        let cases: Vec<(i64, i64)> = salles.iter().flat_map(|sa| cases_de[sa].iter().map(move |c| (*sa, *c))).collect();
+        for ((salle_id, case), n) in cases.iter().zip(partager(total, cases.len())) {
+            deplacer_porcs(&mut tx, *bande, &jour(*mb, 28), None, *salle_id, *case, n).await?;
+        }
+    }
+    // Bandes plus âgées : passées par le post-sevrage 1, puis en
+    // engraissement sur place ou chez le prestataire.
+    let exterieure: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT c.salle_id,c.id FROM casesalle c JOIN salle s ON s.id=c.salle_id WHERE s.nom='Engraissement extérieur démo' ORDER BY c.id LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let salles_engr = [s("Engraissement 1"), s("Engraissement 2"), s("Engraissement 3"), s("Engraissement 4"), s("Engraissement 5")];
+    let mut destinations: Vec<((i64, chrono::NaiveDate), Vec<(i64, i64)>)> = engr
+        .iter()
+        .zip(repartir(engr.len(), &salles_engr))
+        .map(|(b, salles)| (*b, salles.iter().flat_map(|sa| cases_de[sa].iter().map(move |c| (*sa, *c))).collect()))
+        .collect();
+    if let Some(ext) = exterieure {
+        destinations.extend(dehors.iter().map(|b| (*b, vec![ext])));
+    }
+    let ps1 = s("Post-sevrage 1");
+    for ((bande, mb), cases) in destinations {
+        let total = sevres(bande).fetch_one(&mut *tx).await?;
+        let passage = &cases_de[&ps1];
+        for (j, ((salle_id, case), n)) in cases.iter().zip(partager(total, cases.len())).enumerate() {
+            let p = passage[j % passage.len()];
+            deplacer_porcs(&mut tx, bande, &jour(mb, 28), None, ps1, p, n).await?;
+            deplacer_porcs(&mut tx, bande, &jour(mb, 77), Some((ps1, p)), *salle_id, *case, n).await?;
+        }
+    }
+    // L'ancienne salle unique de la démo, vidée, disparaît si plus rien ne
+    // s'y rapporte (sinon elle reste, simplement vide).
+    let vieille: Option<i64> = sqlx::query_scalar("SELECT id FROM salle WHERE nom='Maternité démo'").fetch_optional(&mut *tx).await?;
+    if let Some(v) = vieille {
+        let occupe: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM truie WHERE salle_id=?1 OR case_id IN (SELECT id FROM casesalle WHERE salle_id=?1)) \
+                  + (SELECT COUNT(*) FROM transfert WHERE salle_dest_id=?1 OR salle_source_id=?1 \
+                       OR case_dest_id IN (SELECT id FROM casesalle WHERE salle_id=?1) OR case_source_id IN (SELECT id FROM casesalle WHERE salle_id=?1)) \
+                  + (SELECT COUNT(*) FROM evenement WHERE case_id IN (SELECT id FROM casesalle WHERE salle_id=?1))",
+        )
+        .bind(v)
+        .fetch_one(&mut *tx)
+        .await?;
+        if occupe == 0 {
+            // Une autre table qui s'y rapporterait fait échouer la suppression :
+            // la salle reste alors, sans gêner le reste.
+            let _ = sqlx::query("DELETE FROM ambiance_etat WHERE salle_id=?").bind(v).execute(&mut *tx).await;
+            if sqlx::query("DELETE FROM casesalle WHERE salle_id=?").bind(v).execute(&mut *tx).await.is_ok() {
+                let _ = sqlx::query("DELETE FROM salle WHERE id=?").bind(v).execute(&mut *tx).await;
+            }
+        }
+    }
+    // Capacité de chaque case un peu au-dessus de son effectif.
+    sqlx::query(
+        "UPDATE casesalle SET nb_max_porcs=(SELECT ((SUM(CASE WHEN t.case_dest_id=casesalle.id THEN t.nombre ELSE -t.nombre END)*11/10)/10+1)*10 \
+           FROM transfert t WHERE t.espece='porc' AND (t.case_dest_id=casesalle.id OR t.case_source_id=casesalle.id)) \
+         WHERE salle_id IN (SELECT id FROM salle WHERE type IN ('post_sevrage','engraissement')) \
+           AND EXISTS(SELECT 1 FROM transfert t WHERE t.espece='porc' AND t.case_dest_id=casesalle.id)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    for id in salle.values() {
+        sqlx::query("UPDATE salle SET nb_cases=(SELECT COUNT(*) FROM casesalle WHERE salle_id=?1) WHERE id=?1").bind(id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Petit nombre pseudo-aléatoire mais stable, de 0 à `n - 1`, tiré d'un
+/// identifiant : la démo est la même à chaque reconstruction.
+fn tirage(id: i64, sel: i64, n: i64) -> i64 {
+    let x = (id.wrapping_mul(2_654_435_761) ^ sel.wrapping_mul(40_503)).rem_euclid(1_000_003);
+    x % n.max(1)
+}
+
+/// Complément réservé au portail fictif : le travail courant d'un élevage
+/// pour que chaque page ait quelque chose à montrer. Lignées, verrats,
+/// inséminations et échographies de chaque truie, soins, pertes, pesées,
+/// silos, compteurs d'eau et d'électricité, entretiens, truies réformées et
+/// tours de contrôle. Tout est daté d'après l'âge réel des bandes. Une seule
+/// fois par base, seulement si la démo n'a encore aucune insémination.
+async fn completer_vitrine(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(&mut *tx)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Données de vitrine réservées à la démonstration");
+    let inserted = sqlx::query("INSERT OR IGNORE INTO parametre(cle,valeur) VALUES('demo_vitrine_v1','1')")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    let ia: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM evenement WHERE type='ia'").fetch_one(&mut *tx).await?;
+    if inserted == 0 || ia > 0 {
+        tx.commit().await?;
+        return Ok(());
+    }
+    let aujourdhui = chrono::Local::now().date_naive();
+    let jour = |mb: chrono::NaiveDate, plus: i64| (mb + chrono::Duration::days(plus)).format("%Y-%m-%d").to_string();
+    let passe = |mb: chrono::NaiveDate, plus: i64| mb + chrono::Duration::days(plus) <= aujourdhui;
+    let note = "Donnée de démonstration";
+    let site: Option<i64> = sqlx::query_scalar("SELECT id FROM site WHERE code='DEMO-SP'").fetch_optional(&mut *tx).await?;
+
+    // Lignées et verrats.
+    for (nom, fournisseur, prolificite, croissance, ic) in [
+        ("Large White (démo)", "Sélectionneur démo", 112.0, 104.0, 101.0),
+        ("Landrace (démo)", "Sélectionneur démo", 109.0, 102.0, 100.0),
+        ("Piétrain (démo)", "Centre d'insémination démo", 98.0, 110.0, 106.0),
+    ] {
+        sqlx::query("INSERT INTO lignee_genetique(nom,fournisseur,index_prolificite,index_croissance,index_ic,note) VALUES(?,?,?,?,?,?)")
+            .bind(nom).bind(fournisseur).bind(prolificite).bind(croissance).bind(ic).bind(note)
+            .execute(&mut *tx).await?;
+    }
+    let loge: Option<i64> = match sqlx::query_scalar::<_, i64>("SELECT id FROM salle WHERE nom='Verraterie'").fetch_optional(&mut *tx).await? {
+        Some(salle) => Some(
+            sqlx::query("INSERT INTO casesalle(salle_id,nom,nb_max_truies) VALUES(?,'Loge des verrats',4)")
+                .bind(salle).execute(&mut *tx).await?.last_insert_rowid(),
+        ),
+        None => None,
+    };
+    for (code, race, mois) in [("VR-01", "Piétrain", 26), ("VR-02", "Piétrain", 14), ("VR-03", "Large White", 20), ("VR-04", "Duroc", 8)] {
+        sqlx::query("INSERT INTO verrat(code,race,note,actif,case_id,statut,date_entree) VALUES(?,?,'Verrat détecteur de chaleurs (démo)',1,?,'actif',?)")
+            .bind(code).bind(race).bind(loge).bind(jour(aujourdhui, -30 * mois))
+            .execute(&mut *tx).await?;
+    }
+
+    // Inséminations, échographies, soins et pertes de chaque truie.
+    let doses = ["Piétrain LB (démo)", "Piétrain LB (démo)", "Large White (démo)", "Landrace (démo)"];
+    let portees: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+        "SELECT e.truie_id,e.bande_id,e.date,e.nes_vifs FROM evenement e JOIN bande b ON b.id=e.bande_id \
+         JOIN truie t ON t.id=e.truie_id WHERE e.type='mise_bas' AND b.active=1 AND t.reformee=0 ORDER BY e.id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (truie, bande, date, vifs) in portees {
+        let Ok(mb) = chrono::NaiveDate::parse_from_str(date.get(..10).unwrap_or(&date), "%Y-%m-%d") else { continue };
+        let age = (aujourdhui - mb).num_days();
+        let dose = doses[tirage(truie, 1, doses.len() as i64) as usize];
+        // Le cycle de la portée actuelle : IA, écho, vaccin avant mise-bas.
+        sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,produit,nb_doses,note,suivi_actif) VALUES('ia',?,?,?,?,2,?,0)")
+            .bind(jour(mb, -115)).bind(truie).bind(bande).bind(dose).bind(note).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,resultat,note,suivi_actif) VALUES('echo',?,?,?,'pleine',?,0)")
+            .bind(jour(mb, -87)).bind(truie).bind(bande).bind(note).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,produit,motif,delai_attente,nb_doses,note,suivi_actif) VALUES('traitement',?,?,?,'Vaccin colibacillose (démo)','Vaccination avant mise-bas',0,1,?,0)")
+            .bind(jour(mb, -14)).bind(truie).bind(bande).bind(note).execute(&mut *tx).await?;
+        if age < 28 {
+            // Sous la mère : fer des porcelets à 3 jours, quelques pertes.
+            if passe(mb, 3) {
+                sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,produit,motif,delai_attente,nb_doses,nb_animaux,note,suivi_actif) VALUES('traitement',?,?,?,'Fer injectable porcelets (démo)','Prévention de l''anémie',0,?,?,?,0)")
+                    .bind(jour(mb, 3)).bind(truie).bind(bande).bind(vifs).bind(vifs).bind(note).execute(&mut *tx).await?;
+            }
+            let perte = tirage(truie, 2, 10);
+            let age_perte = 1 + tirage(truie, 3, 6);
+            if perte < 4 && passe(mb, age_perte) && vifs > 1 {
+                let cause = ["Écrasement", "Écrasement", "Diarrhée", "Mort subite"][perte as usize];
+                sqlx::query("INSERT INTO perteporcelet(truie_id,bande_id,age_j,nb,cause,date) VALUES(?,?,?,1,?,?)")
+                    .bind(truie).bind(bande).bind(age_perte).bind(cause).bind(jour(mb, age_perte)).execute(&mut *tx).await?;
+            }
+        } else {
+            // Sevrée : nouvelle IA 5 jours après, écho 4 semaines plus tard.
+            if passe(mb, 33) {
+                sqlx::query("INSERT INTO evenement(type,date,truie_id,produit,nb_doses,note,suivi_actif) VALUES('ia',?,?,?,2,?,0)")
+                    .bind(jour(mb, 33)).bind(truie).bind(dose).bind(note).execute(&mut *tx).await?;
+            }
+            if passe(mb, 30) {
+                sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,produit,motif,delai_attente,nb_doses,note,suivi_actif) VALUES('traitement',?,?,?,'Vaccin parvovirose-rouget (démo)','Vaccination au sevrage',0,1,?,0)")
+                    .bind(jour(mb, 30)).bind(truie).bind(bande).bind(note).execute(&mut *tx).await?;
+            }
+            if passe(mb, 61) {
+                let resultat = if tirage(truie, 4, 100) < 92 { "pleine" } else { "vide" };
+                sqlx::query("INSERT INTO evenement(type,date,truie_id,resultat,note,suivi_actif) VALUES('echo',?,?,?,?,0)")
+                    .bind(jour(mb, 61)).bind(truie).bind(resultat).bind(note).execute(&mut *tx).await?;
+            }
+        }
+    }
+
+    // Porcs : vaccins au sevrage, pesées et quelques morts dans les cases.
+    let bandes: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id,code,date_mb FROM bande WHERE active=1 AND date_mb IS NOT NULL ORDER BY date_mb DESC",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (bande, code, date) in bandes {
+        let Ok(mb) = chrono::NaiveDate::parse_from_str(date.get(..10).unwrap_or(&date), "%Y-%m-%d") else { continue };
+        let age = (aujourdhui - mb).num_days();
+        if age < 28 {
+            continue;
+        }
+        let sevres: i64 = sqlx::query_scalar("SELECT CAST(COALESCE(SUM(nb_sevres),0) AS INTEGER) FROM evenement WHERE bande_id=? AND type='sevrage'")
+            .bind(bande).fetch_one(&mut *tx).await?;
+        // Stock de la bande, la veille du sevrage : c'est de là que la fiche
+        // bande compte ses porcs présents (les entrées en case le jour du
+        // sevrage en sortent ensuite).
+        sqlx::query("INSERT INTO mouvementstock(date,bande_code,nombre,poids,libelle,type_saisie,est_stock) VALUES(?,?,?,?,'Porcelets sevrés (démo)','inventaire',1)")
+            .bind(jour(mb, 27)).bind(&code).bind(sevres).bind(7.2 * sevres as f64).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO evenement(type,date,bande_id,produit,motif,delai_attente,nb_doses,nb_animaux,note,suivi_actif) VALUES('traitement',?,?,'Vaccin circovirus (démo)','Vaccination au sevrage',0,?,?,?,0)")
+            .bind(jour(mb, 28)).bind(bande).bind(sevres).bind(sevres).bind(note).execute(&mut *tx).await?;
+        if tirage(bande, 5, 2) == 0 && passe(mb, 40) {
+            sqlx::query("INSERT INTO evenement(type,date,date_fin,bande_id,produit,motif,delai_attente,nb_doses,nb_animaux,note,suivi_actif) VALUES('traitement',?,?,?,'Antidiarrhéique (démo)','Diarrhée post-sevrage',28,?,?,?,0)")
+                .bind(jour(mb, 38)).bind(jour(mb, 42)).bind(bande).bind(sevres).bind(sevres).bind(note).execute(&mut *tx).await?;
+        }
+        // Pesées d'un échantillon : au sevrage, en sortie de post-sevrage, et récente.
+        let mut pesees = vec![(28, 7.2)];
+        if age >= 77 {
+            pesees.push((77, 31.0));
+        }
+        if age >= 35 {
+            let poids = if age < 77 { 7.2 + (age - 28) as f64 * 0.48 } else { 31.0 + (age - 77) as f64 * 0.82 };
+            pesees.push((age - 2, (poids * 10.0).round() / 10.0));
+        }
+        for (plus, poids) in pesees {
+            sqlx::query("INSERT INTO pesee_bande(bande_code,date,nombre,poids_moyen,declare_par,note) VALUES(?,?,30,?,'Éleveur (démo)',?)")
+                .bind(&code).bind(jour(mb, plus)).bind(poids).bind(note).execute(&mut *tx).await?;
+        }
+        // Morts : une ou deux par case où la bande se trouve aujourd'hui.
+        let cases: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT c.id,s.type FROM casesalle c JOIN salle s ON s.id=c.salle_id WHERE c.id IN (SELECT case_dest_id FROM transfert WHERE espece='porc' AND bande_id=?) \
+             AND (SELECT COALESCE(SUM(CASE WHEN t.case_dest_id=c.id THEN t.nombre ELSE -t.nombre END),0) FROM transfert t WHERE t.espece='porc' AND t.bande_id=? AND (t.case_dest_id=c.id OR t.case_source_id=c.id))>10",
+        )
+        .bind(bande).bind(bande)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (case, genre) in cases {
+            let stade = if genre == "post_sevrage" { "Post-sevrage" } else { "Engraissement" };
+            let depuis = if genre == "post_sevrage" { 28 } else { 77 };
+            for k in 0..1 + tirage(case, 6, 2) {
+                let plus = depuis + 1 + tirage(case + k, 7, (age - depuis).max(1));
+                if !passe(mb, plus) {
+                    continue;
+                }
+                let cause = ["Respiratoire", "Diarrhée", "Boiterie", "Mort subite"][tirage(case + k, 8, 4) as usize];
+                let poids = if genre == "post_sevrage" { 7.0 + (plus - 28) as f64 * 0.45 } else { 31.0 + (plus - 77) as f64 * 0.8 };
+                sqlx::query("INSERT INTO declarationmort(bande_code,date,stade,case_id,cause,poids,nombre,declare_par,note) VALUES(?,?,?,?,?,?,1,'Éleveur (démo)',?)")
+                    .bind(&code).bind(jour(mb, plus)).bind(stade).bind(case).bind(cause).bind(poids.round()).bind(note)
+                    .execute(&mut *tx).await?;
+            }
+        }
+    }
+
+    // Truies réformées ces derniers mois.
+    for (k, (motif, prix)) in [("Âge / rang élevé", 210.0), ("Boiterie", 165.0), ("Retours en chaleur répétés", 190.0), ("Mammite", 150.0), ("Prolificité faible", 205.0), ("Âge / rang élevé", 215.0)].iter().enumerate() {
+        let k = k as i64;
+        sqlx::query("INSERT INTO truie(num_travail,race,statut,rang,reformee,date_reforme,motif_sortie,prix_sortie,date_entree,note) VALUES(?,?,'reformee',?,1,?,?,?,?,?)")
+            .bind(format!("DEMO-R-{:03}", k + 1)).bind(["Large White", "Landrace"][(k % 2) as usize]).bind(4 + k % 5)
+            .bind(jour(aujourdhui, -9 - k * 17)).bind(motif).bind(prix).bind(jour(aujourdhui, -900 - k * 40)).bind(note)
+            .execute(&mut *tx).await?;
+    }
+
+    // Silos, compteurs d'eau et d'électricité, relevés chaque semaine.
+    for (k, (nom, capacite)) in [("Silo truies gestantes", 18.0), ("Silo truies allaitantes", 14.0), ("Silo 1er âge", 10.0), ("Silo croissance", 24.0), ("Silo finition", 24.0)].iter().enumerate() {
+        let silo = sqlx::query("INSERT INTO silo_aliment(nom,site_id,capacite_tonnes,actif) VALUES(?,?,?,1)")
+            .bind(nom).bind(site).bind(capacite).execute(&mut *tx).await?.last_insert_rowid();
+        for semaine in 0..8_i64 {
+            let niveau = capacite * (0.2 + ((semaine * 3 + k as i64) % 8) as f64 / 10.0);
+            sqlx::query("INSERT INTO releve_silo(silo_id,date,niveau_tonnes,note) VALUES(?,?,?,?)")
+                .bind(silo).bind(jour(aujourdhui, -7 * (7 - semaine))).bind((niveau * 10.0).round() / 10.0).bind(note)
+                .execute(&mut *tx).await?;
+        }
+    }
+    for (nom, genre, unite, par_jour, prix, depart) in [
+        ("Compteur d'eau général", "eau", "m3", 13.5, 2.4, 18_400.0),
+        ("Compteur électrique général", "electricite", "kWh", 380.0, 0.21, 412_000.0),
+    ] {
+        let compteur = sqlx::query("INSERT INTO compteur_energie(nom,type,site_id,unite,rappel_jours,actif,note) VALUES(?,?,?,?,7,1,?)")
+            .bind(nom).bind(genre).bind(site).bind(unite).bind(note).execute(&mut *tx).await?.last_insert_rowid();
+        let mut index = depart;
+        // Un relevé par jour sur 3 mois : les graphiques jour par jour sont pleins.
+        for j in 0..91_i64 {
+            index += par_jour * (0.85 + tirage(compteur, j, 30) as f64 / 100.0);
+            sqlx::query("INSERT INTO releve_compteur(compteur_id,date_releve,valeur_index,prix_unitaire,note) VALUES(?,?,?,?,?)")
+                .bind(compteur).bind(jour(aujourdhui, j - 90)).bind((index * 10.0).round() / 10.0).bind(prix).bind(note)
+                .execute(&mut *tx).await?;
+        }
+    }
+
+    // Entretiens du matériel, dont un en retard.
+    for (nom, genre, il_y_a, frequence) in [
+        ("Contrôle des extincteurs", "sécurité", 200, 365),
+        ("Nettoyage des filtres de ventilation", "ventilation", 75, 60),
+        ("Vidange du groupe électrogène", "électricité", 120, 180),
+        ("Étalonnage des sondes de température", "ambiance", 30, 180),
+        ("Dératisation (passage prestataire)", "sanitaire", 25, 90),
+        ("Contrôle du pulvérisateur de lavage", "lavage", 300, 365),
+    ] {
+        sqlx::query("INSERT INTO entretien(nom,type,site,derniere_date,frequence_jours,note) VALUES(?,?,'Site principal (démo)',?,?,?)")
+            .bind(nom).bind(genre).bind(jour(aujourdhui, -il_y_a)).bind(frequence).bind(note)
+            .execute(&mut *tx).await?;
+    }
+
+    // Tours de contrôle de la semaine.
+    for (il_y_a, texte) in [
+        (6, "Tour du matin : RAS"),
+        (5, "Abreuvoir case 3 du post-sevrage 2 réparé"),
+        (4, "Tour du matin : RAS"),
+        (3, "Gestante : deux truies boitent, à surveiller"),
+        (2, "Tour du matin : RAS"),
+        (1, "Livraison d'aliment finition reçue"),
+        (0, "Tour du matin : RAS"),
+    ] {
+        sqlx::query("INSERT INTO controlequotidien(date,horodatage,categorie,statut,note,utilisateur) VALUES(?,?,'note_libre','note',?,'Éleveur (démo)')")
+            .bind(jour(aujourdhui, -il_y_a)).bind(format!("{} 07:30:00", jour(aujourdhui, -il_y_a))).bind(texte)
+            .execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -607,6 +1115,115 @@ mod tests {
         assert!(ambiance_fictive(&p).await.is_err(), "jamais sur une vraie base");
         Ok(())
     }
+    #[test]
+    fn partage_des_animaux_et_des_salles() {
+        assert_eq!(partager(10, 3), vec![4, 3, 3]);
+        assert_eq!(partager(5, 0), Vec::<i64>::new());
+        assert_eq!(repartir(2, &[1, 2, 3]), vec![vec![1], vec![2, 3]]);
+        assert_eq!(repartir(3, &[1, 2]), vec![vec![1], vec![1], vec![2]]);
+        assert_eq!(repartir(2, &[1, 2, 3, 4, 5]), vec![vec![1, 2], vec![3, 4, 5]]);
+    }
+
+    #[tokio::test]
+    async fn la_demo_range_chaque_animal_dans_une_case() -> anyhow::Result<()> {
+        // Le schéma complet exige le mode WAL : base dans un fichier temporaire.
+        let chemin = std::env::temp_dir().join(format!("eo-demo-cases-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&chemin)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        crate::db::etablir_schema(&p).await?;
+        sqlx::query("INSERT OR REPLACE INTO parametre(cle,valeur) VALUES('demo_portal','1')").execute(&p).await?;
+        let mut tx = p.begin().await?;
+        crate::demo::activer(&mut tx).await?;
+        tx.commit().await?;
+        comme_un_elevage_equipe(&p).await?;
+        cases_et_animaux(&p).await?;
+        cases_et_animaux(&p).await?;
+        let hors_salles: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM truie t LEFT JOIN salle s ON s.id=t.salle_id LEFT JOIN casesalle c ON c.id=t.case_id \
+             WHERE t.reformee=0 AND (c.salle_id IS NOT t.salle_id OR s.nom NOT IN ('Verraterie','Gestante','Mater 1','Mater 2','Mater 3'))",
+        )
+        .fetch_one(&p)
+        .await?;
+        assert_eq!(hors_salles, 0, "chaque truie dans une case de verraterie, gestante ou maternité");
+        let vieille: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM salle WHERE nom='Maternité démo'").fetch_one(&p).await?;
+        assert_eq!(vieille, 0, "l'ancienne salle vide disparaît");
+        let places_partagees: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM (SELECT case_id FROM truie t JOIN salle s ON s.id=t.salle_id WHERE s.type='maternite' GROUP BY case_id HAVING COUNT(*)>1)",
+        )
+        .fetch_one(&p)
+        .await?;
+        assert_eq!(places_partagees, 0, "une truie par place en maternité");
+        for nom in ["Mater 1", "Mater 2", "Mater 3", "Verraterie", "Gestante"] {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM truie t JOIN salle s ON s.id=t.salle_id WHERE s.nom=?").bind(nom).fetch_one(&p).await?;
+            assert!(n > 0, "{nom} vide");
+        }
+        // Porcs : chaque case de post-sevrage et d'engraissement est occupée,
+        // et les porcs sevrés de chaque bande se retrouvent tous quelque part.
+        let vides: Vec<String> = sqlx::query_scalar(
+            "SELECT s.nom||' '||c.nom FROM casesalle c JOIN salle s ON s.id=c.salle_id WHERE s.type IN ('post_sevrage','engraissement') \
+             AND COALESCE((SELECT SUM(CASE WHEN t.case_dest_id=c.id THEN t.nombre ELSE -t.nombre END) FROM transfert t \
+               WHERE t.espece='porc' AND (t.case_dest_id=c.id OR t.case_source_id=c.id)),0)<=0",
+        )
+        .fetch_all(&p)
+        .await?;
+        assert!(vides.is_empty(), "cases vides : {vides:?}");
+        let ecart: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(ABS(s.n - COALESCE(x.n,0))),0) FROM \
+               (SELECT bande_id, SUM(nb_sevres) n FROM evenement WHERE type='sevrage' GROUP BY bande_id) s \
+             LEFT JOIN (SELECT bande_id, SUM(CASE WHEN case_source_id IS NULL THEN nombre ELSE 0 END) n FROM transfert WHERE espece='porc' GROUP BY bande_id) x \
+               ON x.bande_id=s.bande_id",
+        )
+        .fetch_one(&p)
+        .await?;
+        assert_eq!(ecart, 0, "tous les porcs sevrés sont placés");
+        let truies_transferts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transfert WHERE espece='truie'").fetch_one(&p).await?;
+        let truies: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM truie WHERE reformee=0").fetch_one(&p).await?;
+        assert_eq!(truies_transferts, truies, "rangées une seule fois");
+        // Vitrine : chaque page a ses données, posées une seule fois.
+        completer_vitrine(&p).await?;
+        completer_vitrine(&p).await?;
+        let compter = |sql: &'static str| {
+            let p = p.clone();
+            async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(&p).await }
+        };
+        let truies_ia = compter("SELECT COUNT(DISTINCT truie_id) FROM evenement WHERE type='ia'").await?;
+        assert_eq!(truies_ia, truies, "chaque truie a son insémination");
+        assert!(compter("SELECT COUNT(*) FROM evenement WHERE type='echo' AND resultat='pleine'").await? > truies);
+        assert!(compter("SELECT COUNT(*) FROM evenement WHERE type='traitement'").await? > truies);
+        assert_eq!(compter("SELECT COUNT(*) FROM verrat").await?, 4);
+        assert_eq!(compter("SELECT COUNT(*) FROM lignee_genetique").await?, 3);
+        assert!(compter("SELECT COUNT(*) FROM declarationmort").await? > 10);
+        assert!(compter("SELECT COUNT(*) FROM pesee_bande").await? > 5);
+        assert_eq!(compter("SELECT COUNT(*) FROM truie WHERE reformee=1").await?, 6);
+        assert_eq!(compter("SELECT COUNT(*) FROM releve_compteur").await?, 182);
+        assert_eq!(compter("SELECT COUNT(*) FROM silo_aliment").await?, 5);
+        assert_eq!(compter("SELECT COUNT(*) FROM entretien").await?, 6);
+        assert_eq!(compter("SELECT COUNT(*) FROM controlequotidien").await?, 7);
+        let futur = compter("SELECT COUNT(*) FROM evenement WHERE date>date('now','localtime','+1 day')").await?
+            + compter("SELECT COUNT(*) FROM declarationmort WHERE date>date('now','localtime','+1 day')").await?;
+        assert_eq!(futur, 0, "rien dans le futur");
+        // Les morts laissent des porcs dans chaque case.
+        let negatives = compter(
+            "SELECT COUNT(*) FROM casesalle c WHERE COALESCE((SELECT SUM(CASE WHEN t.case_dest_id=c.id THEN t.nombre ELSE -t.nombre END) FROM transfert t \
+               WHERE t.espece='porc' AND (t.case_dest_id=c.id OR t.case_source_id=c.id)),0) - COALESCE((SELECT SUM(nombre) FROM declarationmort d WHERE d.case_id=c.id),0) < 0",
+        )
+        .await?;
+        assert_eq!(negatives, 0);
+        // Fiche bande : les porcs présents se comptent depuis le stock.
+        let stocks = compter("SELECT COUNT(*) FROM mouvementstock WHERE est_stock=1").await?;
+        let sevrees = compter("SELECT COUNT(DISTINCT bande_id) FROM evenement WHERE type='sevrage'").await?;
+        assert_eq!(stocks, sevrees);
+        p.close().await;
+        for fin in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{fin}", chemin.display()));
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn economie_additive_idempotente_et_reservee_a_la_demo() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new()

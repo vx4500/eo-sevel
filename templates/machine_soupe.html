@@ -84,7 +84,7 @@
 <section class="card"><p>Aucune trame reçue pour l’instant. Installez le service d’écoute sur l’hôte Proxmox (ci-dessous).</p></section>
 {% endif %}
 
-{% if etat.age_s > 120 %}<p class="muted">Le PC Mega-feeder n’interroge la machine que lorsque la fenêtre de supervision d’Exa-Feeder est ouverte : laissez-la ouverte sur le PC pour un suivi en continu.</p>{% endif %}
+{% if etat and etat.age_s > 120 %}<p class="muted">Le PC Mega-feeder n’interroge la machine que lorsque la fenêtre de supervision d’Exa-Feeder est ouverte : laissez-la ouverte sur le PC pour un suivi en continu.</p>{% endif %}
 
 <section class="card"><h2>Données de la machine</h2>
 {% if synchro %}<p>Dernière synchronisation du PC avec la machine : <b>{{ synchro }}</b>.</p>

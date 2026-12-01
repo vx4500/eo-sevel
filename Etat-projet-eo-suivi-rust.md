@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.90.3** — Températures fictives dans la démo.
+Version actuelle : **2.90.4** — Démo complète : animaux dans les cases et pages remplies.
 
+
+Version Rust 2.90.4 : démo — demo_portal::cases_et_animaux (marqueur demo_cases_v1) crée les cases des 13 salles et range truies (maternité une place chacune, verraterie et gestante par 25) et porcs (post-sevrage 28–77 j, puis engraissement ou prestataire) selon l'âge des bandes, par de vrais transferts datés ; supprime la salle vide « Maternité démo ». demo_portal::completer_vitrine (marqueur demo_vitrine_v1) ajoute lignées, verrats, IA/échos, soins, pertes, pesées, stock d'inventaire des bandes sevrées (porcs présents de la fiche bande), réformes, silos, compteurs eau/électricité (relevé quotidien 3 mois), entretiens, contrôles quotidiens. machine_soupe.html : plus d'erreur 500 sans trame reçue.
 
 Version Rust 2.90.3 : démo — demo_portal::ambiance_fictive écrit toutes les 5 minutes (boucle de main.rs, et au démarrage) une température, une humidité et une ventilation fictives par salle dans ambiance_etat, selon le type de salle, avec mode « simulation » ; refuse toute base sans demo_portal=1.
 
