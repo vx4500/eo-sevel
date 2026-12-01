@@ -60,6 +60,7 @@ pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
     vente_directe(pool).await?;
     comme_un_elevage_equipe(pool).await?;
     plan_demo(pool).await?;
+    ambiance_fictive(pool).await?;
     completer_economie(pool).await?;
     prune(pool).await?;
     Ok(())
@@ -146,6 +147,61 @@ async fn plan_demo(pool: &SqlitePool) -> anyhow::Result<()> {
             .bind(h)
             .execute(&mut *tx)
             .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Température, humidité et ventilation fictives de chaque salle de la démo,
+/// recalculées à chaque appel (toutes les 5 minutes) pour que le plan et les
+/// pages d'ambiance paraissent vivants. Marquées « simulation » : aucune
+/// commande n'est envoyée et l'écran le dit. Réservé au portail fictif.
+pub async fn ambiance_fictive(pool: &SqlitePool) -> anyhow::Result<()> {
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(pool)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Mesures fictives réservées à la démonstration");
+    let instant = chrono::Utc::now().timestamp();
+    // Heure locale approximative (UTC+1) : plus chaud l'après-midi.
+    let heure = ((instant + 3600) % 86400) as f64 / 3600.0;
+    let jour = ((heure - 9.0) / 24.0 * std::f64::consts::TAU).sin();
+    let salles: Vec<(i64, String)> = sqlx::query_as("SELECT id, lower(COALESCE(type,'')) FROM salle").fetch_all(pool).await?;
+    let mut tx = pool.begin().await?;
+    for (id, genre) in salles {
+        // Consigne, humidité et ventilation de base selon le type de salle.
+        let (consigne, humidite, ventil) = if genre.starts_with("mat") {
+            (24.0, 62.0, 30.0)
+        } else if genre.starts_with("post") {
+            (26.0, 58.0, 35.0)
+        } else if genre.starts_with("engr") {
+            (20.5, 68.0, 50.0)
+        } else if genre.starts_with("gest") {
+            (20.0, 66.0, 40.0)
+        } else if genre.starts_with("verr") {
+            (19.0, 66.0, 40.0)
+        } else {
+            (21.0, 65.0, 35.0)
+        };
+        // Petit écart propre à chaque salle et lente variation dans la journée.
+        let propre = (((id * 37) % 11) as f64 - 5.0) / 10.0;
+        let vague = ((instant as f64 / 1800.0) + id as f64).sin() * 0.2;
+        let t = ((consigne + propre + jour * 0.6 + vague) * 10.0).round() / 10.0;
+        let h = (humidite - jour * 4.0 + propre * 3.0).round();
+        let v = (ventil + jour * 12.0 + propre * 6.0).clamp(10.0, 100.0).round();
+        sqlx::query(
+            "INSERT INTO ambiance_etat(salle_id,ts,t,h,consigne,ventil,mode,sonde_ok,message) \
+             VALUES(?,?,?,?,?,?,'simulation',1,NULL) ON CONFLICT(salle_id) DO UPDATE SET \
+             ts=excluded.ts,t=excluded.t,h=excluded.h,consigne=excluded.consigne,\
+             ventil=excluded.ventil,mode=excluded.mode,sonde_ok=1,message=NULL",
+        )
+        .bind(id)
+        .bind(instant)
+        .bind(t)
+        .bind(h)
+        .bind(consigne)
+        .bind(v)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(())
@@ -531,6 +587,24 @@ mod tests {
         assert_eq!(reperes, REPERES_DEMO.len() as i64);
         let orphelins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plan_repere WHERE type='salle' AND ref_id NOT IN (SELECT id FROM salle)").fetch_one(&p).await?;
         assert_eq!(orphelins, 0);
+        // Mesures fictives : une par salle, réelles en apparence, rafraîchies.
+        sqlx::raw_sql(include_str!("../migrations/0005_ambiance.sql")).execute(&p).await?;
+        ambiance_fictive(&p).await?;
+        ambiance_fictive(&p).await?;
+        let mesures: Vec<(String, f64, f64, f64, String)> = sqlx::query_as(
+            "SELECT s.nom, e.t, e.h, e.ventil, e.mode FROM ambiance_etat e JOIN salle s ON s.id=e.salle_id",
+        )
+        .fetch_all(&p)
+        .await?;
+        assert_eq!(mesures.len() as i64, salles);
+        for (nom, t, h, v, mode) in &mesures {
+            assert!((17.0..28.0).contains(t), "{nom} : {t} °C");
+            assert!((45.0..80.0).contains(h), "{nom} : {h} %");
+            assert!((10.0..=100.0).contains(v), "{nom} : ventil {v} %");
+            assert_eq!(mode, "simulation");
+        }
+        sqlx::query("UPDATE parametre SET valeur='0' WHERE cle='demo_portal'").execute(&p).await?;
+        assert!(ambiance_fictive(&p).await.is_err(), "jamais sur une vraie base");
         Ok(())
     }
     #[tokio::test]

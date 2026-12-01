@@ -98,6 +98,15 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         });
+        let ambiance_pool = pool.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                if let Err(e) = demo_portal::ambiance_fictive(&ambiance_pool).await {
+                    tracing::error!(error=%e,"Mesures fictives de la démo impossibles");
+                }
+            }
+        });
     }
     // Annonce sur le réseau local, pour que l'application Android trouve le
     // serveur sans qu'on lui saisisse une adresse. Le démon doit rester vivant

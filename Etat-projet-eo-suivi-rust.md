@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.90.2** — Plan de l’élevage dans la démo.
+Version actuelle : **2.90.3** — Températures fictives dans la démo.
 
+
+Version Rust 2.90.3 : démo — demo_portal::ambiance_fictive écrit toutes les 5 minutes (boucle de main.rs, et au démarrage) une température, une humidité et une ventilation fictives par salle dans ambiance_etat, selon le type de salle, avec mode « simulation » ; refuse toute base sans demo_portal=1.
 
 Version Rust 2.90.2 : démo — demo_portal::plan_demo (marqueur demo_plan_v1) pose le plan des bâtiments prêté par Emmanuel (resources/demo-plan/plan.png, image entière, publication acceptée le 01/12/2026) dans plan_reglage et 15 repères (13 salles par leur nom, encarts Dernières opérations et À venir) aux positions de son élevage (REPERES_DEMO), seulement si la démo n'a pas déjà de plan.
 
