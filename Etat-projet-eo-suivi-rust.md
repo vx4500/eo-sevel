@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.90.4** — Démo complète : animaux dans les cases et pages remplies.
+Version actuelle : **2.90.5** — Démo ouverte sur l’accueil Cockpit.
 
+
+Version Rust 2.90.5 : démo — demo_portal::apparence_comme_un_eleveur (marqueur demo_apparence_v1) pose une fois accueil_style=cockpit, les critères de réforme et de cochettes et les seuils de La Basse Chevrie, et des places par salle à l'échelle de la démo ; un choix ultérieur du visiteur est gardé.
 
 Version Rust 2.90.4 : démo — demo_portal::cases_et_animaux (marqueur demo_cases_v1) crée les cases des 13 salles et range truies (maternité une place chacune, verraterie et gestante par 25) et porcs (post-sevrage 28–77 j, puis engraissement ou prestataire) selon l'âge des bandes, par de vrais transferts datés ; supprime la salle vide « Maternité démo ». demo_portal::completer_vitrine (marqueur demo_vitrine_v1) ajoute lignées, verrats, IA/échos, soins, pertes, pesées, stock d'inventaire des bandes sevrées (porcs présents de la fiche bande), réformes, silos, compteurs eau/électricité (relevé quotidien 3 mois), entretiens, contrôles quotidiens. machine_soupe.html : plus d'erreur 500 sans trame reçue.
 

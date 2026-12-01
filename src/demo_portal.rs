@@ -61,6 +61,7 @@ pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
     comme_un_elevage_equipe(pool).await?;
     cases_et_animaux(pool).await?;
     completer_vitrine(pool).await?;
+    apparence_comme_un_eleveur(pool).await?;
     plan_demo(pool).await?;
     ambiance_fictive(pool).await?;
     completer_economie(pool).await?;
@@ -660,6 +661,50 @@ async fn completer_vitrine(pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Complément réservé au portail fictif : la démo s'ouvre sur l'accueil
+/// « Cockpit », avec les critères de réforme et de cochettes et
+/// des seuils d'un élevage réel (La Basse Chevrie), et des places par salle
+/// à l'échelle des animaux de la démo. Une seule fois : ce qu'un visiteur
+/// change ensuite est gardé.
+async fn apparence_comme_un_eleveur(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(&mut *tx)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Apparence de démonstration réservée à la démonstration");
+    let inserted = sqlx::query("INSERT OR IGNORE INTO parametre(cle,valeur) VALUES('demo_apparence_v1','1')")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if inserted == 1 {
+        for (cle, valeur) in [
+            ("accueil_style", "cockpit"),
+            ("reforme_criteres", "sevres,retours"),
+            ("cochette_criteres", "nv,sevres,ecrases,retours,splayleg"),
+            ("seuil_chetifs_max", "20"),
+            ("seuil_ecrases_max", "4"),
+            ("seuil_nv_min", "13"),
+            ("seuil_rang_max", "7"),
+            ("seuil_retours_max", "2"),
+            ("seuil_sevres_min", "11"),
+            ("places_verraterie", "150"),
+            ("places_gestante", "520"),
+            ("places_maternite", "260"),
+            ("places_post_sevrage", "4500"),
+            ("places_engraissement", "3300"),
+            ("places_quarantaine", "30"),
+        ] {
+            sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur")
+                .bind(cle)
+                .bind(valeur)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Température, humidité et ventilation fictives de chaque salle de la démo,
 /// recalculées à chaque appel (toutes les 5 minutes) pour que le plan et les
 /// pages d'ambiance paraissent vivants. Marquées « simulation » : aucune
@@ -1213,6 +1258,12 @@ mod tests {
         )
         .await?;
         assert_eq!(negatives, 0);
+        // Accueil et réglages comme chez un éleveur, gardés ensuite.
+        apparence_comme_un_eleveur(&p).await?;
+        sqlx::query("UPDATE parametre SET valeur='flux' WHERE cle='accueil_style'").execute(&p).await?;
+        apparence_comme_un_eleveur(&p).await?;
+        let style: String = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='accueil_style'").fetch_one(&p).await?;
+        assert_eq!(style, "flux", "le choix d'un visiteur est gardé");
         // Fiche bande : les porcs présents se comptent depuis le stock.
         let stocks = compter("SELECT COUNT(*) FROM mouvementstock WHERE est_stock=1").await?;
         let sevrees = compter("SELECT COUNT(DISTINCT bande_id) FROM evenement WHERE type='sevrage'").await?;
