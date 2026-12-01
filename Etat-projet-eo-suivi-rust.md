@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.90.1** — Montants avec milliers séparés, tableau de bord corrigé, démo équipée.
+Version actuelle : **2.90.2** — Plan de l’élevage dans la démo.
 
+
+Version Rust 2.90.2 : démo — demo_portal::plan_demo (marqueur demo_plan_v1) pose le plan des bâtiments prêté par Emmanuel (resources/demo-plan/plan.png, image entière, publication acceptée le 01/12/2026) dans plan_reglage et 15 repères (13 salles par leur nom, encarts Dernières opérations et À venir) aux positions de son élevage (REPERES_DEMO), seulement si la démo n'a pas déjà de plan.
 
 Version Rust 2.90.1 : filtre euro avec milliers séparés par une espace fine insécable (milliers()), nouveau filtre euro0 (arrondi à l'euro) pour la case Marge partielle du tableau de bord ; case « Bandes configurées » : sans nombre_bandes, affiche les cycles ouverts et « conduite à configurer » au lieu de « None ». Démo : demo_portal::comme_un_elevage_equipe (marqueur demo_environnement_v1) active les modules équipements, machine à soupe, prestataires, charcutiers RFID, génétique, vente directe, type naisseur-engraisseur, modules d'équipement masqués comme à La Basse Chevrie, nombre_bandes = bandes actives, et ajoute 13 salles d'un site complet (SALLES_DEMO). Tests montants_en_euros_avec_les_milliers_separes, la_demo_a_les_menus_et_les_salles_d_un_elevage_equipe.
 

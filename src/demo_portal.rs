@@ -59,6 +59,7 @@ pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
     }
     vente_directe(pool).await?;
     comme_un_elevage_equipe(pool).await?;
+    plan_demo(pool).await?;
     completer_economie(pool).await?;
     prune(pool).await?;
     Ok(())
@@ -81,6 +82,74 @@ const SALLES_DEMO: &[(&str, &str, i64)] = &[
     ("Engraissement 4", "engraissement", 5),
     ("Engraissement 5", "engraissement", 5),
 ];
+
+/// Plan de la démo : le dessin des bâtiments de La Basse Chevrie, prêté par
+/// Emmanuel Ory (resources/demo-plan, image entière, jamais découpée), et la
+/// place de chaque salle dessus comme dans son élevage : nom, centre x et y,
+/// largeur et hauteur de l'encart, en % de l'image.
+const PLAN_DEMO: &[u8] = include_bytes!("../resources/demo-plan/plan.png");
+const REPERES_DEMO: &[(&str, &str, f64, f64, f64, f64)] = &[
+    ("salle", "Mater 1", 9.93, 18.42, 2.92, 14.82),
+    ("salle", "Mater 2", 21.51, 18.42, 2.92, 14.82),
+    ("salle", "Verraterie", 73.63, 18.54, 4.92, 14.54),
+    ("salle", "Gestante", 46.65, 33.63, 10.03, 5.46),
+    ("salle", "Mater 3", 22.94, 46.76, 11.77, 4.31),
+    ("salle", "Post-sevrage 1", 8.3, 80.0, 6.5, 12.0),
+    ("salle", "Post-sevrage 2", 16.59, 80.0, 6.5, 12.0),
+    ("salle", "Post-sevrage 3", 24.89, 80.0, 6.5, 12.0),
+    ("salle", "Engraissement 1", 35.69, 80.0, 6.5, 12.0),
+    ("salle", "Engraissement 2", 49.87, 80.0, 6.5, 12.0),
+    ("salle", "Engraissement 3", 62.31, 80.0, 6.5, 12.0),
+    ("salle", "Engraissement 4", 77.16, 80.0, 6.5, 12.0),
+    ("salle", "Engraissement 5", 89.96, 80.0, 6.5, 12.0),
+    ("operations", "", 92.23, 11.44, 12.87, 12.92),
+    ("a_venir", "", 92.46, 29.61, 13.32, 13.66),
+];
+
+/// Complément réservé au portail fictif : pose le plan et ses repères, une
+/// seule fois, seulement si la démo n'a pas déjà un plan.
+async fn plan_demo(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(&mut *tx)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Plan de démonstration réservé à la démonstration");
+    let inserted = sqlx::query("INSERT OR IGNORE INTO parametre(cle,valeur) VALUES('demo_plan_v1','1')")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    let deja: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plan_reglage WHERE image_data IS NOT NULL").fetch_one(&mut *tx).await?;
+    if inserted == 0 || deja > 0 {
+        tx.commit().await?;
+        return Ok(());
+    }
+    sqlx::query("INSERT INTO plan_reglage(id,image_data,image_mime) VALUES(1,?,'image/png') ON CONFLICT(id) DO UPDATE SET image_data=excluded.image_data,image_mime=excluded.image_mime")
+        .bind(PLAN_DEMO)
+        .execute(&mut *tx)
+        .await?;
+    for (genre, salle, x, y, w, h) in REPERES_DEMO {
+        let ref_id: Option<i64> = if *genre == "salle" {
+            let id: Option<i64> = sqlx::query_scalar("SELECT id FROM salle WHERE nom=?").bind(salle).fetch_optional(&mut *tx).await?;
+            if id.is_none() {
+                continue;
+            }
+            id
+        } else {
+            None
+        };
+        sqlx::query("INSERT INTO plan_repere(type,ref_id,libelle,x,y,w,h) VALUES(?,?,NULL,?,?,?,?)")
+            .bind(genre)
+            .bind(ref_id)
+            .bind(x)
+            .bind(y)
+            .bind(w)
+            .bind(h)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
 
 /// Complément réservé au portail fictif : la démo montre les mêmes menus et
 /// réglages qu'un élevage équipé (modules, conduite réglée, salles d'un site
@@ -450,6 +519,18 @@ mod tests {
         assert_eq!(lire("module_genetique").await?, "0", "un réglage déjà fait est gardé");
         let salles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM salle").fetch_one(&p).await?;
         assert_eq!(salles, 1 + SALLES_DEMO.len() as i64, "ajoutées une seule fois");
+        // Plan : image et repères posés une seule fois.
+        sqlx::raw_sql(include_str!("../migrations/0015_plan.sql")).execute(&p).await?;
+        sqlx::raw_sql(include_str!("../migrations/0029_plan_repere.sql")).execute(&p).await?;
+        sqlx::raw_sql("ALTER TABLE plan_repere ADD COLUMN w REAL; ALTER TABLE plan_repere ADD COLUMN h REAL;").execute(&p).await?;
+        plan_demo(&p).await?;
+        plan_demo(&p).await?;
+        let image: Vec<u8> = sqlx::query_scalar("SELECT image_data FROM plan_reglage WHERE id=1").fetch_one(&p).await?;
+        assert!(image.starts_with(b"\x89PNG"));
+        let reperes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plan_repere").fetch_one(&p).await?;
+        assert_eq!(reperes, REPERES_DEMO.len() as i64);
+        let orphelins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plan_repere WHERE type='salle' AND ref_id NOT IN (SELECT id FROM salle)").fetch_one(&p).await?;
+        assert_eq!(orphelins, 0);
         Ok(())
     }
     #[tokio::test]
