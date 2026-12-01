@@ -187,6 +187,38 @@ pub(super) async fn image(State(state): State<AppState>, Path(id): Path<i64>) ->
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], jpeg).into_response())
 }
 
+/// Boîtes d'un passage lues en base (les premiers passages n'avaient que
+/// des personnes, sans genre ni nom) et leur résumé : « 1 personne · 2 camions ».
+fn boites_et_resume(brut: Option<&str>) -> (Value, String) {
+    let mut boites: Vec<Value> = brut.and_then(|b| serde_json::from_str(b).ok()).unwrap_or_default();
+    let mut comptes: Vec<(String, usize)> = Vec::new();
+    for b in &mut boites {
+        if b.get("genre").is_none() {
+            b["genre"] = json!("personne");
+            b["nom"] = json!("personne");
+        }
+        let nom = b["nom"].as_str().unwrap_or("objet").to_string();
+        match comptes.iter_mut().find(|(n, _)| *n == nom) {
+            Some((_, c)) => *c += 1,
+            None => comptes.push((nom, 1)),
+        }
+    }
+    let resume = comptes
+        .iter()
+        .map(|(nom, n)| {
+            let pluriel = match (nom.as_str(), *n > 1) {
+                (_, false) | ("bus", true) => nom.clone(),
+                ("oiseau", true) => "oiseaux".into(),
+                ("cheval", true) => "chevaux".into(),
+                (_, true) => format!("{nom}s"),
+            };
+            format!("{n} {pluriel}")
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (Value::Array(boites), resume)
+}
+
 /// « 14:32 » pour aujourd'hui, sinon « 30/11 14:32 ».
 fn quand_court(quand: &str, aujourdhui: &str) -> String {
     let heure = quand.get(11..16).unwrap_or("");
@@ -208,7 +240,7 @@ pub(super) async fn page(
         pool,
         "SELECT c.id, c.nom, c.url, c.identifiant, \
          (c.mot_de_passe IS NOT NULL AND c.mot_de_passe<>'') AS mdp, c.salle_id, c.actif, s.nom AS salle, \
-         c.detection, c.detection_sms, \
+         c.detection, c.detection_sms, c.detection_vehicules, c.detection_animaux, \
          (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.quand >= date('now','localtime')) AS passages_jour, \
          (SELECT MAX(p.quand) FROM camera_passage p WHERE p.camera_id=c.id) AS dernier_passage \
          FROM camera c LEFT JOIN salle s ON s.id=c.salle_id ORDER BY s.ordre, s.nom, c.nom",
@@ -234,12 +266,14 @@ pub(super) async fn page(
     for passage in &mut recents {
         let texte = passage["quand"].as_str().map(|q| quand_court(q, &aujourdhui));
         passage["quand_texte"] = json!(texte);
-        passage["boites"] = passage["boites"].as_str().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(json!([]));
+        let (boites, resume) = boites_et_resume(passage["boites"].as_str());
+        passage["boites"] = boites;
+        passage["resume"] = json!(resume);
     }
     ctx.insert("stats".into(), json!({
         "actives": cameras.iter().filter(|c| c["actif"].as_i64() == Some(1)).count(),
         "hors_ligne": cameras.iter().filter(|c| c.get("hors_ligne_depuis").is_some()).count(),
-        "detection": cameras.iter().filter(|c| c["actif"].as_i64() == Some(1) && c["detection"].as_i64() == Some(1)).count(),
+        "detection": cameras.iter().filter(|c| c["actif"].as_i64() == Some(1) && ["detection", "detection_vehicules", "detection_animaux"].iter().any(|k| c[*k].as_i64() == Some(1))).count(),
         "passages_jour": cameras.iter().filter_map(|c| c["passages_jour"].as_i64()).sum::<i64>(),
     }));
     ctx.insert("recents".into(), Value::Array(recents));
@@ -271,10 +305,12 @@ pub(super) async fn enregistrer(
     let actif = i64::from(form.contains_key("actif"));
     let detection = i64::from(form.contains_key("detection"));
     let detection_sms = i64::from(form.contains_key("detection_sms"));
+    let detection_vehicules = i64::from(form.contains_key("detection_vehicules"));
+    let detection_animaux = i64::from(form.contains_key("detection_animaux"));
     let id = form.get("id").and_then(|v| v.parse::<i64>().ok());
     let id = match id {
         Some(id) => {
-            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=?, detection=?, detection_sms=? WHERE id=?")
+            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=?, detection=?, detection_sms=?, detection_vehicules=?, detection_animaux=? WHERE id=?")
                 .bind(&nom)
                 .bind(&url)
                 .bind(&user)
@@ -283,12 +319,14 @@ pub(super) async fn enregistrer(
                 .bind(actif)
                 .bind(detection)
                 .bind(detection_sms)
+                .bind(detection_vehicules)
+                .bind(detection_animaux)
                 .bind(id)
                 .execute(pool)
                 .await?;
             id
         }
-        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif, detection, detection_sms) VALUES (?,?,?,?,?,?,?,?)")
+        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif, detection, detection_sms, detection_vehicules, detection_animaux) VALUES (?,?,?,?,?,?,?,?,?,?)")
             .bind(&nom)
             .bind(&url)
             .bind(&user)
@@ -297,6 +335,8 @@ pub(super) async fn enregistrer(
             .bind(actif)
             .bind(detection)
             .bind(detection_sms)
+            .bind(detection_vehicules)
+            .bind(detection_animaux)
             .execute(pool)
             .await?
             .last_insert_rowid(),
@@ -332,16 +372,18 @@ pub(super) async fn supprimer(
 }
 
 // ---------------------------------------------------------------------------
-// Détection de personnes : photo des passages (voir crate::detection).
+// Détection de personnes, véhicules et animaux : photo des passages (voir
+// crate::detection).
 //
-// Seulement pour les caméras où la case « Détecter les personnes » est
-// cochée. Une caméra Reolink est interrogée chaque seconde sur son
+// Seulement pour les caméras où au moins une famille est cochée. Une caméra Reolink est interrogée chaque seconde sur son
 // détecteur de mouvement (requête minuscule) ; il n'y a d'analyse que
 // pendant un mouvement, au plus une toutes les 2 s. Une autre caméra n'a
 // pas de détecteur lisible : une image de son flux est analysée toutes les
 // 5 s. Les caméras sont traitées l'une après l'autre, jamais en parallèle.
-// Une photo est gardée quand une personne est vue, au plus une toutes les
-// 30 s par caméra, pendant 30 jours.
+// Une photo est gardée quand une personne est vue, ou un véhicule ou un
+// animal qui n'était pas déjà là à l'analyse précédente (un camion garé ne
+// fait qu'une photo, à son arrivée) ; au plus une toutes les 30 s par
+// caméra, pendant 30 jours. Le SMS ne part que pour une personne.
 
 /// Analyse au plus toutes les 2 s pendant un mouvement (Reolink).
 const PAUSE_ANALYSE_MOUVEMENT: StdDuration = StdDuration::from_secs(2);
@@ -351,6 +393,9 @@ const PAUSE_ANALYSE_FLUX: StdDuration = StdDuration::from_secs(5);
 const PAUSE_PHOTO: StdDuration = StdDuration::from_secs(30);
 /// Un SMS au plus toutes les 10 min par caméra.
 const PAUSE_SMS: StdDuration = StdDuration::from_secs(600);
+/// Au-delà de ce recouvrement, un véhicule ou un animal est « le même,
+/// toujours au même endroit » que celui de l'analyse précédente.
+const MEME_PLACE: f32 = 0.6;
 /// Durée de conservation des photos.
 const JOURS_GARDES: i64 = 30;
 /// Les photos gardées sont réduites à cette largeur.
@@ -482,6 +527,7 @@ struct Surveillee {
     identifiant: Option<String>,
     mot_de_passe: Option<String>,
     sms: bool,
+    genres: Vec<crate::detection::Genre>,
 }
 
 enum Source {
@@ -499,6 +545,8 @@ struct Suivi {
     derniere_photo: Option<Instant>,
     dernier_sms: Option<Instant>,
     en_panne: bool,
+    /// Véhicules et animaux vus à la dernière analyse retenue.
+    deja_la: Vec<crate::detection::Boite>,
 }
 
 impl Suivi {
@@ -511,21 +559,43 @@ impl Suivi {
             derniere_photo: None,
             dernier_sms: None,
             en_panne: false,
+            deja_la: Vec::new(),
         }
     }
 }
 
+type LigneSurveillee = (i64, String, String, Option<String>, Option<String>, i64, i64, i64, i64);
+
 async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
-    let lignes: Vec<(i64, String, String, Option<String>, Option<String>, i64)> = sqlx::query_as(
-        "SELECT id, nom, url, identifiant, mot_de_passe, detection_sms FROM camera WHERE actif=1 AND detection=1 ORDER BY id",
+    use crate::detection::Genre;
+    let lignes: Vec<LigneSurveillee> = sqlx::query_as(
+        "SELECT id, nom, url, identifiant, mot_de_passe, detection_sms, detection, detection_vehicules, detection_animaux \
+         FROM camera WHERE actif=1 AND (detection=1 OR detection_vehicules=1 OR detection_animaux=1) ORDER BY id",
     )
     .fetch_all(pool)
     .await
     .unwrap_or_default();
     lignes
         .into_iter()
-        .map(|(id, nom, url, identifiant, mot_de_passe, sms)| Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1 })
+        .map(|(id, nom, url, identifiant, mot_de_passe, sms, personnes, vehicules, animaux)| {
+            let genres = [(personnes, Genre::Personne), (vehicules, Genre::Vehicule), (animaux, Genre::Animal)]
+                .into_iter()
+                .filter(|(coche, _)| *coche == 1)
+                .map(|(_, g)| g)
+                .collect();
+            Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1, genres }
+        })
         .collect()
+}
+
+/// Ce qui mérite une photo : les personnes, et les véhicules ou animaux qui
+/// n'étaient pas à la même place à l'analyse précédente.
+fn nouveautes(objets: &[crate::detection::Boite], deja_la: &[crate::detection::Boite]) -> bool {
+    use crate::detection::{recouvrement, Genre};
+    objets.iter().any(|o| {
+        o.genre == Genre::Personne
+            || !deja_la.iter().any(|d| d.genre == o.genre && recouvrement(d, o) > MEME_PLACE)
+    })
 }
 
 /// Boucle de détection, lancée au démarrage du serveur.
@@ -611,14 +681,24 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
         }
     };
     suivi.derniere_analyse = Some(Instant::now());
-    let personnes = crate::detection::personnes(&jpeg).await?;
-    if personnes.is_empty() || suivi.derniere_photo.is_some_and(|t| t.elapsed() < PAUSE_PHOTO) {
+    let mut objets = crate::detection::objets(&jpeg).await?;
+    objets.retain(|o| suivi.camera.genres.contains(&o.genre));
+    let a_garder = nouveautes(&objets, &suivi.deja_la);
+    let en_pause = suivi.derniere_photo.is_some_and(|t| t.elapsed() < PAUSE_PHOTO);
+    if !a_garder || en_pause {
+        // Ce qui est nouveau pendant la pause reste « nouveau » jusqu'à la
+        // prochaine photo ; sinon on note ce qui est en place.
+        if !a_garder {
+            suivi.deja_la = objets.iter().filter(|o| o.genre != crate::detection::Genre::Personne).copied().collect();
+        }
         return Ok(());
     }
+    suivi.deja_la = objets.iter().filter(|o| o.genre != crate::detection::Genre::Personne).copied().collect();
     suivi.derniere_photo = Some(Instant::now());
     let maintenant = Local::now();
-    enregistrer_passage(pool, dossier, suivi.camera.id, &maintenant, jpeg, &personnes).await?;
-    if suivi.camera.sms && suivi.dernier_sms.is_none_or(|t| t.elapsed() > PAUSE_SMS) {
+    enregistrer_passage(pool, dossier, suivi.camera.id, &maintenant, jpeg, &objets).await?;
+    let personnes: Vec<_> = objets.iter().filter(|o| o.genre == crate::detection::Genre::Personne).collect();
+    if !personnes.is_empty() && suivi.camera.sms && suivi.dernier_sms.is_none_or(|t| t.elapsed() > PAUSE_SMS) {
         suivi.dernier_sms = Some(Instant::now());
         let texte = format!(
             "EO_Sevel : {} vue{} par la caméra {} à {}.",
@@ -639,7 +719,7 @@ async fn enregistrer_passage(
     camera_id: i64,
     quand: &chrono::DateTime<Local>,
     jpeg: Vec<u8>,
-    personnes: &[crate::detection::Boite],
+    objets: &[crate::detection::Boite],
 ) -> Result<(), String> {
     let largeur = crate::detection::taille_jpeg(&jpeg).map(|(l, _)| l).unwrap_or(0);
     let photo = if largeur > LARGEUR_PHOTO {
@@ -655,18 +735,23 @@ async fn enregistrer_passage(
     let chemin = dossier.join(&relatif);
     tokio::fs::create_dir_all(dossier.join(&jour)).await.map_err(|e| format!("dossier des photos : {e}"))?;
     tokio::fs::write(&chemin, &photo).await.map_err(|e| format!("photo non enregistrée : {e}"))?;
-    let boites: Vec<Value> = personnes
+    let boites: Vec<Value> = objets
         .iter()
-        .map(|b| json!({"x": arrondi(b.x), "y": arrondi(b.y), "l": arrondi(b.l), "h": arrondi(b.h), "score": arrondi(b.score)}))
+        .map(|b| json!({"x": arrondi(b.x), "y": arrondi(b.y), "l": arrondi(b.l), "h": arrondi(b.h), "score": arrondi(b.score), "genre": b.genre.code(), "nom": b.nom}))
         .collect();
-    let score = personnes.iter().map(|b| b.score).fold(0f32, f32::max);
-    sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites) VALUES (?,?,?,?,?,?)")
+    let score = objets.iter().map(|b| b.score).fold(0f32, f32::max);
+    let personnes = objets.iter().filter(|b| b.genre == crate::detection::Genre::Personne).count();
+    let mut genres: Vec<&str> = objets.iter().map(|b| b.genre.code()).collect();
+    genres.sort();
+    genres.dedup();
+    sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites, genres) VALUES (?,?,?,?,?,?,?)")
         .bind(camera_id)
         .bind(quand.format("%Y-%m-%d %H:%M:%S").to_string())
         .bind(&relatif)
-        .bind(personnes.len() as i64)
+        .bind(personnes as i64)
         .bind(f64::from(arrondi(score)))
         .bind(Value::Array(boites).to_string())
+        .bind(genres.join(","))
         .execute(pool)
         .await
         .map_err(|e| format!("passage non enregistré : {e}"))?;
@@ -718,7 +803,14 @@ pub(super) async fn passages(
     let pool = &state.pool;
     let mut ctx = context(&session);
     let camera = query.get("camera").and_then(|v| v.parse::<i64>().ok());
-    let filtre = camera.map(|c| format!(" AND p.camera_id={c}")).unwrap_or_default();
+    let genre = query.get("genre").map(String::as_str).filter(|g| ["personne", "vehicule", "animal"].contains(g));
+    let mut filtre = camera.map(|c| format!(" AND p.camera_id={c}")).unwrap_or_default();
+    match genre {
+        // Les premiers passages, sans colonne genres, n'avaient que des personnes.
+        Some("personne") => filtre.push_str(" AND (p.genres IS NULL OR p.genres LIKE '%personne%')"),
+        Some(g) => filtre.push_str(&format!(" AND p.genres LIKE '%{g}%'")),
+        None => {}
+    }
     let jours = generic_rows(
         pool,
         &format!("SELECT substr(p.quand,1,10) AS jour, COUNT(*) AS nb FROM camera_passage p WHERE 1=1{filtre} GROUP BY jour ORDER BY jour DESC"),
@@ -742,8 +834,9 @@ pub(super) async fn passages(
         None => vec![],
     };
     for photo in &mut photos {
-        let boites: Value = photo["boites"].as_str().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(json!([]));
+        let (boites, resume) = boites_et_resume(photo["boites"].as_str());
         photo["boites"] = boites;
+        photo["resume"] = json!(resume);
     }
     let jours: Vec<Value> = jours
         .into_iter()
@@ -761,9 +854,10 @@ pub(super) async fn passages(
     );
     ctx.insert("photos".into(), Value::Array(photos));
     ctx.insert("camera".into(), json!(camera));
+    ctx.insert("genre".into(), json!(genre));
     ctx.insert(
         "cameras".into(),
-        Value::Array(generic_rows(pool, "SELECT id, nom FROM camera WHERE detection=1 OR id IN (SELECT camera_id FROM camera_passage) ORDER BY nom").await?),
+        Value::Array(generic_rows(pool, "SELECT id, nom FROM camera WHERE detection=1 OR detection_vehicules=1 OR detection_animaux=1 OR id IN (SELECT camera_id FROM camera_passage) ORDER BY nom").await?),
     );
     ctx.insert("jours_gardes".into(), json!(JOURS_GARDES));
     render(&state, "camera_passages.html", Value::Object(ctx))
@@ -841,6 +935,21 @@ mod tests {
     }
 
     #[test]
+    fn un_vehicule_gare_ne_fait_pas_de_nouvelle_photo() {
+        use crate::detection::{Boite, Genre};
+        let camion = Boite { x: 0.5, y: 0.4, l: 0.3, h: 0.3, score: 0.9, genre: Genre::Vehicule, nom: "camion" };
+        let bouge = Boite { x: 0.1, ..camion };
+        let personne = Boite { genre: Genre::Personne, nom: "personne", ..camion };
+        assert!(nouveautes(&[camion], &[]), "arrivée du camion");
+        assert!(!nouveautes(&[camion], &[camion]), "toujours garé au même endroit");
+        assert!(nouveautes(&[bouge], &[camion]), "il a bougé");
+        assert!(nouveautes(&[camion, personne], &[camion]), "une personne compte toujours");
+        assert!(!nouveautes(&[], &[camion]));
+        let (_, resume) = boites_et_resume(Some(r#"[{"x":0,"y":0,"l":0.1,"h":0.1},{"x":0.5,"y":0,"l":0.1,"h":0.1}]"#));
+        assert_eq!(resume, "2 personnes", "anciens passages sans genre");
+    }
+
+    #[test]
     fn hote_et_chemins_des_photos() {
         assert_eq!(hote("rtsp://192.168.1.104:554/h264Preview_01_sub").as_deref(), Some("192.168.1.104"));
         assert_eq!(hote("rtsp://admin:x@cam.local/flux").as_deref(), Some("cam.local"));
@@ -857,8 +966,13 @@ mod tests {
         sqlx::raw_sql(include_str!("../../migrations/0023_camera.sql")).execute(&state.pool).await.unwrap();
         crate::db::colonnes_detection_camera(&state.pool).await.unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0035_camera_passage.sql")).execute(&state.pool).await.unwrap();
+        crate::db::colonne_genres_passage(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO camera(id, nom, url, detection) VALUES (4, 'Ext Nord', 'rtsp://192.168.1.104/x', 1)").execute(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites) VALUES (4, '2026-12-01 14:32:05', '2026-12-01/143205-4.jpg', 1, 0.87, '[{\"x\":0.25,\"y\":0.1,\"l\":0.1,\"h\":0.4,\"score\":0.87}]')")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites, genres) VALUES (4, '2026-12-01 15:10:00', '2026-12-01/151000-4.jpg', 0, 0.9, '[{\"x\":0.5,\"y\":0.4,\"l\":0.3,\"h\":0.3,\"score\":0.9,\"genre\":\"vehicule\",\"nom\":\"camion\"},{\"x\":0.1,\"y\":0.6,\"l\":0.1,\"h\":0.1,\"score\":0.7,\"genre\":\"animal\",\"nom\":\"chien\"}]', 'animal,vehicule')")
             .execute(&state.pool)
             .await
             .unwrap();
@@ -883,8 +997,15 @@ mod tests {
         assert!(html.contains("14:32"));
         assert!(html.contains("Ext Nord"));
         assert!(html.contains("left:25"), "boîte placée sur la photo");
+        assert!(html.contains("1 camion · 1 chien"), "{html}");
+        assert!(html.contains("cp-boite vehicule"));
+        let filtre: HashMap<String, String> = [("genre".to_string(), "vehicule".to_string())].into_iter().collect();
+        let Html(html) = passages(State(state.clone()), Extension(session.clone()), Query(filtre)).await.unwrap();
+        assert!(html.contains("1 camion"));
+        assert!(!html.contains("14:32"), "le passage de personne est filtré");
         let Html(html) = page(State(state.clone()), Extension(session), Query(HashMap::new())).await.unwrap();
         assert!(html.contains("Détecter les personnes"));
+        assert!(html.contains("Détecter les véhicules"));
         assert!(html.contains("cam-tuile"), "mur d'images");
         assert!(html.contains("Derniers passages"));
         assert_eq!(quand_court("2026-12-01 14:32:05", "2026-12-01"), "14:32");

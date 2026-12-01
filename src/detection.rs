@@ -1,4 +1,4 @@
-//! Détection de personnes sur une photo de caméra.
+//! Détection de personnes, de véhicules et d'animaux sur une photo de caméra.
 //!
 //! Modèle YOLOX-Nano (Megvii, licence Apache-2.0, version 0.1.1rc0, voir
 //! resources/modeles/LISEZMOI.md), inclus dans le binaire et exécuté par
@@ -17,14 +17,50 @@ use tract_onnx::prelude::*;
 const MODELE: &[u8] = include_bytes!("../resources/modeles/yolox_nano.onnx");
 /// Côté de l'image d'entrée du modèle.
 pub const COTE: usize = 416;
-/// Score (objet × personne) à partir duquel on retient une personne.
+/// Score (objet × classe) à partir duquel on retient un objet.
 pub const SEUIL: f32 = 0.5;
 /// Nombre de valeurs par case de sortie : 4 coordonnées, objet, 80 classes.
 const LARGEUR_SORTIE: usize = 85;
-/// Classe « personne » du jeu COCO.
-const PERSONNE: usize = 0;
 
-/// Une personne trouvée, en fractions de l'image d'origine (0 à 1).
+/// Famille d'objet suivie par les caméras.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Genre {
+    Personne,
+    Vehicule,
+    Animal,
+}
+
+impl Genre {
+    /// Nom enregistré en base et utilisé dans les pages.
+    pub fn code(self) -> &'static str {
+        match self {
+            Genre::Personne => "personne",
+            Genre::Vehicule => "vehicule",
+            Genre::Animal => "animal",
+        }
+    }
+}
+
+/// Classes COCO retenues, avec leur nom. Les autres (train, bateau, avion,
+/// objets…) sont ignorées : un container vert passe parfois pour un train.
+/// Le modèle ne connaît ni les porcs, ni le renard, le chevreuil ou le
+/// sanglier.
+const CLASSES: &[(usize, Genre, &str)] = &[
+    (0, Genre::Personne, "personne"),
+    (1, Genre::Vehicule, "vélo"),
+    (2, Genre::Vehicule, "voiture"),
+    (3, Genre::Vehicule, "moto"),
+    (5, Genre::Vehicule, "bus"),
+    (7, Genre::Vehicule, "camion"),
+    (14, Genre::Animal, "oiseau"),
+    (15, Genre::Animal, "chat"),
+    (16, Genre::Animal, "chien"),
+    (17, Genre::Animal, "cheval"),
+    (18, Genre::Animal, "mouton"),
+    (19, Genre::Animal, "vache"),
+];
+
+/// Un objet trouvé, en fractions de l'image d'origine (0 à 1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Boite {
     pub x: f32,
@@ -32,6 +68,17 @@ pub struct Boite {
     pub l: f32,
     pub h: f32,
     pub score: f32,
+    pub genre: Genre,
+    pub nom: &'static str,
+}
+
+/// Part de la surface commune entre deux boîtes (0 : disjointes, 1 : identiques).
+pub fn recouvrement(a: &Boite, b: &Boite) -> f32 {
+    let l = ((a.x + a.l).min(b.x + b.l) - a.x.max(b.x)).max(0.0);
+    let h = ((a.y + a.h).min(b.y + b.h) - a.y.max(b.y)).max(0.0);
+    let commun = l * h;
+    let total = a.l * a.h + b.l * b.h - commun;
+    if total > 0.0 { commun / total } else { 0.0 }
 }
 
 type Modele = Arc<TypedRunnableModel>;
@@ -105,8 +152,9 @@ pub async fn ffmpeg(arguments: &[&str], entree: Vec<u8>) -> Result<Vec<u8>, Stri
     Ok(sortie.stdout)
 }
 
-/// Personnes visibles sur une photo JPEG, de la plus sûre à la moins sûre.
-pub async fn personnes(jpeg: &[u8]) -> Result<Vec<Boite>, String> {
+/// Personnes, véhicules et animaux visibles sur une photo JPEG, du plus sûr
+/// au moins sûr.
+pub async fn objets(jpeg: &[u8]) -> Result<Vec<Boite>, String> {
     let (largeur, hauteur) = taille_jpeg(jpeg).ok_or("photo illisible (pas un JPEG)")?;
     let filtre = format!(
         "scale={COTE}:{COTE}:force_original_aspect_ratio=decrease,pad={COTE}:{COTE}:0:0:color=0x727272"
@@ -135,8 +183,9 @@ pub fn analyser(bgr: &[u8], largeur: u32, hauteur: u32) -> Result<Vec<Boite>, St
     Ok(decoder(valeurs, largeur, hauteur))
 }
 
-/// Décode la sortie brute de YOLOX (cases de 8, 16 et 32 pixels) en
-/// personnes, puis retire les doublons qui se recouvrent.
+/// Décode la sortie brute de YOLOX (cases de 8, 16 et 32 pixels) : chaque
+/// case garde sa classe la plus probable, retenue seulement si elle est dans
+/// `CLASSES` ; puis les doublons qui se recouvrent sont retirés.
 pub fn decoder(valeurs: &[f32], largeur: u32, hauteur: u32) -> Vec<Boite> {
     let echelle = (COTE as f32 / largeur as f32).min(COTE as f32 / hauteur as f32);
     let (lo, ho) = (largeur as f32 * echelle, hauteur as f32 * echelle);
@@ -150,10 +199,15 @@ pub fn decoder(valeurs: &[f32], largeur: u32, hauteur: u32) -> Vec<Boite> {
                     return nms(trouvees);
                 };
                 i += 1;
-                let score = r[4] * r[5 + PERSONNE];
+                let (classe, probabilite) =
+                    r[5..].iter().enumerate().fold((0, f32::MIN), |m, (k, v)| if *v > m.1 { (k, *v) } else { m });
+                let score = r[4] * probabilite;
                 if score < SEUIL {
                     continue;
                 }
+                let Some(&(_, genre, nom)) = CLASSES.iter().find(|(c, _, _)| *c == classe) else {
+                    continue;
+                };
                 let p = pas as f32;
                 let (cx, cy) = ((r[0] + gx as f32) * p, (r[1] + gy as f32) * p);
                 let (l, h) = (r[2].exp() * p, r[3].exp() * p);
@@ -162,7 +216,7 @@ pub fn decoder(valeurs: &[f32], largeur: u32, hauteur: u32) -> Vec<Boite> {
                 let x1 = ((cx + l / 2.0) / lo).clamp(0.0, 1.0);
                 let y1 = ((cy + h / 2.0) / ho).clamp(0.0, 1.0);
                 if x1 > x0 && y1 > y0 {
-                    trouvees.push(Boite { x: x0, y: y0, l: x1 - x0, h: y1 - y0, score });
+                    trouvees.push(Boite { x: x0, y: y0, l: x1 - x0, h: y1 - y0, score, genre, nom });
                 }
             }
         }
@@ -170,20 +224,13 @@ pub fn decoder(valeurs: &[f32], largeur: u32, hauteur: u32) -> Vec<Boite> {
     nms(trouvees)
 }
 
-fn recouvrement(a: &Boite, b: &Boite) -> f32 {
-    let l = ((a.x + a.l).min(b.x + b.l) - a.x.max(b.x)).max(0.0);
-    let h = ((a.y + a.h).min(b.y + b.h) - a.y.max(b.y)).max(0.0);
-    let commun = l * h;
-    let total = a.l * a.h + b.l * b.h - commun;
-    if total > 0.0 { commun / total } else { 0.0 }
-}
-
-/// Garde la boîte la plus sûre de chaque groupe qui se recouvre à plus de 45 %.
+/// Garde la boîte la plus sûre de chaque groupe de même famille qui se
+/// recouvre à plus de 45 %.
 fn nms(mut boites: Vec<Boite>) -> Vec<Boite> {
     boites.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut gardees: Vec<Boite> = Vec::new();
     for b in boites {
-        if gardees.iter().all(|g| recouvrement(g, &b) < 0.45) {
+        if gardees.iter().all(|g| g.genre != b.genre || recouvrement(g, &b) < 0.45) {
             gardees.push(b);
         }
     }
@@ -214,15 +261,24 @@ mod tests {
         // Doublon un peu décalé, moins sûr : retiré.
         let j = (20 * 52 + 11) * LARGEUR_SORTIE;
         sortie[j..j + 6].copy_from_slice(&[-0.4, 0.5, 4f32.ln(), 8f32.ln(), 0.8, 0.8]);
-        // Chien bien visible : ce n'est pas une personne.
-        let k = (5 * 52 + 5) * LARGEUR_SORTIE;
-        sortie[k..k + 4].copy_from_slice(&[0.5, 0.5, 1.0, 1.0]);
-        sortie[k + 4] = 0.95;
-        sortie[k + 5 + 16] = 0.95;
+        // Chien bien visible au même endroit : gardé, à part (autre famille).
+        let k = (20 * 52 + 12) * LARGEUR_SORTIE;
+        sortie[k..k + 4].copy_from_slice(&[0.5, 0.5, 4f32.ln(), 8f32.ln()]);
+        sortie[k + 4] = 0.8;
+        sortie[k + 5 + 16] = 0.8;
+        // Container pris pour un train : classe ignorée, et pas repris comme
+        // camion même si « camion » arrive en deuxième.
+        let m = (30 * 52 + 30) * LARGEUR_SORTIE;
+        sortie[m..m + 4].copy_from_slice(&[0.5, 0.5, 1.0, 1.0]);
+        sortie[m + 4] = 0.95;
+        sortie[m + 5 + 6] = 0.9;
+        sortie[m + 5 + 7] = 0.7;
         // Image d'origine 640 × 480 : réduite à 416 × 312.
         let boites = decoder(&sortie, 640, 480);
-        assert_eq!(boites.len(), 1, "{boites:?}");
+        assert_eq!(boites.len(), 2, "{boites:?}");
+        assert_eq!((boites[1].genre, boites[1].nom), (Genre::Animal, "chien"));
         let b = boites[0];
+        assert_eq!((b.genre, b.nom), (Genre::Personne, "personne"));
         assert!((b.score - 0.81).abs() < 1e-4);
         assert!((b.x - 68.0 / 416.0).abs() < 1e-4, "{b:?}");
         assert!((b.y - 132.0 / 312.0).abs() < 1e-4, "{b:?}");

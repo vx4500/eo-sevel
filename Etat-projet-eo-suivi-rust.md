@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.89.1** — Page Caméras en mur d’images.
+Version actuelle : **2.90.0** — Caméras : détection des véhicules et des animaux.
 
+
+Version Rust 2.90.0 : détection étendue. detection.rs : Genre (personne/vehicule/animal), CLASSES COCO retenues (personne ; vélo, voiture, moto, bus, camion ; oiseau, chat, chien, cheval, mouton, vache), classe la plus probable de chaque case gardée seulement si elle est dans la liste (un container « train » n'est pas repris en camion), NMS par famille, objets() remplace personnes(). Colonnes camera.detection_vehicules / detection_animaux et camera_passage.genres (db::colonne_genres_passage). Boucle : familles cochées par caméra ; photo si personne ou si véhicule/animal absent à la même place (recouvrement > 0,6) à l'analyse précédente (nouveautes, Suivi.deja_la non mis à jour pendant la pause de 30 s) ; SMS seulement pour une personne. Boîtes enregistrées avec genre et nom, résumé « 1 camion · 1 chien » (boites_et_resume, anciens passages = personnes). Pages : interrupteurs véhicules/animaux, badge VEILLE 👤 🚚 🐕, cadres de couleur étiquetés, filtre Quoi sur /equipements/cameras/passages (?genre=), cartes de passages sombres.
 
 Version Rust 2.89.1 : page /equipements/cameras refaite en mur d'images (cameras.html, styles .cam-*) : compteurs (actives, hors ligne via PANNES, détection, passages du jour), une tuile 16/9 par caméra avec nom, salle, point d'état, « VEILLE PERSONNES », heure de l'image, passages du jour et dernier passage (quand_court), boutons Direct (2 s, arrêt quand la page est cachée), plein écran et ⚙ réglages repliés (interrupteurs actif / détection / SMS), « Tout en direct », bande des 6 derniers passages avec cadres, ajout et explications repliés.
 

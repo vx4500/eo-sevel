@@ -16,7 +16,7 @@
 <div class="cam-chiffres">
   <div><b>{{ stats.actives }}</b><small>caméra{% if stats.actives > 1 %}s{% endif %} active{% if stats.actives > 1 %}s{% endif %}</small></div>
   <div class="{% if stats.hors_ligne %}alerte{% else %}ok{% endif %}"><b>{% if stats.hors_ligne %}{{ stats.hors_ligne }}{% else %}✓{% endif %}</b><small>{% if stats.hors_ligne %}hors ligne{% else %}toutes en ligne{% endif %}</small></div>
-  <div><b>{{ stats.detection }}</b><small>avec détection de personnes</small></div>
+  <div><b>{{ stats.detection }}</b><small>en veille (personnes, véhicules, animaux)</small></div>
   <a href="/equipements/cameras/passages"><b>{{ stats.passages_jour }}</b><small>passage{% if stats.passages_jour > 1 %}s{% endif %} aujourd’hui</small></a>
 </div>
 
@@ -31,15 +31,15 @@
       {% if c.salle %}<span class="cam-etiquette">{{ c.salle }}</span>{% endif %}
     </div>
     <div class="cam-bandeau-bas">
-      {% if c.detection and c.actif %}<span class="cam-veille" title="Une photo est gardée à chaque passage de personne">● VEILLE PERSONNES</span>{% endif %}
+      {% if c.actif and (c.detection or c.detection_vehicules or c.detection_animaux) %}<span class="cam-veille" title="Une photo est gardée à chaque passage">● VEILLE{% if c.detection %} 👤{% endif %}{% if c.detection_vehicules %} 🚚{% endif %}{% if c.detection_animaux %} 🐕{% endif %}</span>{% endif %}
       <span class="cam-heure" id="cam-heure-{{ c.id }}">{% if c.hors_ligne_depuis %}hors ligne depuis {{ c.hors_ligne_depuis }}{% endif %}</span>
     </div>
   </div>
   <div class="cam-pied">
     <div class="cam-infos">
-      {% if c.detection %}<a href="/equipements/cameras/passages?camera={{ c.id }}">📸 <b>{{ c.passages_jour }}</b> passage{% if c.passages_jour > 1 %}s{% endif %} aujourd’hui</a>
+      {% if c.detection or c.detection_vehicules or c.detection_animaux %}<a href="/equipements/cameras/passages?camera={{ c.id }}">📸 <b>{{ c.passages_jour }}</b> passage{% if c.passages_jour > 1 %}s{% endif %} aujourd’hui</a>
       {% if c.dernier_passage_texte %}<small>dernier : {{ c.dernier_passage_texte }}</small>{% endif %}
-      {% else %}<small class="cam-discret">Sans détection de personnes</small>{% endif %}
+      {% else %}<small class="cam-discret">Sans détection</small>{% endif %}
     </div>
     <div class="cam-boutons">
       {% if c.actif %}<button type="button" class="cam-bouton" data-direct="{{ c.id }}">▶ Direct</button>
@@ -60,6 +60,8 @@
       <div class="cam-interrupteurs">
         <label class="cam-interrupteur"><input type="checkbox" name="actif" {% if c.actif %}checked{% endif %}><span></span>Caméra active</label>
         <label class="cam-interrupteur"><input type="checkbox" name="detection" {% if c.detection %}checked{% endif %}><span></span>Détecter les personnes <small>photo de chaque passage</small></label>
+        <label class="cam-interrupteur"><input type="checkbox" name="detection_vehicules" {% if c.detection_vehicules %}checked{% endif %}><span></span>Détecter les véhicules <small>voiture, camion, moto… à leur arrivée</small></label>
+        <label class="cam-interrupteur"><input type="checkbox" name="detection_animaux" {% if c.detection_animaux %}checked{% endif %}><span></span>Détecter les animaux <small>chien, chat, oiseau… pas en salle : les porcs seraient pris pour des moutons</small></label>
         <label class="cam-interrupteur"><input type="checkbox" name="detection_sms" {% if c.detection_sms %}checked{% endif %}><span></span>SMS à chaque passage <small>au plus un toutes les 10 min</small></label>
       </div>
       <div class="cam-boutons"><button>Enregistrer</button></div>
@@ -76,8 +78,8 @@
   <h2>📸 Derniers passages <a href="/equipements/cameras/passages">tout voir →</a></h2>
   <div class="cam-bande">
   {% for p in recents %}<a class="cam-vignette" href="/equipements/cameras/passages?jour={{ p.quand[:10] }}#passage-{{ p.id }}">
-    <span class="cp-photo"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage {{ p.quand_texte }}" loading="lazy">{% for b in p.boites %}<span class="cp-boite" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"></span>{% endfor %}</span>
-    <small><b>{{ p.quand_texte }}</b> · {{ p.camera or 'caméra supprimée' }}</small>
+    <span class="cp-photo"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage {{ p.quand_texte }}" loading="lazy">{% for b in p.boites %}<span class="cp-boite {{ b.genre }}" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"><em>{{ b.nom }}</em></span>{% endfor %}</span>
+    <small><b>{{ p.quand_texte }}</b> · {{ p.camera or 'caméra supprimée' }}<br>{{ p.resume }}</small>
   </a>{% endfor %}
   </div>
 </section>
@@ -97,6 +99,8 @@
   <div class="cam-interrupteurs">
     <label class="cam-interrupteur"><input type="checkbox" name="actif" checked><span></span>Caméra active</label>
     <label class="cam-interrupteur"><input type="checkbox" name="detection"><span></span>Détecter les personnes <small>photo de chaque passage</small></label>
+    <label class="cam-interrupteur"><input type="checkbox" name="detection_vehicules"><span></span>Détecter les véhicules <small>voiture, camion, moto… à leur arrivée</small></label>
+    <label class="cam-interrupteur"><input type="checkbox" name="detection_animaux"><span></span>Détecter les animaux <small>chien, chat, oiseau… pas en salle</small></label>
     <label class="cam-interrupteur"><input type="checkbox" name="detection_sms"><span></span>SMS à chaque passage <small>au plus un toutes les 10 min</small></label>
   </div>
   <div class="cam-boutons"><button>Ajouter</button></div>
@@ -106,7 +110,7 @@
 
 <details class="card cam-plie"><summary>ℹ️ Comment ça marche</summary>
 <p>L’image est prise dans le flux vidéo <b>seulement quand une page l’affiche</b>, puis la connexion est fermée : sans détection de personnes, rien n’est enregistré et le serveur ne travaille pas quand personne ne regarde. En « Direct », l’image se renouvelle toutes les 2 secondes tant que la page est ouverte. Préférez le <b>flux secondaire</b> de la caméra (plus petit, plus rapide).</p>
-<p><b>👤 Détection de personnes</b> : à chaque passage d’une personne, une photo est gardée <b>30 jours</b> (au plus une toutes les 30 s par caméra), avec un SMS si vous le demandez. Les animaux, la pluie, les ombres et les phares ne gardent pas de photo. Caméra Reolink : le serveur ne regarde que pendant un mouvement signalé par la caméra. Autre caméra : une image est analysée toutes les 5 secondes. Tout se fait sur ce serveur, rien ne part sur Internet.</p>
+<p><b>👤 🚚 🐕 Détection</b> : à chaque passage d’une personne, d’un véhicule ou d’un animal (selon ce qui est coché sur la caméra), une photo est gardée <b>30 jours</b> (au plus une toutes les 30 s par caméra). Un véhicule garé ne fait qu’une photo, à son arrivée. Le SMS ne part que pour une personne. La pluie, les ombres et les phares ne gardent pas de photo. Le modèle reconnaît voiture, camion, bus, moto, vélo, chien, chat, oiseau, cheval, mouton et vache ; pas les porcs, le renard, le chevreuil ni le sanglier. Caméra Reolink : le serveur ne regarde que pendant un mouvement signalé par la caméra. Autre caméra : une image est analysée toutes les 5 secondes. Tout se fait sur ce serveur, rien ne part sur Internet.</p>
 <p class="muted">Adresse habituelle : <code>rtsp://192.168.1.2:554/Streaming/Channels/102</code>. Le mot de passe reste sur le serveur.</p>
 </details>
 <p><a href="/equipements">← Retour à Mes équipements</a></p>

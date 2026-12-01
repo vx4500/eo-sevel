@@ -393,6 +393,7 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0035_camera_passage.sql"))
         .execute(pool)
         .await?;
+    colonne_genres_passage(pool).await?;
     // Machine à soupe Asserva suivie en écoute (voir /equipements/soupe).
     sqlx::raw_sql(include_str!("../migrations/0024_soupe.sql"))
         .execute(pool)
@@ -786,10 +787,10 @@ mod economic_assignment_tests {
     }
 }
 
-/// (2.89.0) Colonnes de la détection de personnes, ajoutées à la table
-/// `camera` existante : détection activée, SMS à chaque passage.
+/// (2.89.0) Colonnes de la détection, ajoutées à la table `camera`
+/// existante : personnes, SMS à chaque passage ; (2.90.0) véhicules, animaux.
 pub async fn colonnes_detection_camera(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    for colonne in ["detection", "detection_sms"] {
+    for colonne in ["detection", "detection_sms", "detection_vehicules", "detection_animaux"] {
         let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('camera') WHERE name=?")
             .bind(colonne)
             .fetch_one(pool)
@@ -799,6 +800,18 @@ pub async fn colonnes_detection_camera(pool: &SqlitePool) -> Result<(), sqlx::Er
                 .execute(pool)
                 .await?;
         }
+    }
+    Ok(())
+}
+
+/// (2.90.0) Familles vues sur un passage (« personne,vehicule »), pour le
+/// filtre de la page des passages.
+pub async fn colonne_genres_passage(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('camera_passage') WHERE name='genres'")
+        .fetch_one(pool)
+        .await?;
+    if existe == 0 {
+        sqlx::query("ALTER TABLE camera_passage ADD COLUMN genres TEXT").execute(pool).await?;
     }
     Ok(())
 }

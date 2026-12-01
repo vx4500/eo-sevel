@@ -622,9 +622,12 @@ body.theme-console .ambiance-tile{background:#0c2434;border-color:#194660;color:
 .equipment-console table td{color:#1b2a24}.equipment-console table td a{color:#0b5d8a}
 
 /* Caméras : photos des passages de personnes */
-.cp-filtres{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.cp-filtres a{padding:4px 10px;border-radius:999px;background:#0d2d3e;border:1px solid var(--eq-line,#20546d);text-decoration:none}.cp-filtres a.actif{background:#10617d;color:#fff!important}
-.cp-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-bottom:16px}.cp-passage{margin:0;padding:10px}.cp-passage figcaption{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}.cp-passage figcaption form{margin-left:auto}
+.cp-filtres{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.cp-filtres a{padding:4px 10px;border-radius:999px;background:#0d2d3e;border:1px solid var(--eq-line,#20546d);color:var(--eq-text,#e0f3fb)!important;text-decoration:none}.cp-filtres a.actif{background:#10617d;color:#fff!important}
+.cp-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-bottom:16px}.cp-passage{margin:0;padding:10px;background:#0a2332!important;border:1px solid var(--eq-line,#20546d)!important;color:var(--eq-text,#e0f3fb)}.cp-passage figcaption,.cp-passage figcaption b{color:var(--eq-text,#e0f3fb)}.cp-passage .muted{color:var(--eq-muted,#9cc2d3)!important}.equipment-console>p>a{color:var(--eq-cyan,#5ed6ff)!important}.cp-passage figcaption{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}.cp-passage figcaption form{margin-left:auto}
 .cp-photo{position:relative;display:block;line-height:0}.cp-photo img{width:100%;border-radius:8px;background:#0003}.cp-boite{position:absolute;border:2px solid #ffd23f;border-radius:3px;box-shadow:0 0 0 1px #0008;pointer-events:none}
+.cp-boite.vehicule{border-color:#4fc3f7}.cp-boite.animal{border-color:#7ee08a}
+.cp-boite em{position:absolute;left:-2px;bottom:100%;padding:1px 5px;border-radius:3px 3px 3px 0;background:#ffd23f;color:#111;font:700 10px/1.4 sans-serif;font-style:normal;white-space:nowrap}
+.cp-boite.vehicule em{background:#4fc3f7}.cp-boite.animal em{background:#7ee08a}
 /* Caméras : mur d'images */
 .cam-page .equipment-head{align-items:center}.cam-actions-tete{display:flex;gap:8px;flex-wrap:wrap}
 .cam-message{margin:0 0 14px;padding:10px 14px;border:1px solid #1f7a5a;border-radius:10px;background:#0f3a30;color:#9ff0cc;font-weight:700}
