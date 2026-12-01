@@ -32,7 +32,7 @@ mod acces;
 mod ambiance;
 mod ameliorations;
 mod automate;
-mod cameras;
+pub(crate) mod cameras;
 mod conduite;
 mod croissance;
 mod soins;
@@ -179,6 +179,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/soupe/script", get(soupe::script))
         .route("/equipements/cameras/{id}/supprimer", post(cameras::supprimer))
         .route("/salles/camera/{id}/image", get(cameras::image))
+        .route("/equipements/cameras/passages", get(cameras::passages))
+        .route("/equipements/cameras/passage/{id}/photo", get(cameras::photo_passage))
+        .route("/equipements/cameras/passage/{id}/supprimer", post(cameras::supprimer_passage))
         .route("/equipements/acces-distance", get(acces::page).post(acces::enregistrer))
         .route("/equipements/acces-distance/relancer", post(acces::relancer))
         .route("/ambiance", get(ambiance::page))
@@ -1197,7 +1200,7 @@ async fn equipements(
         .fetch_one(&state.pool)
         .await
         .unwrap_or(0);
-    let cameras = json!({"code":"cameras","nom":"Caméras", "etat": if nb_cameras > 0 { "actif" } else { "attente" }, "etat_texte": if nb_cameras > 0 { format!("{nb_cameras} caméra{}", if nb_cameras > 1 { "s" } else { "" }) } else { "À configurer".to_string() }, "description":"Image des caméras IP dans la page de chaque salle, prise à la demande, sans enregistrement.", "href":"/equipements/cameras", "action":"Régler les caméras"});
+    let cameras = json!({"code":"cameras","nom":"Caméras", "etat": if nb_cameras > 0 { "actif" } else { "attente" }, "etat_texte": if nb_cameras > 0 { format!("{nb_cameras} caméra{}", if nb_cameras > 1 { "s" } else { "" }) } else { "À configurer".to_string() }, "description":"Image des caméras IP dans la page de chaque salle, prise à la demande. Photo des passages de personnes sur les caméras choisies.", "href":"/equipements/cameras", "action":"Régler les caméras"});
     let soupe = if crate::templates::equip_actif("soupe") {
         let age: Option<i64> = sqlx::query_scalar("SELECT strftime('%s','now') - ts FROM soupe_etat WHERE id=1")
             .fetch_optional(&state.pool)

@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.88.3** — Modèle de tableur des chiffres de référence du diagramme.
+Version actuelle : **2.89.0** — Détection de personnes sur les caméras (photo des passages).
 
+
+Version Rust 2.89.0 : détection de personnes. src/detection.rs : modèle YOLOX-Nano (resources/modeles/yolox_nano.onnx, Apache-2.0, sha256 c789161e…, include_bytes!) exécuté par tract-onnx 0.23 (Rust pur), image mise en 416×416 BGR par ffmpeg (letterbox haut-gauche, gris 114, sans normalisation), décodage des cases 8/16/32, seuil objet×personne 0,5, NMS 0,45 ; ≈40 ms par image. routes::cameras::boucle (lancée dans main.rs) : caméras actif=1 AND detection=1 relues toutes les 30 s ; Reolink (Login par jeton en POST, GetMdState chaque seconde, Snap pendant un mouvement, analyse au plus toutes les 2 s), sinon image du flux RTSP toutes les 5 s ; photo gardée au plus toutes les 30 s par caméra dans <données>/cameras/AAAA-MM-JJ/HHMMSS-id.jpg (réduite à 1280 px) + ligne camera_passage (migration 0035, boîtes en fractions JSON) ; SMS Free optionnel (detection_sms, 10 min) ; purge horaire à 30 jours. Colonnes camera.detection/detection_sms (db::colonnes_detection_camera). Page /equipements/cameras/passages (jours, filtre caméra, cadres sur les photos, suppression), photo /equipements/cameras/passage/{id}/photo (chemin vérifié). Suppression d'une caméra = ses passages et photos. Tests : taille JPEG, décodage + NMS, modèle chargé sans personne sur image grise, hôte/chemins, page des passages.
 
 Version Rust 2.88.3 : GET /diagramme-resultat/reference/modele.csv (diagramme_resultat::modele_reference) : CSV BOM + « ; » + virgule décimale, en-tête Case;Unité;Référence, une ligne par case (libellé, unité, valeur enregistrée dans arbre_reference) ; l'en-tête « Référence » est la colonne lue par l'import, le fichier rempli se réimporte tel quel. Bouton « ⬇ Télécharger le modèle de tableur » dans le bloc d'import. Test le_modele_rempli_se_reimporte (aller-retour des 24 cases).
 

@@ -1,6 +1,6 @@
 [package]
 name = "eo-sevel"
-version = "2.88.3"
+version = "2.89.0"
 edition = "2021"
 description = "EO_Sevel - suivi d'élevage porcin et régulation d'ambiance, compatible avec les bases SQLite v1.65"
 license = "AGPL-3.0-or-later"
@@ -25,6 +25,9 @@ chrono = { version = "0.4", features = ["serde"] }
 csv = "1.3"
 # Lecture des tableurs .xlsx / .ods déposés (archives zip).
 flate2 = "1"
+# Détection de personnes sur les photos des caméras (modèle ONNX inclus,
+# Rust pur : rien à installer sur le serveur).
+tract-onnx = "0.23"
 dashmap = "6.1"
 hex = "0.4"
 minijinja = { version = "2.7", features = ["loader", "json", "preserve_order"] }

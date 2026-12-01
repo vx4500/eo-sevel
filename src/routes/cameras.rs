@@ -5,6 +5,9 @@
 //! ffmpeg, seulement quand quelqu'un regarde. Une capture à la fois par
 //! caméra, image réutilisée quelques secondes, rien sur le disque. Le mot de
 //! passe reste sur le serveur : le navigateur ne voit que /salles/camera/{id}/image.
+//!
+//! Exception choisie caméra par caméra : la détection de personnes (plus
+//! bas), qui garde une photo à chaque passage.
 
 use super::*;
 use std::sync::LazyLock;
@@ -194,7 +197,9 @@ pub(super) async fn page(
     let mut cameras = generic_rows(
         pool,
         "SELECT c.id, c.nom, c.url, c.identifiant, \
-         (c.mot_de_passe IS NOT NULL AND c.mot_de_passe<>'') AS mdp, c.salle_id, c.actif, s.nom AS salle \
+         (c.mot_de_passe IS NOT NULL AND c.mot_de_passe<>'') AS mdp, c.salle_id, c.actif, s.nom AS salle, \
+         c.detection, c.detection_sms, \
+         (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.quand >= date('now','localtime')) AS passages_jour \
          FROM camera c LEFT JOIN salle s ON s.id=c.salle_id ORDER BY s.ordre, s.nom, c.nom",
     )
     .await?;
@@ -230,28 +235,34 @@ pub(super) async fn enregistrer(
     let pass = form_text(&form, "mot_de_passe").or(pass_url);
     let salle_id = form.get("salle_id").and_then(|v| v.parse::<i64>().ok());
     let actif = i64::from(form.contains_key("actif"));
+    let detection = i64::from(form.contains_key("detection"));
+    let detection_sms = i64::from(form.contains_key("detection_sms"));
     let id = form.get("id").and_then(|v| v.parse::<i64>().ok());
     let id = match id {
         Some(id) => {
-            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=? WHERE id=?")
+            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=?, detection=?, detection_sms=? WHERE id=?")
                 .bind(&nom)
                 .bind(&url)
                 .bind(&user)
                 .bind(&pass)
                 .bind(salle_id)
                 .bind(actif)
+                .bind(detection)
+                .bind(detection_sms)
                 .bind(id)
                 .execute(pool)
                 .await?;
             id
         }
-        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif) VALUES (?,?,?,?,?,?)")
+        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif, detection, detection_sms) VALUES (?,?,?,?,?,?,?,?)")
             .bind(&nom)
             .bind(&url)
             .bind(&user)
             .bind(&pass)
             .bind(salle_id)
             .bind(actif)
+            .bind(detection)
+            .bind(detection_sms)
             .execute(pool)
             .await?
             .last_insert_rowid(),
@@ -271,10 +282,488 @@ pub(super) async fn supprimer(
         return Err(AppError::Forbidden);
     }
     verify_csrf(&session, &form)?;
+    // Les photos de passage de la caméra partent avec elle.
+    let fichiers: Vec<String> = sqlx::query_scalar("SELECT fichier FROM camera_passage WHERE camera_id=?").bind(id).fetch_all(&state.pool).await?;
+    let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
+    for fichier in fichiers {
+        if let Some(chemin) = chemin_photo(&dossier, &fichier) {
+            let _ = tokio::fs::remove_file(chemin).await;
+        }
+    }
+    sqlx::query("DELETE FROM camera_passage WHERE camera_id=?").bind(id).execute(&state.pool).await?;
     sqlx::query("DELETE FROM camera WHERE id=?").bind(id).execute(&state.pool).await?;
     CAPTURES.remove(&id);
     PANNES.remove(&id);
     Ok(Redirect::to("/equipements/cameras?resultat=supprimee").into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Détection de personnes : photo des passages (voir crate::detection).
+//
+// Seulement pour les caméras où la case « Détecter les personnes » est
+// cochée. Une caméra Reolink est interrogée chaque seconde sur son
+// détecteur de mouvement (requête minuscule) ; il n'y a d'analyse que
+// pendant un mouvement, au plus une toutes les 2 s. Une autre caméra n'a
+// pas de détecteur lisible : une image de son flux est analysée toutes les
+// 5 s. Les caméras sont traitées l'une après l'autre, jamais en parallèle.
+// Une photo est gardée quand une personne est vue, au plus une toutes les
+// 30 s par caméra, pendant 30 jours.
+
+/// Analyse au plus toutes les 2 s pendant un mouvement (Reolink).
+const PAUSE_ANALYSE_MOUVEMENT: StdDuration = StdDuration::from_secs(2);
+/// Analyse toutes les 5 s pour une caméra sans détecteur de mouvement.
+const PAUSE_ANALYSE_FLUX: StdDuration = StdDuration::from_secs(5);
+/// Une photo gardée au plus toutes les 30 s par caméra.
+const PAUSE_PHOTO: StdDuration = StdDuration::from_secs(30);
+/// Un SMS au plus toutes les 10 min par caméra.
+const PAUSE_SMS: StdDuration = StdDuration::from_secs(600);
+/// Durée de conservation des photos.
+const JOURS_GARDES: i64 = 30;
+/// Les photos gardées sont réduites à cette largeur.
+const LARGEUR_PHOTO: u32 = 1280;
+
+/// Dossier des photos de passage, à côté de la base.
+pub(crate) fn dossier_passages(dossier_donnees: &std::path::Path) -> std::path::PathBuf {
+    dossier_donnees.join("cameras")
+}
+
+/// Caméra Reolink jointe par son interface HTTP (connexion par jeton :
+/// le mot de passe ne part que dans le corps de la requête de connexion).
+struct Reolink {
+    base: String,
+    identifiant: String,
+    mot_de_passe: String,
+    jeton: Option<(String, Instant)>,
+}
+
+/// Le jeton Reolink dure une heure : on le renouvelle avant.
+const DUREE_JETON: StdDuration = StdDuration::from_secs(3000);
+
+fn client_http() -> reqwest::Client {
+    reqwest::Client::builder().timeout(StdDuration::from_secs(8)).build().unwrap_or_default()
+}
+
+/// Hôte (et port HTTP éventuel absent : 80) tiré de l'adresse du flux.
+fn hote(url: &str) -> Option<String> {
+    let reste = url.split_once("://")?.1;
+    let hote_port = reste.split('/').next()?;
+    let hote_port = hote_port.rsplit('@').next()?;
+    let hote = if hote_port.starts_with('[') {
+        hote_port.split(']').next()?.to_string() + "]"
+    } else {
+        hote_port.split(':').next()?.to_string()
+    };
+    (!hote.is_empty()).then_some(hote)
+}
+
+impl Reolink {
+    /// Se connecte ; `None` si la caméra n'a pas l'interface Reolink.
+    async fn connecter(client: &reqwest::Client, url: &str, user: &str, pass: &str) -> Option<Reolink> {
+        let mut r = Reolink {
+            base: format!("http://{}", hote(url)?),
+            identifiant: user.to_string(),
+            mot_de_passe: pass.to_string(),
+            jeton: None,
+        };
+        r.jeton(client).await.ok()?;
+        Some(r)
+    }
+
+    async fn jeton(&mut self, client: &reqwest::Client) -> Result<String, String> {
+        if let Some((jeton, depuis)) = &self.jeton {
+            if depuis.elapsed() < DUREE_JETON {
+                return Ok(jeton.clone());
+            }
+        }
+        let corps = json!([{"cmd":"Login","action":0,"param":{"User":{"userName":self.identifiant,"password":self.mot_de_passe}}}]);
+        let reponse: Value = client
+            .post(format!("{}/api.cgi?cmd=Login", self.base))
+            .json(&corps)
+            .send()
+            .await
+            .map_err(|e| format!("caméra injoignable : {}", e.without_url()))?
+            .json()
+            .await
+            .map_err(|_| "réponse de connexion illisible".to_string())?;
+        let jeton = reponse[0]["value"]["Token"]["name"]
+            .as_str()
+            .ok_or_else(|| "connexion refusée (identifiant ou mot de passe ?)".to_string())?
+            .to_string();
+        self.jeton = Some((jeton.clone(), Instant::now()));
+        Ok(jeton)
+    }
+
+    /// Vrai si la caméra voit un mouvement en ce moment.
+    async fn mouvement(&mut self, client: &reqwest::Client) -> Result<bool, String> {
+        for essai in 0..2 {
+            let jeton = self.jeton(client).await?;
+            let reponse: Value = client
+                .post(format!("{}/api.cgi?cmd=GetMdState&token={jeton}", self.base))
+                .json(&json!([{"cmd":"GetMdState","action":0,"param":{"channel":0}}]))
+                .send()
+                .await
+                .map_err(|e| format!("caméra injoignable : {}", e.without_url()))?
+                .json()
+                .await
+                .map_err(|_| "réponse de mouvement illisible".to_string())?;
+            if let Some(etat) = reponse[0]["value"]["state"].as_i64() {
+                return Ok(etat != 0);
+            }
+            // Jeton expiré ou refusé : on se reconnecte une fois.
+            self.jeton = None;
+            if essai == 1 {
+                return Err(format!("détecteur de mouvement illisible : {}", reponse[0]["error"]["detail"]));
+            }
+        }
+        unreachable!()
+    }
+
+    /// Photo pleine définition prise par la caméra.
+    async fn photo(&mut self, client: &reqwest::Client) -> Result<Vec<u8>, String> {
+        let jeton = self.jeton(client).await?;
+        let octets = client
+            .get(format!("{}/cgi-bin/api.cgi?cmd=Snap&channel=0&rs=eosevel{}&token={jeton}", self.base, rand::random::<u32>()))
+            .timeout(StdDuration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| format!("photo impossible : {}", e.without_url()))?
+            .bytes()
+            .await
+            .map_err(|e| format!("photo interrompue : {}", e.without_url()))?;
+        if octets.starts_with(&[0xFF, 0xD8]) {
+            Ok(octets.to_vec())
+        } else {
+            self.jeton = None;
+            Err("la caméra n'a pas renvoyé de photo".into())
+        }
+    }
+}
+
+/// Caméra surveillée par la boucle.
+#[derive(Clone, PartialEq)]
+struct Surveillee {
+    id: i64,
+    nom: String,
+    url: String,
+    identifiant: Option<String>,
+    mot_de_passe: Option<String>,
+    sms: bool,
+}
+
+enum Source {
+    /// Pas encore essayé (ou à réessayer après `prochain_essai`).
+    Inconnue,
+    Reolink(Reolink),
+    Flux,
+}
+
+struct Suivi {
+    camera: Surveillee,
+    source: Source,
+    prochain_essai: Instant,
+    derniere_analyse: Option<Instant>,
+    derniere_photo: Option<Instant>,
+    dernier_sms: Option<Instant>,
+    en_panne: bool,
+}
+
+impl Suivi {
+    fn nouveau(camera: Surveillee) -> Self {
+        Suivi {
+            camera,
+            source: Source::Inconnue,
+            prochain_essai: Instant::now(),
+            derniere_analyse: None,
+            derniere_photo: None,
+            dernier_sms: None,
+            en_panne: false,
+        }
+    }
+}
+
+async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
+    let lignes: Vec<(i64, String, String, Option<String>, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, nom, url, identifiant, mot_de_passe, detection_sms FROM camera WHERE actif=1 AND detection=1 ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    lignes
+        .into_iter()
+        .map(|(id, nom, url, identifiant, mot_de_passe, sms)| Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1 })
+        .collect()
+}
+
+/// Boucle de détection, lancée au démarrage du serveur.
+pub(crate) async fn boucle(pool: SqlitePool, dossier_donnees: std::path::PathBuf) {
+    let client = client_http();
+    let dossier = dossier_passages(&dossier_donnees);
+    let mut suivis: Vec<Suivi> = Vec::new();
+    let mut liste_lue: Option<Instant> = None;
+    let mut purge: Option<Instant> = None;
+    loop {
+        tokio::time::sleep(StdDuration::from_secs(1)).await;
+        if liste_lue.is_none_or(|t| t.elapsed() > StdDuration::from_secs(30)) {
+            let cameras = cameras_surveillees(&pool).await;
+            suivis.retain(|s| cameras.contains(&s.camera));
+            for camera in cameras {
+                if !suivis.iter().any(|s| s.camera == camera) {
+                    suivis.push(Suivi::nouveau(camera));
+                }
+            }
+            liste_lue = Some(Instant::now());
+        }
+        if purge.is_none_or(|t| t.elapsed() > StdDuration::from_secs(3600)) {
+            if let Err(e) = purger(&pool, &dossier).await {
+                tracing::warn!(erreur=%e, "purge des photos de passage impossible");
+            }
+            purge = Some(Instant::now());
+        }
+        for suivi in &mut suivis {
+            match surveiller(&pool, &client, &dossier, suivi).await {
+                Ok(()) => {
+                    if suivi.en_panne {
+                        tracing::info!(camera = suivi.camera.id, "détection de personnes : caméra de nouveau joignable");
+                        suivi.en_panne = false;
+                    }
+                }
+                Err(message) => {
+                    let message = match suivi.camera.mot_de_passe.as_deref().filter(|p| !p.is_empty()) {
+                        Some(p) => message.replace(&encoder(p), "***").replace(p, "***"),
+                        None => message,
+                    };
+                    if !suivi.en_panne {
+                        tracing::warn!(camera = suivi.camera.id, %message, "détection de personnes : caméra indisponible (nouvel essai dans 60 s)");
+                        suivi.en_panne = true;
+                    }
+                    suivi.source = Source::Inconnue;
+                    suivi.prochain_essai = Instant::now() + PAUSE_PANNE;
+                }
+            }
+        }
+    }
+}
+
+async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::path::Path, suivi: &mut Suivi) -> Result<(), String> {
+    if matches!(suivi.source, Source::Inconnue) {
+        if Instant::now() < suivi.prochain_essai {
+            return Ok(());
+        }
+        let camera = &suivi.camera;
+        suivi.source = match (camera.identifiant.as_deref(), camera.mot_de_passe.as_deref()) {
+            (Some(u), Some(p)) => match Reolink::connecter(client, &camera.url, u, p).await {
+                Some(r) => Source::Reolink(r),
+                None => Source::Flux,
+            },
+            _ => Source::Flux,
+        };
+    }
+    let recente = |pause: StdDuration| suivi.derniere_analyse.is_some_and(|t| t.elapsed() < pause);
+    let (recente_mouvement, recente_flux) = (recente(PAUSE_ANALYSE_MOUVEMENT), recente(PAUSE_ANALYSE_FLUX));
+    let jpeg = match &mut suivi.source {
+        Source::Inconnue => return Ok(()),
+        Source::Reolink(reolink) => {
+            if recente_mouvement || !reolink.mouvement(client).await? {
+                return Ok(());
+            }
+            reolink.photo(client).await?
+        }
+        Source::Flux => {
+            if recente_flux {
+                return Ok(());
+            }
+            let c = &suivi.camera;
+            capturer(&url_complete(&c.url, c.identifiant.as_deref(), c.mot_de_passe.as_deref()), c.mot_de_passe.as_deref()).await?
+        }
+    };
+    suivi.derniere_analyse = Some(Instant::now());
+    let personnes = crate::detection::personnes(&jpeg).await?;
+    if personnes.is_empty() || suivi.derniere_photo.is_some_and(|t| t.elapsed() < PAUSE_PHOTO) {
+        return Ok(());
+    }
+    suivi.derniere_photo = Some(Instant::now());
+    let maintenant = Local::now();
+    enregistrer_passage(pool, dossier, suivi.camera.id, &maintenant, jpeg, &personnes).await?;
+    if suivi.camera.sms && suivi.dernier_sms.is_none_or(|t| t.elapsed() > PAUSE_SMS) {
+        suivi.dernier_sms = Some(Instant::now());
+        let texte = format!(
+            "EO_Sevel : {} vue{} par la caméra {} à {}.",
+            if personnes.len() > 1 { format!("{} personnes", personnes.len()) } else { "personne".to_string() },
+            if personnes.len() > 1 { "s" } else { "" },
+            suivi.camera.nom,
+            maintenant.format("%H:%M")
+        );
+        let _ = crate::sms_free::envoyer(pool, &texte, "camera").await;
+    }
+    Ok(())
+}
+
+/// Garde la photo (réduite) et la ligne du passage.
+async fn enregistrer_passage(
+    pool: &SqlitePool,
+    dossier: &std::path::Path,
+    camera_id: i64,
+    quand: &chrono::DateTime<Local>,
+    jpeg: Vec<u8>,
+    personnes: &[crate::detection::Boite],
+) -> Result<(), String> {
+    let largeur = crate::detection::taille_jpeg(&jpeg).map(|(l, _)| l).unwrap_or(0);
+    let photo = if largeur > LARGEUR_PHOTO {
+        let filtre = format!("scale={LARGEUR_PHOTO}:-2");
+        crate::detection::ffmpeg(&["-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0", "-vf", &filtre, "-frames:v", "1", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"], jpeg.clone())
+            .await
+            .unwrap_or(jpeg)
+    } else {
+        jpeg
+    };
+    let jour = quand.format("%Y-%m-%d").to_string();
+    let relatif = format!("{jour}/{}-{camera_id}.jpg", quand.format("%H%M%S"));
+    let chemin = dossier.join(&relatif);
+    tokio::fs::create_dir_all(dossier.join(&jour)).await.map_err(|e| format!("dossier des photos : {e}"))?;
+    tokio::fs::write(&chemin, &photo).await.map_err(|e| format!("photo non enregistrée : {e}"))?;
+    let boites: Vec<Value> = personnes
+        .iter()
+        .map(|b| json!({"x": arrondi(b.x), "y": arrondi(b.y), "l": arrondi(b.l), "h": arrondi(b.h), "score": arrondi(b.score)}))
+        .collect();
+    let score = personnes.iter().map(|b| b.score).fold(0f32, f32::max);
+    sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites) VALUES (?,?,?,?,?,?)")
+        .bind(camera_id)
+        .bind(quand.format("%Y-%m-%d %H:%M:%S").to_string())
+        .bind(&relatif)
+        .bind(personnes.len() as i64)
+        .bind(f64::from(arrondi(score)))
+        .bind(Value::Array(boites).to_string())
+        .execute(pool)
+        .await
+        .map_err(|e| format!("passage non enregistré : {e}"))?;
+    Ok(())
+}
+
+fn arrondi(v: f32) -> f32 {
+    (v * 10000.0).round() / 10000.0
+}
+
+/// Chemin d'une photo enregistrée, refusé s'il sortait du dossier.
+fn chemin_photo(dossier: &std::path::Path, relatif: &str) -> Option<std::path::PathBuf> {
+    let sur = relatif.split('/').all(|p| !p.is_empty() && p != ".." && p != "." && !p.contains('\\'));
+    sur.then(|| dossier.join(relatif))
+}
+
+/// Retire les passages de plus de 30 jours et leurs photos.
+async fn purger(pool: &SqlitePool, dossier: &std::path::Path) -> Result<(), String> {
+    let limite = (Local::now() - Duration::days(JOURS_GARDES)).format("%Y-%m-%d").to_string();
+    let anciens: Vec<(i64, String)> = sqlx::query_as("SELECT id, fichier FROM camera_passage WHERE quand < ?")
+        .bind(&limite)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    for (id, fichier) in anciens {
+        if let Some(chemin) = chemin_photo(dossier, &fichier) {
+            let _ = tokio::fs::remove_file(chemin).await;
+        }
+        let _ = sqlx::query("DELETE FROM camera_passage WHERE id=?").bind(id).execute(pool).await;
+    }
+    // Dossiers de jours anciens restés vides.
+    if let Ok(mut jours) = tokio::fs::read_dir(dossier).await {
+        while let Ok(Some(jour)) = jours.next_entry().await {
+            let nom = jour.file_name().to_string_lossy().to_string();
+            if nom.len() == 10 && nom < limite {
+                let _ = tokio::fs::remove_dir(jour.path()).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Page des passages : les jours qui ont des photos, puis les photos du jour choisi.
+pub(super) async fn passages(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<Html<String>> {
+    let pool = &state.pool;
+    let mut ctx = context(&session);
+    let camera = query.get("camera").and_then(|v| v.parse::<i64>().ok());
+    let filtre = camera.map(|c| format!(" AND p.camera_id={c}")).unwrap_or_default();
+    let jours = generic_rows(
+        pool,
+        &format!("SELECT substr(p.quand,1,10) AS jour, COUNT(*) AS nb FROM camera_passage p WHERE 1=1{filtre} GROUP BY jour ORDER BY jour DESC"),
+    )
+    .await?;
+    let jour = query
+        .get("jour")
+        .filter(|j| NaiveDate::parse_from_str(j, "%Y-%m-%d").is_ok())
+        .cloned()
+        .or_else(|| jours.first().and_then(|j| j["jour"].as_str()).map(str::to_string));
+    let mut photos = match &jour {
+        Some(j) => generic_rows(
+            pool,
+            &format!(
+                "SELECT p.id, substr(p.quand,12,5) AS heure, p.personnes, p.score, p.boites, c.nom AS camera \
+                 FROM camera_passage p LEFT JOIN camera c ON c.id=p.camera_id \
+                 WHERE substr(p.quand,1,10)='{j}'{filtre} ORDER BY p.quand DESC"
+            ),
+        )
+        .await?,
+        None => vec![],
+    };
+    for photo in &mut photos {
+        let boites: Value = photo["boites"].as_str().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(json!([]));
+        photo["boites"] = boites;
+    }
+    let jours: Vec<Value> = jours
+        .into_iter()
+        .map(|mut j| {
+            let texte = j["jour"].as_str().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).map(|d| d.format("%d/%m").to_string());
+            j["texte"] = json!(texte);
+            j
+        })
+        .collect();
+    ctx.insert("jours".into(), Value::Array(jours));
+    ctx.insert("jour".into(), json!(jour));
+    ctx.insert(
+        "jour_texte".into(),
+        json!(jour.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).map(|d| d.format("%d/%m/%Y").to_string())),
+    );
+    ctx.insert("photos".into(), Value::Array(photos));
+    ctx.insert("camera".into(), json!(camera));
+    ctx.insert(
+        "cameras".into(),
+        Value::Array(generic_rows(pool, "SELECT id, nom FROM camera WHERE detection=1 OR id IN (SELECT camera_id FROM camera_passage) ORDER BY nom").await?),
+    );
+    ctx.insert("jours_gardes".into(), json!(JOURS_GARDES));
+    render(&state, "camera_passages.html", Value::Object(ctx))
+}
+
+/// Photo d'un passage.
+pub(super) async fn photo_passage(State(state): State<AppState>, Path(id): Path<i64>) -> AppResult<Response> {
+    let fichier: Option<String> = sqlx::query_scalar("SELECT fichier FROM camera_passage WHERE id=?").bind(id).fetch_optional(&state.pool).await?;
+    let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
+    let chemin = fichier.and_then(|f| chemin_photo(&dossier, &f)).ok_or(AppError::NotFound)?;
+    let octets = tokio::fs::read(chemin).await.map_err(|_| AppError::NotFound)?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")], octets).into_response())
+}
+
+/// Supprime la photo d'un passage.
+pub(super) async fn supprimer_passage(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let ligne: Option<(String, String)> = sqlx::query_as("SELECT fichier, substr(quand,1,10) FROM camera_passage WHERE id=?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let (fichier, jour) = ligne.ok_or(AppError::NotFound)?;
+    let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
+    if let Some(chemin) = chemin_photo(&dossier, &fichier) {
+        let _ = tokio::fs::remove_file(chemin).await;
+    }
+    sqlx::query("DELETE FROM camera_passage WHERE id=?").bind(id).execute(&state.pool).await?;
+    Ok(Redirect::to(&format!("/equipements/cameras/passages?jour={jour}")).into_response())
 }
 
 #[cfg(test)]
@@ -315,6 +804,53 @@ mod tests {
         let r = image_hors_ligne("08:15");
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    }
+
+    #[test]
+    fn hote_et_chemins_des_photos() {
+        assert_eq!(hote("rtsp://192.168.1.104:554/h264Preview_01_sub").as_deref(), Some("192.168.1.104"));
+        assert_eq!(hote("rtsp://admin:x@cam.local/flux").as_deref(), Some("cam.local"));
+        assert_eq!(hote("pas une adresse"), None);
+        let d = std::path::Path::new("/data/cameras");
+        assert_eq!(chemin_photo(d, "2026-12-01/143200-4.jpg"), Some(d.join("2026-12-01/143200-4.jpg")));
+        assert_eq!(chemin_photo(d, "../elevage.db"), None);
+        assert_eq!(chemin_photo(d, "/etc/passwd"), None);
+    }
+
+    #[tokio::test]
+    async fn la_page_des_passages_montre_les_personnes_trouvees() {
+        let state = crate::routes::documents::tests::state().await;
+        sqlx::raw_sql(include_str!("../../migrations/0023_camera.sql")).execute(&state.pool).await.unwrap();
+        crate::db::colonnes_detection_camera(&state.pool).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0035_camera_passage.sql")).execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO camera(id, nom, url, detection) VALUES (4, 'Ext Nord', 'rtsp://192.168.1.104/x', 1)").execute(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites) VALUES (4, '2026-12-01 14:32:05', '2026-12-01/143205-4.jpg', 1, 0.87, '[{\"x\":0.25,\"y\":0.1,\"l\":0.1,\"h\":0.4,\"score\":0.87}]')")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let session = SessionData {
+            uid: 1,
+            identifiant: "test".into(),
+            nom: "Test".into(),
+            role: "admin".into(),
+            sections: vec![],
+            csrf: "test".into(),
+            doit_changer_mdp: false,
+            type_elevage: "naisseur_engraisseur".into(),
+            module_genetique: false,
+            module_prestataires: false,
+            module_charcutiers_rfid: false,
+            module_vente_directe: false,
+            module_equipements: true,
+        };
+        let Html(html) = passages(State(state.clone()), Extension(session.clone()), Query(HashMap::new())).await.unwrap();
+        assert!(html.contains("jour=2026-12-01"), "{html}");
+        assert!(html.contains("/equipements/cameras/passage/1/photo"));
+        assert!(html.contains("14:32"));
+        assert!(html.contains("Ext Nord"));
+        assert!(html.contains("left:25"), "boîte placée sur la photo");
+        let Html(html) = page(State(state.clone()), Extension(session), Query(HashMap::new())).await.unwrap();
+        assert!(html.contains("Détecter les personnes"));
     }
 
     #[test]

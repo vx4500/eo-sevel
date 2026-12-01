@@ -6,6 +6,7 @@ mod cleanup;
 mod config;
 mod cours;
 mod db;
+mod detection;
 mod demo;
 mod eclairage_core;
 mod demo_portal;
@@ -167,6 +168,13 @@ async fn main() -> anyhow::Result<()> {
     let elec_pool = pool.clone();
     tokio::spawn(async move {
         routes::electricite::boucle(elec_pool).await;
+    });
+
+    // Caméras : photo des passages de personnes (caméras où c'est activé).
+    let cameras_pool = pool.clone();
+    let dossier_donnees = config.db_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    tokio::spawn(async move {
+        routes::cameras::boucle(cameras_pool, dossier_donnees).await;
     });
 
     let templates = templates::build()?;

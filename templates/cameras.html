@@ -10,12 +10,17 @@
 {% elif resultat == 'supprimee' %}<section class="card"><p><b>✓ Caméra supprimée.</b></p></section>{% endif %}
 
 <section class="card"><h2>Fonctionnement</h2>
-<p>L’image est prise dans le flux vidéo <b>seulement quand une page l’affiche</b>, puis la connexion est fermée : rien n’est enregistré et le serveur ne travaille pas quand personne ne regarde. Préférez le <b>flux secondaire</b> de la caméra (plus petit, plus rapide).</p>
+<p>L’image est prise dans le flux vidéo <b>seulement quand une page l’affiche</b>, puis la connexion est fermée : sans détection de personnes, rien n’est enregistré et le serveur ne travaille pas quand personne ne regarde. Préférez le <b>flux secondaire</b> de la caméra (plus petit, plus rapide).</p>
 <p class="muted">Adresse habituelle : <code>rtsp://192.168.1.2:554/Streaming/Channels/102</code>. Le mot de passe reste sur le serveur.</p>
+<h3>👤 Détection de personnes</h3>
+<p>Pour chaque caméra, vous pouvez cocher <b>« Détecter les personnes »</b> : à chaque passage d’une personne, une photo est gardée <b>30 jours</b> (au plus une toutes les 30 s par caméra), avec un SMS si vous le demandez. Les animaux, la pluie, les ombres et les phares ne gardent pas de photo.</p>
+<p class="muted">Caméra Reolink : le serveur lui demande chaque seconde si elle voit un mouvement et n’analyse la photo que pendant un mouvement. Autre caméra : une image est analysée toutes les 5 secondes. L’analyse se fait sur ce serveur, rien ne part sur Internet.</p>
+<p><a class="button ghost" href="/equipements/cameras/passages">📸 Voir les passages</a></p>
 </section>
 
 {% for c in cameras %}
-<section class="card" id="camera-{{ c.id }}"><h2>📷 {{ c.nom }} {% if c.salle %}<span class="sl-badge">{{ c.salle }}</span>{% else %}<span class="sl-badge jaune">sans salle</span>{% endif %}{% if not c.actif %} <span class="sl-badge jaune">désactivée</span>{% endif %}</h2>
+<section class="card" id="camera-{{ c.id }}"><h2>📷 {{ c.nom }} {% if c.salle %}<span class="sl-badge">{{ c.salle }}</span>{% else %}<span class="sl-badge jaune">sans salle</span>{% endif %}{% if not c.actif %} <span class="sl-badge jaune">désactivée</span>{% endif %}{% if c.detection %} <span class="sl-badge">👤 détection</span>{% endif %}</h2>
+{% if c.detection %}<p><a href="/equipements/cameras/passages?camera={{ c.id }}">📸 {{ c.passages_jour }} passage{% if c.passages_jour > 1 %}s{% endif %} aujourd’hui</a></p>{% endif %}
 {% if c.actif %}<p><img src="/salles/camera/{{ c.id }}/image" alt="Caméra injoignable : vérifiez l’adresse et le mot de passe" loading="lazy" style="max-width:100%;width:640px;border-radius:8px;background:#0002;min-height:60px"></p>
 {% if c.hors_ligne_depuis %}<p class="muted">⚠ hors ligne depuis {{ c.hors_ligne_depuis }}</p>{% endif %}{% endif %}
 {% if session.est_admin %}
@@ -26,6 +31,8 @@
   <label>Identifiant<input name="identifiant" value="{{ c.identifiant or '' }}" autocomplete="off"></label>
   <label>Mot de passe<input type="password" name="mot_de_passe" autocomplete="new-password" placeholder="{% if c.mdp %}enregistré — laisser vide pour le garder{% endif %}"></label>
   <label><input type="checkbox" name="actif" {% if c.actif %}checked{% endif %}> Active</label>
+  <label><input type="checkbox" name="detection" {% if c.detection %}checked{% endif %}> Détecter les personnes (photo de chaque passage)</label>
+  <label><input type="checkbox" name="detection_sms" {% if c.detection_sms %}checked{% endif %}> SMS à chaque passage (au plus un toutes les 10 min)</label>
   <button>Enregistrer</button>
 </form>
 <form method="post" action="/equipements/cameras/{{ c.id }}/supprimer" onsubmit="return confirm('Supprimer la caméra {{ c.nom }} ?')"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer</button></form>
@@ -42,6 +49,8 @@
   <label>Identifiant<input name="identifiant" placeholder="admin" autocomplete="off"></label>
   <label>Mot de passe<input type="password" name="mot_de_passe" autocomplete="new-password"></label>
   <label><input type="checkbox" name="actif" checked> Active</label>
+  <label><input type="checkbox" name="detection"> Détecter les personnes (photo de chaque passage)</label>
+  <label><input type="checkbox" name="detection_sms"> SMS à chaque passage (au plus un toutes les 10 min)</label>
   <button>Ajouter</button>
 </form>
 </section>

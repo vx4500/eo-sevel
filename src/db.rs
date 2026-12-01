@@ -388,6 +388,11 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0023_camera.sql"))
         .execute(pool)
         .await?;
+    // (2.89.0) Détection de personnes : réglages par caméra et photos des passages.
+    colonnes_detection_camera(pool).await?;
+    sqlx::raw_sql(include_str!("../migrations/0035_camera_passage.sql"))
+        .execute(pool)
+        .await?;
     // Machine à soupe Asserva suivie en écoute (voir /equipements/soupe).
     sqlx::raw_sql(include_str!("../migrations/0024_soupe.sql"))
         .execute(pool)
@@ -779,4 +784,21 @@ mod economic_assignment_tests {
         assert!((distributed_total - 1000.0).abs() < 0.001);
         Ok(())
     }
+}
+
+/// (2.89.0) Colonnes de la détection de personnes, ajoutées à la table
+/// `camera` existante : détection activée, SMS à chaque passage.
+pub async fn colonnes_detection_camera(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    for colonne in ["detection", "detection_sms"] {
+        let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('camera') WHERE name=?")
+            .bind(colonne)
+            .fetch_one(pool)
+            .await?;
+        if existe == 0 {
+            sqlx::query(&format!("ALTER TABLE camera ADD COLUMN {colonne} INTEGER NOT NULL DEFAULT 0"))
+                .execute(pool)
+                .await?;
+        }
+    }
+    Ok(())
 }

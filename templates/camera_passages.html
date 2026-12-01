@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Passages — Caméras — EO_Sevel{% endblock %}
+{% block content %}<div class="equipment-console">
+<section class="equipment-head">
+  <div><p class="equipment-eyebrow">MES ÉQUIPEMENTS · CAMÉRAS</p><h1>📸 Passages</h1><p>Photos prises quand une caméra voit une personne. Gardées {{ jours_gardes }} jours.</p></div>
+  <span class="equipment-state {% if photos %}actif{% else %}attente{% endif %}">{% if jour_texte %}{{ photos|length }} le {{ jour_texte }}{% else %}Aucun passage{% endif %}</span>
+</section>
+
+{% if cameras|length > 1 %}<section class="card cp-filtres"><b>Caméra :</b>
+<a href="/equipements/cameras/passages" class="{% if not camera %}actif{% endif %}">toutes</a>
+{% for c in cameras %}<a href="/equipements/cameras/passages?camera={{ c.id }}" class="{% if camera == c.id %}actif{% endif %}">{{ c.nom }}</a>{% endfor %}
+</section>{% endif %}
+
+{% if jours %}<section class="card cp-filtres"><b>Jour :</b>
+{% for j in jours %}<a href="/equipements/cameras/passages?jour={{ j.jour }}{% if camera %}&camera={{ camera }}{% endif %}" class="{% if j.jour == jour %}actif{% endif %}">{{ j.texte }} <small>({{ j.nb }})</small></a>{% endfor %}
+</section>{% endif %}
+
+{% if photos %}<div class="cp-grille">
+{% for p in photos %}<figure class="card cp-passage" id="passage-{{ p.id }}">
+<a class="cp-photo" href="/equipements/cameras/passage/{{ p.id }}/photo" target="_blank" rel="noopener"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage de {{ p.heure }}" loading="lazy">
+{% for b in p.boites %}<span class="cp-boite" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"></span>{% endfor %}</a>
+<figcaption><b>{{ p.heure }}</b> · {{ p.camera or 'caméra supprimée' }} · {{ p.personnes }} personne{% if p.personnes > 1 %}s{% endif %} <small class="muted">(sûr à {{ (p.score * 100)|round|int }} %)</small>
+{% if session.peut_modifier %}<form method="post" action="/equipements/cameras/passage/{{ p.id }}/supprimer" class="no-print"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer</button></form>{% endif %}</figcaption>
+</figure>{% endfor %}
+</div>
+{% else %}<section class="card"><p>Aucune photo pour l’instant. Cochez « Détecter les personnes » sur une caméra dans <a href="/equipements/cameras">Caméras</a> : une photo sera gardée à chaque passage.</p></section>{% endif %}
+<p><a href="/equipements/cameras">← Retour aux caméras</a></p>
+</div>{% endblock %}
