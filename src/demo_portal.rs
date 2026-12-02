@@ -64,6 +64,7 @@ pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
     apparence_comme_un_eleveur(pool).await?;
     plan_demo(pool).await?;
     ambiance_fictive(pool).await?;
+    soupe_fictive(pool).await?;
     completer_economie(pool).await?;
     prune(pool).await?;
     Ok(())
@@ -425,6 +426,175 @@ async fn cases_et_animaux(pool: &SqlitePool) -> anyhow::Result<()> {
 
 /// Petit nombre pseudo-aléatoire mais stable, de 0 à `n - 1`, tiré d'un
 /// identifiant : la démo est la même à chaque reconstruction.
+/// Repas de la machine à soupe de démonstration, sur le rythme d'un élevage
+/// équipé d'une Exa-Feeder : (séquence, formule, heure, minute, vannes,
+/// consigne moyenne en kg par vanne). Formule 1 : truies ; formule 3 :
+/// engraissement, six repas par jour.
+const REPAS_SOUPE: &[(i64, i64, u32, u32, &[i64], f64)] = &[
+    (1, 1, 4, 0, &[42, 43, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56], 62.0),
+    (1, 3, 4, 25, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 38.0),
+    (2, 3, 10, 27, &[2, 3, 4, 5, 6, 8, 9, 13, 14, 15], 42.0),
+    (3, 3, 15, 27, &[1, 3, 4, 5, 6, 8, 9, 13, 14, 15], 42.0),
+    (4, 3, 17, 27, &[1, 2, 4, 5, 6, 7, 9, 13, 14, 15], 43.0),
+    (5, 3, 20, 57, &[1, 2, 3, 4, 6, 7, 8, 9, 13, 14, 15], 41.0),
+];
+/// Durée de distribution d'une vanne.
+const SECONDES_PAR_VANNE: i64 = 55;
+/// Historique gardé.
+const JOURS_SOUPE: i64 = 60;
+
+/// Début d'un repas (heure locale du serveur, comme l'affichage de la page),
+/// décalé de quelques secondes selon le jour.
+fn debut_repas(jour: chrono::NaiveDate, k: usize) -> Option<i64> {
+    use chrono::Datelike;
+    let (_, _, h, m, _, _) = REPAS_SOUPE[k];
+    let decalage = tirage(i64::from(jour.num_days_from_ce()) * 10 + k as i64, 3, 120);
+    jour.and_hms_opt(h, m, 0)?.and_local_timezone(chrono::Local).earliest().map(|d| d.timestamp() + decalage)
+}
+
+/// Consigne (kg) d'une vanne ce jour-là : propre à la vanne, et en
+/// engraissement elle monte au fil d'une bande de 60 jours.
+fn consigne_vanne(jour: chrono::NaiveDate, k: usize, vanne: i64) -> f64 {
+    use chrono::Datelike;
+    let (_, formule, _, _, _, moyenne) = REPAS_SOUPE[k];
+    let propre = 0.85 + tirage(vanne, 7, 30) as f64 / 100.0;
+    let croissance = if formule == 3 { 0.8 + 0.4 * f64::from(jour.num_days_from_ce().rem_euclid(60)) / 60.0 } else { 1.0 };
+    (moyenne * propre * croissance * 10.0).round() / 10.0
+}
+
+/// Machine à soupe fictive de la démo : 60 jours de repas vanne par vanne,
+/// journal des étapes (avec quelques alarmes de débit acquittées) et état en
+/// direct qui suit l'heure. Ajoute seulement les repas terminés qui
+/// manquent : peut tourner toutes les 20 s.
+pub async fn soupe_fictive(pool: &SqlitePool) -> anyhow::Result<()> {
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(pool)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Machine à soupe fictive réservée à la démonstration");
+    let maintenant = chrono::Local::now();
+    let instant = maintenant.timestamp();
+    let aujourdhui = maintenant.date_naive();
+    let mut tx = pool.begin().await?;
+    // Produits de la machine (réponse « X ») ; synchronisation du jour à 03:45.
+    let synchro = aujourdhui
+        .and_hms_opt(3, 45, 0)
+        .and_then(|d| d.and_local_timezone(chrono::Local).earliest())
+        .map(|d| d.timestamp())
+        .filter(|t| *t <= instant)
+        .unwrap_or(instant - 86_400);
+    sqlx::query("INSERT INTO soupe_donnee(commande,ts,contenu) VALUES('X',?,?) ON CONFLICT(commande) DO UPDATE SET ts=excluded.ts,contenu=excluded.contenu")
+        .bind(synchro)
+        .bind("Eau;Nc;Gestante démo;Lactation démo;Nc;Finition démo;Produit_6;Produit_7;Produit_8;Produit_9;Produit_10;Produit_11;Produit_12")
+        .execute(&mut *tx)
+        .await?;
+    let premier = aujourdhui - chrono::Duration::days(JOURS_SOUPE);
+    sqlx::query("DELETE FROM soupe_distribution WHERE jour<?").bind(premier.to_string()).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM soupe_evenement WHERE ts<?").bind(instant - (JOURS_SOUPE + 1) * 86_400).execute(&mut *tx).await?;
+    let faits: std::collections::HashSet<(String, i64, i64)> =
+        sqlx::query_as::<_, (String, i64, i64)>("SELECT DISTINCT jour,COALESCE(sequence,0),COALESCE(formule,0) FROM soupe_distribution WHERE jour>=?")
+            .bind(premier.to_string())
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect();
+    let mut jour = premier;
+    while jour <= aujourdhui {
+        use chrono::Datelike;
+        for (k, (sequence, formule, _, _, vannes, _)) in REPAS_SOUPE.iter().enumerate() {
+            let Some(debut) = debut_repas(jour, k) else { continue };
+            let fin = debut + vannes.len() as i64 * SECONDES_PAR_VANNE;
+            if fin + 180 > instant || faits.contains(&(jour.to_string(), *sequence, *formule)) {
+                continue;
+            }
+            let graine = i64::from(jour.num_days_from_ce()) * 10 + k as i64;
+            // Une alarme de débit de temps en temps, sur une vanne.
+            let alarme = (tirage(graine, 13, 25) == 0).then(|| tirage(graine, 17, vannes.len() as i64) as usize);
+            let etapes = [(-600, 1), (-420, 13), (-240, 15), (-120, 23), (0, 35)];
+            for (decalage, phase) in etapes {
+                sqlx::query("INSERT INTO soupe_evenement(ts,phase,message) VALUES(?,?,?)")
+                    .bind(debut + decalage).bind(phase).bind(crate::soupe::libelle_phase(phase))
+                    .execute(&mut *tx).await?;
+            }
+            for (i, vanne) in vannes.iter().enumerate() {
+                let ts = debut + i as i64 * SECONDES_PAR_VANNE + 40;
+                let consigne = consigne_vanne(jour, k, *vanne);
+                let taux = if alarme == Some(i) { 0.78 } else { 0.97 + tirage(graine * 100 + *vanne, 11, 31) as f64 / 1000.0 };
+                let distribue = (consigne * taux * 10.0).round() / 10.0;
+                sqlx::query("INSERT INTO soupe_distribution(ts,jour,sequence,formule,passage,vanne,consigne,distribue) VALUES(?,?,?,?,1,?,?,?)")
+                    .bind(ts).bind(jour.to_string()).bind(sequence).bind(formule).bind(vanne).bind(consigne).bind(distribue)
+                    .execute(&mut *tx).await?;
+                if alarme == Some(i) {
+                    sqlx::query("INSERT INTO soupe_evenement(ts,phase,message) VALUES(?,37,?),(?,NULL,'Alarme acquittée depuis le PC')")
+                        .bind(ts - 10).bind(crate::soupe::libelle_phase(37)).bind(ts + 120)
+                        .execute(&mut *tx).await?;
+                }
+            }
+            for (decalage, phase) in [(0, 45), (60, 49), (180, 9)] {
+                sqlx::query("INSERT INTO soupe_evenement(ts,phase,message) VALUES(?,?,?)")
+                    .bind(fin + decalage).bind(phase).bind(crate::soupe::libelle_phase(phase))
+                    .execute(&mut *tx).await?;
+            }
+        }
+        jour += chrono::Duration::days(1);
+    }
+    // État en direct selon l'heure : étapes d'un repas en cours, sinon à l'arrêt.
+    // À l'arrêt : la machine garde la séquence, la formule et le cumul du dernier repas.
+    let dernier = (0..2)
+        .flat_map(|d| (0..REPAS_SOUPE.len()).rev().map(move |k| (aujourdhui - chrono::Duration::days(d), k)))
+        .find_map(|(jour, k)| {
+            let debut = debut_repas(jour, k)?;
+            let (sequence, formule, _, _, vannes, _) = REPAS_SOUPE[k];
+            let fin = debut + vannes.len() as i64 * SECONDES_PAR_VANNE;
+            let total: f64 = vannes.iter().map(|v| consigne_vanne(jour, k, *v)).sum();
+            (fin + 180 <= instant).then_some((sequence, formule, total as i64))
+        })
+        .unwrap_or((1, 1, 0));
+    let mut etat = (0_i64, 0_i64, Some(dernier.0), Some(dernier.1), 0_i64, Some(0_i64), Some(0.0_f64), Some(0.0_f64), 0_i64, Some(0_i64), None::<i64>, dernier.2);
+    for (k, (sequence, formule, _, _, vannes, _)) in REPAS_SOUPE.iter().enumerate() {
+        let Some(debut) = debut_repas(aujourdhui, k) else { continue };
+        let fin = debut + vannes.len() as i64 * SECONDES_PAR_VANNE;
+        if instant < debut - 600 || instant >= fin + 180 {
+            continue;
+        }
+        let consignes: Vec<f64> = vannes.iter().map(|v| consigne_vanne(aujourdhui, k, *v)).collect();
+        let total: f64 = consignes.iter().sum();
+        let produit = if *formule == 1 { 2 } else { 5 };
+        let temps = (instant - (debut - 600)) / 60;
+        let t = instant - debut;
+        etat = if t < -420 {
+            let part = (t + 600) as f64 / 180.0;
+            (1, (total * 1.15 * part) as i64, Some(*sequence), Some(*formule), temps, None, None, None, 0, Some(produit), Some((total * 1.15) as i64), 0)
+        } else if t < 0 {
+            let phase = if t < -240 { 13 } else if t < -120 { 15 } else { 23 };
+            (phase, (total * 1.15) as i64, Some(*sequence), Some(*formule), temps, None, None, None, 80, Some(produit), Some((total * 1.15) as i64), 0)
+        } else if t < fin - debut {
+            let i = (t / SECONDES_PAR_VANNE) as usize;
+            let fait: f64 = consignes[..i].iter().sum();
+            let part = (t % SECONDES_PAR_VANNE) as f64 / SECONDES_PAR_VANNE as f64;
+            let controle = (consignes[i] * part * 10.0).round() / 10.0;
+            let cumul = fait + controle;
+            (35, (total * 1.15 - cumul) as i64, Some(*sequence), Some(*formule), temps, Some(vannes[i]), Some(consignes[i]), Some(controle), 80, Some(produit), None, cumul as i64)
+        } else {
+            let phase = if t < fin - debut + 60 { 45 } else { 49 };
+            (phase, (total * 0.15) as i64, Some(*sequence), Some(*formule), temps, None, None, None, 40, Some(0), None, total as i64)
+        };
+    }
+    let (phase, poids, sequence, formule, temps, vanne, consigne, controle, rpm, produit, doit, cumul) = etat;
+    sqlx::query(
+        "INSERT INTO soupe_etat(id,ts,phase,poids,sequence,formule,temps_min,vanne,consigne,controle,debit,rpm,passage,produit,doit,seuil,cumul) \
+         VALUES(1,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET ts=excluded.ts,phase=excluded.phase,poids=excluded.poids,\
+         sequence=excluded.sequence,formule=excluded.formule,temps_min=excluded.temps_min,vanne=excluded.vanne,consigne=excluded.consigne,\
+         controle=excluded.controle,debit=excluded.debit,rpm=excluded.rpm,passage=excluded.passage,produit=excluded.produit,doit=excluded.doit,\
+         seuil=excluded.seuil,cumul=excluded.cumul",
+    )
+    .bind(instant).bind(phase).bind(poids).bind(sequence).bind(formule).bind(temps).bind(vanne).bind(consigne).bind(controle)
+    .bind(if phase == 35 { 1.1 } else { 0.0 }).bind(rpm).bind(produit).bind(doit).bind(doit.map(|d| d - 5)).bind(cumul)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 fn tirage(id: i64, sel: i64, n: i64) -> i64 {
     let x = (id.wrapping_mul(2_654_435_761) ^ sel.wrapping_mul(40_503)).rem_euclid(1_000_003);
     x % n.max(1)
@@ -1167,6 +1337,41 @@ mod tests {
         assert_eq!(repartir(2, &[1, 2, 3]), vec![vec![1], vec![2, 3]]);
         assert_eq!(repartir(3, &[1, 2]), vec![vec![1], vec![1], vec![2]]);
         assert_eq!(repartir(2, &[1, 2, 3, 4, 5]), vec![vec![1, 2], vec![3, 4, 5]]);
+    }
+
+    #[tokio::test]
+    async fn la_soupe_fictive_a_son_historique_sans_doublon() -> anyhow::Result<()> {
+        let chemin = std::env::temp_dir().join(format!("eo-demo-soupe-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&chemin)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        crate::db::etablir_schema(&p).await?;
+        assert!(soupe_fictive(&p).await.is_err(), "jamais sur une vraie base");
+        sqlx::query("INSERT OR REPLACE INTO parametre(cle,valeur) VALUES('demo_portal','1')").execute(&p).await?;
+        soupe_fictive(&p).await?;
+        let lignes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM soupe_distribution").fetch_one(&p).await?;
+        let jours: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT jour) FROM soupe_distribution").fetch_one(&p).await?;
+        assert!(lignes > 3_500 && jours >= 60, "{lignes} lignes sur {jours} jours");
+        soupe_fictive(&p).await?;
+        let encore: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM soupe_distribution").fetch_one(&p).await?;
+        assert_eq!(encore, lignes, "pas de doublon au deuxième passage");
+        let doublons: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM (SELECT jour,sequence,formule,vanne FROM soupe_distribution GROUP BY 1,2,3,4 HAVING COUNT(*)>1)").fetch_one(&p).await?;
+        assert_eq!(doublons, 0);
+        let futur: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM soupe_distribution WHERE ts>strftime('%s','now')").fetch_one(&p).await?;
+        assert_eq!(futur, 0, "rien dans le futur");
+        let alarmes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM soupe_evenement WHERE phase=37").fetch_one(&p).await?;
+        assert!(alarmes > 0, "quelques alarmes de débit");
+        let etat: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM soupe_etat WHERE ts>=strftime('%s','now')-5").fetch_one(&p).await?;
+        assert_eq!(etat, 1, "état en direct à jour");
+        assert_eq!(crate::soupe::produits(&p).await.get(5).map(String::as_str), Some("Finition démo"));
+        p.close().await;
+        for fin in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{fin}", chemin.display()));
+        }
+        Ok(())
     }
 
     #[tokio::test]

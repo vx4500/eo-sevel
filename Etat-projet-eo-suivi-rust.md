@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.92.2** — Produits des factures véto proposés dans les soins.
+Version actuelle : **2.92.3** — Machine à soupe fictive dans la démo.
 
+
+Version Rust 2.92.3 : démo — demo_portal::soupe_fictive (refuse une base sans demo_portal=1) : 6 repas par jour (REPAS_SOUPE, horaires et vannes de La Basse Chevrie, poids fictifs), 60 jours de soupe_distribution et soupe_evenement (alarmes de débit acquittées de temps en temps), produits « X » fictifs, soupe_etat en direct selon l’heure ; n’ajoute que les repas terminés manquants, purge au-delà de 60 jours ; appelée à l’init et toutes les 20 s par main.rs.
 
 Version Rust 2.92.2 : soins — soins::PRODUITS ajoute les produits de achatveto (sauf ECO-CONTRIBUTION, TRANSPORT, AVOIR) et retire les espaces en trop des noms ; le fer de La Basse Chevrie (PREVIRON 200MG/ML FL 100ML, acheté mais jamais créé en pharmacie) devient proposé.
 

@@ -107,6 +107,15 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         });
+        let soupe_pool = pool.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                if let Err(e) = demo_portal::soupe_fictive(&soupe_pool).await {
+                    tracing::error!(error=%e,"Machine à soupe fictive de la démo impossible");
+                }
+            }
+        });
     }
     // Annonce sur le réseau local, pour que l'application Android trouve le
     // serveur sans qu'on lui saisisse une adresse. Le démon doit rester vivant
