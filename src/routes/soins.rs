@@ -28,12 +28,12 @@ const NOTE_BANDE: &str = "Soin de bande";
 /// soin est rangé sur la truie, la note dit combien de porcelets.
 const NOTE_PORCELETS: &str = "Porcelets : ";
 
-/// Portées sous la mère (porcelets présents), puis bandes qui en ont, pour
-/// choisir « Porcelets » dans un soin.
-const PORTEES: &str = "SELECT code,porcelets,quoi,bande FROM (\
-  SELECT t.num_travail AS code,pe.presents AS porcelets,'truie' AS quoi,b.code AS bande FROM portee_effectif pe JOIN evenement e ON e.id=pe.id JOIN truie t ON t.id=e.truie_id LEFT JOIN bande b ON b.id=e.bande_id WHERE pe.presents>0 \
-  UNION ALL SELECT b.code,SUM(pe.presents),'bande',b.code FROM portee_effectif pe JOIN evenement e ON e.id=pe.id JOIN bande b ON b.id=e.bande_id WHERE pe.presents>0 GROUP BY b.code\
-  ) ORDER BY quoi='truie',code";
+/// Portées sous la mère (porcelets présents) avec la vanne de leur case,
+/// puis bandes qui en ont, pour choisir « Porcelets » dans un soin.
+const PORTEES: &str = "SELECT code,porcelets,quoi,bande,vanne FROM (\
+  SELECT t.num_travail AS code,pe.presents AS porcelets,'truie' AS quoi,b.code AS bande,CAST(c.num_vanne AS TEXT) AS vanne FROM portee_effectif pe JOIN evenement e ON e.id=pe.id JOIN truie t ON t.id=e.truie_id LEFT JOIN bande b ON b.id=e.bande_id LEFT JOIN casesalle c ON c.id=COALESCE(e.case_id,t.case_id) WHERE pe.presents>0 \
+  UNION ALL SELECT b.code,SUM(pe.presents),'bande',b.code,NULL FROM portee_effectif pe JOIN evenement e ON e.id=pe.id JOIN bande b ON b.id=e.bande_id WHERE pe.presents>0 GROUP BY b.code\
+  ) ORDER BY quoi='truie',vanne IS NULL,CAST(vanne AS INTEGER),vanne,code";
 
 pub(super) const PRODUITS: &str = "WITH noms AS (\
     SELECT produit FROM produitpharmacie \
@@ -310,19 +310,19 @@ pub(super) async fn enregistrer(
             format!("porc #{id}")
         }
         "porcelets" => {
-            // Le numéro d'une truie : sa portée ; le code d'une bande : toutes
+            // Le numéro d'une truie ou de sa vanne : sa portée ; le code d'une bande : toutes
             // ses portées sous la mère. Doses = doses par porcelet × porcelets.
             let portees: Vec<(i64, i64, Option<i64>, i64)> = sqlx::query_as(
                 "SELECT pe.id,e.truie_id,e.bande_id,pe.presents FROM portee_effectif pe JOIN evenement e ON e.id=pe.id \
-                 JOIN truie t ON t.id=e.truie_id LEFT JOIN bande b ON b.id=e.bande_id \
-                 WHERE pe.presents>0 AND (t.num_travail=?1 OR b.code=?1) ORDER BY t.num_travail",
+                 JOIN truie t ON t.id=e.truie_id LEFT JOIN bande b ON b.id=e.bande_id LEFT JOIN casesalle c ON c.id=COALESCE(e.case_id,t.case_id) \
+                 WHERE pe.presents>0 AND (t.num_travail=?1 OR b.code=?1 OR (c.num_vanne IS NOT NULL AND CAST(c.num_vanne AS TEXT)=?1)) ORDER BY t.num_travail",
             )
             .bind(&numero)
             .fetch_all(&mut *tx)
             .await?;
             if portees.is_empty() {
                 return Err(AppError::Invalid(format!(
-                    "Aucune portée sous la mère pour « {} » : tapez le numéro de la truie, ou le code de la bande pour toutes ses portées",
+                    "Aucune portée sous la mère pour « {} » : tapez le n° de vanne ou de la truie, ou le code de la bande pour toutes ses portées",
                     numero.as_deref().unwrap_or("")
                 )));
             }

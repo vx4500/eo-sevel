@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.92.0** — Page Soins plus claire, soin en saisie rapide, fer des porcelets.
+Version actuelle : **2.92.1** — N° de vanne dans le soin des porcelets.
 
+
+Version Rust 2.92.1 : soins — PORTEES donne la vanne (casesalle.num_vanne de COALESCE(e.case_id,t.case_id)), liste rangée par vanne, libellé « Vanne N · P porcelets · bande » ; le soin « porcelets » accepte aussi le n° de vanne.
 
 Version Rust 2.92.0 : soins — page /soins réorganisée (4 chiffres en tête, derniers soins regroupés par soins::regrouper : même jour/produit/motif/sorte d’animal, doses additionnées, numéros dépliables ; pharmacie en bas avec badge d’état et un seul formulaire « J’ai reçu / J’ai compté en tout ») ; onglet « 💉 Soin » dans la saisie rapide (base.html, POST /soins/enregistrer, listes par GET /api/soins/choix) ; qui = « porcelets » : numéro de truie (sa portée) ou code de bande (toutes ses portées sous la mère, portee_effectif.presents>0), un evenement traitement par portée sur la truie avec nb_doses = doses × porcelets et note « Porcelets : N × d dose(s) », soinportee du plan avec le même produit marqué fait.
 

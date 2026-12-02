@@ -64,7 +64,7 @@
 <label><span id="soin-numero-lib">Numéro de la truie</span><input name="numero" id="soin-numero" list="soin-liste-truie" required autocomplete="off"></label>
 <datalist id="soin-liste-truie">{% for t in truies %}<option value="{{ t.code }}">{% endfor %}</datalist>
 <datalist id="soin-liste-bande">{% for b in bandes %}<option value="{{ b.code }}">{% endfor %}</datalist>
-<datalist id="soin-liste-portees">{% for p in portees %}<option value="{{ p.code }}">{% if p.quoi == 'bande' %}toute la bande · {{ p.porcelets }} porcelets{% else %}{{ p.porcelets }} porcelets{% if p.bande %} · {{ p.bande }}{% endif %}{% endif %}</option>{% endfor %}</datalist>
+<datalist id="soin-liste-portees">{% for p in portees %}<option value="{{ p.code }}">{% if p.quoi == 'bande' %}toute la bande · {{ p.porcelets }} porcelets{% else %}{% if p.vanne %}Vanne {{ p.vanne }} · {% endif %}{{ p.porcelets }} porcelets{% if p.bande %} · {{ p.bande }}{% endif %}{% endif %}</option>{% endfor %}</datalist>
 <datalist id="soin-liste-verrat">{% for v in verrats %}<option value="{{ v.code }}">{% endfor %}</datalist>
 </fieldset>
 <fieldset class="soins-etape"><legend><span>2</span>Quel produit ?</legend>
@@ -117,8 +117,8 @@ var form=document.getElementById('soin-form');
 if(form){
  var produits={};JSON.parse(document.getElementById('soin-produits-data').textContent).forEach(function(p){produits[p.produit.toLowerCase()]=p});
  var num=form.querySelector('#soin-numero'),lib=document.getElementById('soin-numero-lib');
- var portees={};JSON.parse(document.getElementById('soin-portees-data').textContent).forEach(function(p){portees[String(p.code).toLowerCase()]=p.porcelets});
- var libelles={truie:['Numéro de la truie','soin-liste-truie',''],porcelets:['Portée : numéro de la truie (ou code de la bande pour toutes ses portées)','soin-liste-portees',''],bande:['Code de la bande','soin-liste-bande',''],verrat:['Code du verrat','soin-liste-verrat',''],porc:['RFID du porc (ou #numéro interne)','','RFID']};
+ var portees={};JSON.parse(document.getElementById('soin-portees-data').textContent).forEach(function(p){portees[String(p.code).toLowerCase()]=p.porcelets;if(p.vanne&&!(String(p.vanne).toLowerCase() in portees))portees[String(p.vanne).toLowerCase()]=p.porcelets});
+ var libelles={truie:['Numéro de la truie','soin-liste-truie',''],porcelets:['Portée : n° de vanne ou de la truie (ou code de la bande pour toutes ses portées)','soin-liste-portees','vanne, truie ou bande'],bande:['Code de la bande','soin-liste-bande',''],verrat:['Code du verrat','soin-liste-verrat',''],porc:['RFID du porc (ou #numéro interne)','','RFID']};
  function qui(){var c=form.querySelector('input[name=qui]:checked');return c?c.value:'truie'}
  function majQui(){var l=libelles[qui()];lib.textContent=l[0];if(l[1])num.setAttribute('list',l[1]);else num.removeAttribute('list');num.placeholder=l[2];document.getElementById('soin-doses-lib').textContent=qui()==='bande'?'Doses pour toute la bande, par jour':(qui()==='porcelets'?'Doses par porcelet et par jour':'Doses par animal et par jour');total()}
  form.querySelectorAll('input[name=qui]').forEach(function(r){r.addEventListener('change',function(){num.value='';majQui();num.focus()})});

@@ -999,7 +999,7 @@
         soinListe('fab-soin-bandes',(d.bandes||[]).map(function(b){return b.code;}));
         soinListe('fab-soin-verrats',(d.verrats||[]).map(function(v){return v.code;}));
         var dlp=soinChamp('fab-soin-portees'); dlp.innerHTML='';
-        (d.portees||[]).forEach(function(p){soinPortees[String(p.code).toLowerCase()]=p.porcelets; var o=document.createElement('option'); o.value=p.code; o.textContent=p.quoi==='bande'?('toute la bande · '+p.porcelets+' porcelets'):(p.porcelets+' porcelets'+(p.bande?' · '+p.bande:'')); dlp.appendChild(o);});
+        (d.portees||[]).forEach(function(p){soinPortees[String(p.code).toLowerCase()]=p.porcelets; if(p.vanne&&!(String(p.vanne).toLowerCase() in soinPortees)) soinPortees[String(p.vanne).toLowerCase()]=p.porcelets; var o=document.createElement('option'); o.value=p.code; o.textContent=p.quoi==='bande'?('toute la bande · '+p.porcelets+' porcelets'):((p.vanne?'Vanne '+p.vanne+' · ':'')+p.porcelets+' porcelets'+(p.bande?' · '+p.bande:'')); dlp.appendChild(o);});
         soinProduit();
       }).catch(function(){soinCharge=false;});
     if(!form.dataset.soinPret){
@@ -1017,7 +1017,7 @@
     sowSearch.hidden=!truie;
     var num=soinChamp('fab-soin-numero');
     soinChamp('fab-soin-numero-wrap').hidden=truie; num.disabled=truie; num.required=!truie;
-    var lib={porcelets:['Portée : n° de la truie (ou code de la bande)','fab-soin-portees',''],bande:['Code de la bande','fab-soin-bandes',''],verrat:['Code du verrat','fab-soin-verrats',''],porc:['RFID du porc (ou #numéro interne)','','RFID']}[q];
+    var lib={porcelets:['Portée : n° de vanne ou de truie (ou code de bande)','fab-soin-portees','vanne, truie ou bande'],bande:['Code de la bande','fab-soin-bandes',''],verrat:['Code du verrat','fab-soin-verrats',''],porc:['RFID du porc (ou #numéro interne)','','RFID']}[q];
     if(lib){soinChamp('fab-soin-numero-lib').textContent=lib[0]; if(lib[1]) num.setAttribute('list',lib[1]); else num.removeAttribute('list'); num.placeholder=lib[2];}
     soinChamp('fab-soin-doses-lib').textContent=q==='bande'?'Doses pour toute la bande, par jour':(q==='porcelets'?'Doses par porcelet et par jour':'Doses par animal et par jour');
     soinTotal();

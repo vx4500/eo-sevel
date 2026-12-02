@@ -502,6 +502,12 @@ async fn page_soins_s_affiche_avec_a_faire_stock_et_historique() -> anyhow::Resu
         ("qui", "porcelets"), ("numero", "T1"), ("produit", "A"), ("nb_doses", "1"), ("motif", "Fer"),
     ]))).await?;
     assert_eq!(stock(&state, "A").await, avant - 10.0, "une dose par porcelet");
+    sqlx::query("UPDATE casesalle SET num_vanne=34 WHERE id=1").execute(&state.pool).await?;
+    let axum::Json(choix) = soins::api_choix(State(state.clone())).await?;
+    assert!(choix["portees"].as_array().unwrap().iter().any(|p| p["code"] == "T1" && p["vanne"] == "34"), "{choix}");
+    soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
+        ("qui", "porcelets"), ("numero", "34"), ("produit", "B"), ("nb_doses", "1"),
+    ]))).await?;
     soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
         ("qui", "porcelets"), ("numero", "B"), ("produit", "A"), ("nb_doses", "1"),
     ]))).await?;
