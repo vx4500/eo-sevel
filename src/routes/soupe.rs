@@ -94,6 +94,14 @@ pub(super) async fn page(
                 .await?,
             ),
         );
+        let megafeeder = generic_rows(pool, "SELECT *, strftime('%s','now')-reponse AS age_s FROM soupe_megafeeder WHERE id=1").await.unwrap_or_default().into_iter().next();
+        if let Some(Value::Object(mut m)) = megafeeder {
+            let heure = m.get("reponse").and_then(Value::as_i64).and_then(|r| chrono::DateTime::from_timestamp(r, 0)).map(|d| super::soupe_pilotage::heure_paris(d).format("%d/%m %H:%M").to_string());
+            m.insert("heure".into(), json!(heure));
+            ctx.insert("megafeeder".into(), Value::Object(m));
+        }
+        let paris = super::soupe_pilotage::heure_paris(chrono::Utc::now());
+        ctx.insert("cycles".into(), Value::Array(super::soupe_pilotage::cycles_du_jour(pool, paris).await.unwrap_or_default()));
         let produits = crate::soupe::produits(pool).await;
         if let Some(Value::Object(e)) = ctx.get_mut("etat") {
             let n = e.get("produit").and_then(Value::as_u64).unwrap_or(0) as usize;

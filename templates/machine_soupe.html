@@ -5,12 +5,29 @@
   <div><p class="equipment-eyebrow">MES ÉQUIPEMENTS</p><h1>Machine à soupe</h1><p>Suivi de l’Exa-Feeder Asserva, en écoute seule : EO_Sevel n’envoie jamais rien à la machine.</p></div>
   {% if not actif %}<span class="equipment-state attente">Module désactivé</span>
   {% elif etat and etat.age_s < 600 %}<span class="equipment-state actif">{{ etat.libelle }}</span>
+  {% elif megafeeder and megafeeder.age_s is not none and megafeeder.age_s < 600 %}<span class="equipment-state actif">{{ megafeeder.etat }}</span>
   {% else %}<span class="equipment-state attente">Pas de nouvelles</span>{% endif %}
 </section>
 
 {% if not actif %}
 <section class="card"><p>Le module <b>Machine à soupe</b> est désactivé. Activez-le dans <a href="/parametres#type-elevage">Paramètres → Modules facultatifs</a>.</p></section>
 {% else %}
+
+{% if megafeeder or cycles %}<section class="card" id="soupe-megafeeder"><h2>Mega-feeder <small class="muted">— interrogé chaque minute{% if megafeeder and megafeeder.heure %}, dernière réponse {{ megafeeder.heure }}{% endif %}</small></h2>
+{% if megafeeder and megafeeder.erreur %}<p style="color:#c0392b"><b>{{ megafeeder.erreur }}</b></p>{% endif %}
+{% if megafeeder and megafeeder.etat %}<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:10px">
+  <div><small>Automate</small><br><b style="font-size:1.2em">{{ megafeeder.etat }}</b></div>
+  <div><small>Cuve 1 · cuve 2</small><br><b>{{ megafeeder.cuve1 }} · {{ megafeeder.cuve2 }} kg</b></div>
+  <div><small>Séquence · formule</small><br><b>{{ megafeeder.sequence }} · {{ megafeeder.formule }}</b></div>
+  {% if megafeeder.alarme %}<div><small>Alarme</small><br><b style="color:#c0392b">{{ megafeeder.alarme }}</b></div>{% endif %}
+</div>{% endif %}
+{% if cycles %}<h3 style="margin:6px 0">Repas d’aujourd’hui</h3>
+<div class="rust-scroll"><table><thead><tr><th>Heure</th><th>Séquence</th><th>Formule</th><th>État</th></tr></thead><tbody>
+{% for c in cycles %}<tr{% if c.statut == 'pas_utilise' %} class="muted"{% endif %}><td>{{ c.heure }}</td><td>{{ c.sequence }}</td><td>{{ c.nom or c.formule }}</td>
+<td>{% if c.statut == 'fait' %}<b style="color:#2f7a55">✓ fait</b>{% elif c.statut == 'en_retard' %}<b style="color:#c0392b">✗ pas fait</b>{% elif c.statut == 'a_venir' %}à venir{% else %}<small>pas utilisée ces 7 derniers jours</small>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="muted">Un repas habituel (fait au moins une fois ces 7 derniers jours) encore « pas fait » une heure après son heure déclenche un SMS. Un SMS aussi si Mega-feeder ne répond plus depuis 30 minutes.</p>{% endif %}
+</section>{% endif %}
 
 {% if actif %}<p><a class="button" href="/equipements/soupe/pilotage">Pilotage à distance : vannes, distributions, alarme</a></p>{% endif %}
 {% if etat %}

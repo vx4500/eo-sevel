@@ -294,7 +294,7 @@ async fn evenement(pool: &SqlitePool, ts: i64, phase: Option<i64>, message: &str
 
 /// Alerte dans `ambiance_alerte` (sans salle) : la boucle SMS l'envoie comme
 /// les autres alertes de l'élevage.
-async fn ouvrir_alerte(pool: &SqlitePool, type_alerte: &str, message: &str) -> Result<()> {
+pub(crate) async fn ouvrir_alerte(pool: &SqlitePool, type_alerte: &str, message: &str) -> Result<()> {
     let ouverte: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ambiance_alerte WHERE type=? AND fin IS NULL")
         .bind(type_alerte)
         .fetch_one(pool)
@@ -311,7 +311,7 @@ async fn ouvrir_alerte(pool: &SqlitePool, type_alerte: &str, message: &str) -> R
     Ok(())
 }
 
-async fn fermer_alerte(pool: &SqlitePool, type_alerte: &str) -> Result<()> {
+pub(crate) async fn fermer_alerte(pool: &SqlitePool, type_alerte: &str) -> Result<()> {
     sqlx::query("UPDATE ambiance_alerte SET fin=datetime('now','localtime') WHERE type=? AND fin IS NULL")
         .bind(type_alerte)
         .execute(pool)

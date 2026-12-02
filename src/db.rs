@@ -398,6 +398,8 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0024_soupe.sql"))
         .execute(pool)
         .await?;
+    // (2.93.0) Mega-feeder interrogé chaque minute : état et programme du jour.
+    sqlx::raw_sql(SOUPE_MEGAFEEDER_SQL).execute(pool).await?;
     // Départs de porcs prévus (voir /departs).
     sqlx::raw_sql(include_str!("../migrations/0025_depart_prevu.sql"))
         .execute(pool)
@@ -786,6 +788,13 @@ mod economic_assignment_tests {
         Ok(())
     }
 }
+
+/// (2.93.0) Réponses de Mega-feeder interrogé chaque minute : dernier état,
+/// et programme du jour (repas faits ou non) gardé jour par jour.
+pub const SOUPE_MEGAFEEDER_SQL: &str = "CREATE TABLE IF NOT EXISTS soupe_megafeeder (id INTEGER PRIMARY KEY CHECK (id = 1), ts INTEGER NOT NULL, reponse INTEGER, \
+     etat TEXT, cuve1 INTEGER, cuve2 INTEGER, sequence INTEGER, formule INTEGER, alarme TEXT, erreur TEXT); \
+     CREATE TABLE IF NOT EXISTS soupe_cycle (jour TEXT NOT NULL, sequence INTEGER NOT NULL, formule INTEGER NOT NULL, heure TEXT NOT NULL, \
+     nom TEXT, effectue INTEGER NOT NULL DEFAULT 0, fait_vu INTEGER, PRIMARY KEY (jour, sequence, formule, heure));";
 
 /// (2.89.0) Colonnes de la détection, ajoutées à la table `camera`
 /// existante : personnes, SMS à chaque passage ; (2.90.0) véhicules, animaux.

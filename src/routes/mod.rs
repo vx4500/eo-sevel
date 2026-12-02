@@ -73,7 +73,7 @@ pub(crate) mod electricite;
 pub(crate) mod automatique;
 mod mcp;
 mod soupe;
-mod soupe_pilotage;
+pub(crate) mod soupe_pilotage;
 mod surfaces;
 mod traitement_stock;
 mod ventes;

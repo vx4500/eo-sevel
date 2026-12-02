@@ -169,6 +169,11 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         crate::soupe::boucle(soupe_pool).await;
     });
+    // Machine à soupe : Mega-feeder interrogé chaque minute (état, repas du jour).
+    let megafeeder_pool = pool.clone();
+    tokio::spawn(async move {
+        crate::routes::soupe_pilotage::boucle_interrogation(megafeeder_pool).await;
+    });
 
     // Tunnel Cloudflare (accès à distance), piloté depuis Mes équipements.
     let tunnel_pool = pool.clone();

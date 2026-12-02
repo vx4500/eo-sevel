@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.92.3** — Machine à soupe fictive dans la démo.
+Version actuelle : **2.93.0** — Mega-feeder interrogé chaque minute, SMS repas pas fait.
 
+
+Version Rust 2.93.0 : machine à soupe — soupe_pilotage::boucle_interrogation (60 s, lecture seule, pas en démo) : GetSynoptique → soupe_megafeeder, ListeCycleEffectueGetList → soupe_cycle (jour en heure de Paris, heure_paris sans base de fuseaux) ; cycles_du_jour : repas attendu si fait (soupe_cycle ou soupe_distribution) dans les 7 jours, « en retard » 60 min après son heure ; alertes ambiance_alerte soupe_repas (une à la fois) et soupe_megafeeder (30 min sans réponse) envoyées par SMS ; cadre « Mega-feeder » et repas du jour sur /equipements/soupe.
 
 Version Rust 2.92.3 : démo — demo_portal::soupe_fictive (refuse une base sans demo_portal=1) : 6 repas par jour (REPAS_SOUPE, horaires et vannes de La Basse Chevrie, poids fictifs), 60 jours de soupe_distribution et soupe_evenement (alarmes de débit acquittées de temps en temps), produits « X » fictifs, soupe_etat en direct selon l’heure ; n’ajoute que les repas terminés manquants, purge au-delà de 60 jours ; appelée à l’init et toutes les 20 s par main.rs.
 

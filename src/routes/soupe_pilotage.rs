@@ -267,6 +267,187 @@ pub(super) async fn regler(
     Ok(Redirect::to("/equipements/soupe/pilotage").into_response())
 }
 
+// ---------------------------------------------------------------------------
+// Interrogation de Mega-feeder chaque minute (lecture seule) : état de
+// l'automate et programme du jour, même quand la fenêtre de supervision
+// d'Exa-Feeder est fermée sur le PC. Alerte SMS quand un repas attendu n'est
+// pas fait, ou quand Mega-feeder ne répond plus.
+
+/// Un repas est en retard une heure après son heure prévue.
+const RETARD_REPAS_MIN: i64 = 60;
+/// Silence de Mega-feeder signalé au-delà de 30 min.
+const SILENCE_MEGAFEEDER_S: i64 = 1800;
+
+/// Heure légale française (CET/CEST, changement le dernier dimanche de mars
+/// et d'octobre à 01:00 UTC), sans base de fuseaux horaires sur le serveur.
+pub(crate) fn heure_paris(utc: chrono::DateTime<chrono::Utc>) -> chrono::NaiveDateTime {
+    use chrono::Datelike;
+    let annee = utc.year();
+    let dernier_dimanche = |mois: u32| {
+        let fin = chrono::NaiveDate::from_ymd_opt(annee, mois, 31).unwrap_or_default();
+        let dimanche = fin - chrono::Duration::days(i64::from(fin.weekday().num_days_from_sunday()));
+        dimanche.and_hms_opt(1, 0, 0).unwrap_or_default().and_utc()
+    };
+    let ete = utc >= dernier_dimanche(3) && utc < dernier_dimanche(10);
+    (utc + chrono::Duration::hours(if ete { 2 } else { 1 })).naive_utc()
+}
+
+/// Programme du jour gardé, avec pour chaque repas s'il est attendu (fait au
+/// moins une fois ces 7 derniers jours, d'après Mega-feeder ou les
+/// distributions enregistrées) et son statut : fait, en retard, à venir.
+pub(crate) async fn cycles_du_jour(pool: &SqlitePool, paris: chrono::NaiveDateTime) -> AppResult<Vec<Value>> {
+    let jour = paris.date().to_string();
+    let depuis = (paris.date() - chrono::Duration::days(7)).to_string();
+    let mut cycles = generic_rows_bind(
+        pool,
+        "SELECT c.heure, c.sequence, c.formule, c.nom, c.effectue, \
+         (EXISTS(SELECT 1 FROM soupe_cycle p WHERE p.sequence=c.sequence AND p.formule=c.formule AND p.effectue=1 AND p.jour>=? AND p.jour<c.jour) \
+          OR EXISTS(SELECT 1 FROM soupe_distribution d WHERE d.sequence=c.sequence AND d.formule=c.formule AND d.jour>=?)) AS attendu \
+         FROM soupe_cycle c WHERE c.jour=? ORDER BY c.heure, c.sequence, c.formule",
+        &[&depuis, &depuis, &jour],
+    )
+    .await?;
+    let limite = (paris - chrono::Duration::minutes(RETARD_REPAS_MIN)).format("%H:%M").to_string();
+    let apres_minuit = paris.time() < chrono::NaiveTime::from_hms_opt(1, 0, 0).unwrap_or_default();
+    for c in &mut cycles {
+        let heure = c["heure"].as_str().unwrap_or("").to_string();
+        let statut = if c["effectue"].as_i64() == Some(1) {
+            "fait"
+        } else if c["attendu"].as_i64() != Some(1) {
+            "pas_utilise"
+        } else if !apres_minuit && heure.as_str() <= limite.as_str() {
+            "en_retard"
+        } else {
+            "a_venir"
+        };
+        c["statut"] = json!(statut);
+    }
+    Ok(cycles)
+}
+
+async fn generic_rows_bind(pool: &SqlitePool, sql: &str, valeurs: &[&str]) -> AppResult<Vec<Value>> {
+    let mut requete = sqlx::query(sql);
+    for v in valeurs {
+        requete = requete.bind(*v);
+    }
+    let lignes = requete.fetch_all(pool).await?;
+    Ok(lignes
+        .iter()
+        .map(|l| {
+            use sqlx::{Column, Row, ValueRef};
+            let mut o = Map::new();
+            for (i, col) in l.columns().iter().enumerate() {
+                let brut = l.try_get_raw(i).ok();
+                let v = match brut {
+                    Some(b) if b.is_null() => Value::Null,
+                    _ => l
+                        .try_get::<i64, _>(i)
+                        .map(|x| json!(x))
+                        .or_else(|_| l.try_get::<f64, _>(i).map(|x| json!(x)))
+                        .or_else(|_| l.try_get::<String, _>(i).map(|x| json!(x)))
+                        .unwrap_or(Value::Null),
+                };
+                o.insert(col.name().to_string(), v);
+            }
+            Value::Object(o)
+        })
+        .collect())
+}
+
+/// Une interrogation : état et programme du jour, puis alertes.
+pub(crate) async fn interroger(pool: &SqlitePool, maintenant: chrono::DateTime<chrono::Utc>) -> anyhow::Result<()> {
+    if !module_actif(pool, "module_machine_soupe", false).await.unwrap_or(false) {
+        return Ok(());
+    }
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'").fetch_optional(pool).await?;
+    if demo.as_deref() == Some("1") {
+        return Ok(());
+    }
+    let ts = maintenant.timestamp();
+    let paris = heure_paris(maintenant);
+    match appel(pool, r#"<GetSynoptique xmlns="http://tempuri.org/"><autre>0</autre></GetSynoptique>"#).await {
+        Ok(x) => {
+            let entier = |b: &str| valeur(&x, b).and_then(|v| v.parse::<i64>().ok());
+            sqlx::query(
+                "INSERT INTO soupe_megafeeder(id,ts,reponse,etat,cuve1,cuve2,sequence,formule,alarme,erreur) VALUES(1,?,?,?,?,?,?,?,?,NULL) \
+                 ON CONFLICT(id) DO UPDATE SET ts=excluded.ts,reponse=excluded.reponse,etat=excluded.etat,cuve1=excluded.cuve1,cuve2=excluded.cuve2,\
+                 sequence=excluded.sequence,formule=excluded.formule,alarme=excluded.alarme,erreur=NULL",
+            )
+            .bind(ts).bind(ts).bind(valeur(&x, "EtatAutomate")).bind(entier("PoidCuve1")).bind(entier("PoidCuve2"))
+            .bind(entier("NumSequence")).bind(entier("Numservice")).bind(valeur(&x, "Alarme").filter(|a| !a.is_empty()))
+            .execute(pool).await?;
+            if let Ok(x) = appel(pool, r#"<ListeCycleEffectueGetList xmlns="http://tempuri.org/"><Reponse></Reponse></ListeCycleEffectueGetList>"#).await {
+                let jour = paris.date().to_string();
+                for c in items(&x, &["Sequence", "Formule", "Heure", "Effectue", "NomFormule"]) {
+                    let n = |k: &str| c[k].as_str().and_then(|v| v.parse::<i64>().ok());
+                    let (Some(sequence), Some(formule)) = (n("Sequence"), n("Formule")) else { continue };
+                    let effectue = i64::from(n("Effectue").unwrap_or(0) != 0);
+                    sqlx::query(
+                        "INSERT INTO soupe_cycle(jour,sequence,formule,heure,nom,effectue,fait_vu) VALUES(?,?,?,?,?,?,CASE WHEN ?=1 THEN ? END) \
+                         ON CONFLICT(jour,sequence,formule,heure) DO UPDATE SET nom=excluded.nom,effectue=excluded.effectue,\
+                         fait_vu=COALESCE(soupe_cycle.fait_vu,excluded.fait_vu)",
+                    )
+                    .bind(&jour).bind(sequence).bind(formule).bind(c["Heure"].as_str().unwrap_or("")).bind(c["NomFormule"].as_str())
+                    .bind(effectue).bind(effectue).bind(ts)
+                    .execute(pool).await?;
+                }
+            }
+        }
+        Err(e) => {
+            sqlx::query("INSERT INTO soupe_megafeeder(id,ts,erreur) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET ts=excluded.ts,erreur=excluded.erreur")
+                .bind(ts).bind(e).execute(pool).await?;
+        }
+    }
+    alertes(pool, ts, paris).await
+}
+
+/// Alertes : Mega-feeder muet depuis 30 min ; repas attendus pas faits une
+/// heure après leur heure (une alerte à la fois, refermée quand tout est fait
+/// ou au changement de jour).
+pub(crate) async fn alertes(pool: &SqlitePool, ts: i64, paris: chrono::NaiveDateTime) -> anyhow::Result<()> {
+    let derniere: Option<Option<i64>> = sqlx::query_scalar("SELECT reponse FROM soupe_megafeeder WHERE id=1").fetch_optional(pool).await?;
+    let derniere = derniere.flatten();
+    match derniere {
+        Some(r) if ts - r > SILENCE_MEGAFEEDER_S => {
+            crate::soupe::ouvrir_alerte(pool, "soupe_megafeeder", "Machine à soupe : Mega-feeder ne répond plus depuis 30 min (PC éteint ou programme fermé)").await?
+        }
+        _ => crate::soupe::fermer_alerte(pool, "soupe_megafeeder").await?,
+    }
+    // Sans réponse récente, le programme du jour n'est pas sûr : on attend.
+    if !derniere.is_some_and(|r| ts - r <= 600) {
+        return Ok(());
+    }
+    let retards: Vec<String> = cycles_du_jour(pool, paris)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?
+        .iter()
+        .filter(|c| c["statut"] == "en_retard")
+        .map(|c| format!("{} {}", c["heure"].as_str().unwrap_or(""), c["nom"].as_str().unwrap_or("")))
+        .collect();
+    if retards.is_empty() {
+        crate::soupe::fermer_alerte(pool, "soupe_repas").await?;
+    } else {
+        let etat: Option<Option<String>> = sqlx::query_scalar("SELECT etat FROM soupe_megafeeder WHERE id=1").fetch_optional(pool).await?;
+        let message = format!(
+            "Machine à soupe : repas pas fait ({}). Mega-feeder : {}",
+            retards.join(", "),
+            etat.flatten().unwrap_or_else(|| "état inconnu".into())
+        );
+        crate::soupe::ouvrir_alerte(pool, "soupe_repas", &message).await?;
+    }
+    Ok(())
+}
+
+/// Boucle lancée au démarrage du serveur.
+pub(crate) async fn boucle_interrogation(pool: SqlitePool) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        if let Err(e) = interroger(&pool, chrono::Utc::now()).await {
+            tracing::warn!(error = %e, "interrogation de Mega-feeder impossible");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +459,76 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v[0]["ConsigneRapideNombreAnimaux"], "16");
         assert_eq!(valeur("<a><Alarme></Alarme></a>", "Alarme").as_deref(), Some(""));
+    }
+
+    /// À lancer à la main sur le serveur de l'élevage (lecture seule) :
+    /// cargo test interroge_le_vrai_megafeeder -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn interroge_le_vrai_megafeeder() {
+        let state = crate::routes::documents::tests::state().await;
+        let pool = &state.pool;
+        sqlx::raw_sql(include_str!("../../migrations/0024_soupe.sql")).execute(pool).await.unwrap();
+        sqlx::raw_sql(crate::db::SOUPE_MEGAFEEDER_SQL).execute(pool).await.unwrap();
+        sqlx::query("INSERT OR REPLACE INTO parametre(cle,valeur) VALUES('module_machine_soupe','1')").execute(pool).await.unwrap();
+        interroger(pool, chrono::Utc::now()).await.unwrap();
+        let etat: (Option<String>, Option<i64>, Option<String>) = sqlx::query_as("SELECT etat, cuve2, erreur FROM soupe_megafeeder").fetch_one(pool).await.unwrap();
+        println!("état : {etat:?}");
+        let cycles = cycles_du_jour(pool, heure_paris(chrono::Utc::now())).await.unwrap();
+        for c in &cycles {
+            println!("{} séq {} {} → {}", c["heure"], c["sequence"], c["nom"], c["statut"]);
+        }
+        assert!(etat.0.is_some() && !cycles.is_empty());
+    }
+
+    #[test]
+    fn heure_legale_francaise() {
+        let h = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        assert_eq!(heure_paris(h("2026-12-02T15:00:00Z")).format("%H:%M").to_string(), "16:00");
+        assert_eq!(heure_paris(h("2026-07-01T10:00:00Z")).format("%H:%M").to_string(), "12:00");
+        // 2026 : heure d'été le 29/03, retour le 25/10, à 01:00 UTC.
+        assert_eq!(heure_paris(h("2026-03-29T00:59:00Z")).format("%H:%M").to_string(), "01:59");
+        assert_eq!(heure_paris(h("2026-03-29T01:00:00Z")).format("%H:%M").to_string(), "03:00");
+        assert_eq!(heure_paris(h("2026-10-25T00:59:00Z")).format("%H:%M").to_string(), "02:59");
+        assert_eq!(heure_paris(h("2026-10-25T01:00:00Z")).format("%H:%M").to_string(), "02:00");
+    }
+
+    #[tokio::test]
+    async fn repas_attendu_pas_fait_donne_une_alerte() {
+        let state = crate::routes::documents::tests::state().await;
+        let pool = &state.pool;
+        sqlx::raw_sql(include_str!("../../migrations/0024_soupe.sql")).execute(pool).await.unwrap();
+        sqlx::raw_sql(crate::db::SOUPE_MEGAFEEDER_SQL).execute(pool).await.unwrap();
+        // 02/12 à 13:30 (Paris) : 05:30 pas fait ; la formule 2 n'a jamais été servie.
+        let paris = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(13, 30, 0).unwrap();
+        let ts = 1_796_222_000;
+        sqlx::raw_sql(
+            "INSERT INTO soupe_megafeeder(id,ts,reponse,etat) VALUES(1,1796222000,1796221990,'Veille automate'); \
+             INSERT INTO soupe_distribution(ts,jour,sequence,formule,passage,vanne,consigne,distribue) VALUES(1,'2026-11-30',1,3,1,1,40,40),(1,'2026-11-30',2,3,1,2,40,40),(1,'2026-11-30',3,3,1,2,40,40); \
+             INSERT INTO soupe_cycle(jour,sequence,formule,heure,nom,effectue) VALUES('2026-12-02',1,3,'05:30','Engraisement',0),('2026-12-02',1,2,'05:30','Formule Mater',0),\
+             ('2026-12-02',2,3,'12:00','Engraisement',0),('2026-12-02',3,3,'17:00','Engraisement',0);",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let cycles = cycles_du_jour(pool, paris).await.unwrap();
+        let statut = |h: &str, f: i64| cycles.iter().find(|c| c["heure"] == h && c["formule"] == f).unwrap()["statut"].as_str().unwrap().to_string();
+        assert_eq!(statut("05:30", 3), "en_retard");
+        assert_eq!(statut("05:30", 2), "pas_utilise", "formule jamais servie : pas d'alerte");
+        assert_eq!(statut("12:00", 3), "en_retard", "1 h 30 après son heure");
+        let tot = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(12, 45, 0).unwrap();
+        let avant = cycles_du_jour(pool, tot).await.unwrap();
+        assert_eq!(avant.iter().find(|c| c["heure"] == "12:00").unwrap()["statut"], "a_venir", "moins d'une heure de retard");
+        assert_eq!(statut("17:00", 3), "a_venir");
+        alertes(pool, ts, paris).await.unwrap();
+        let message: String = sqlx::query_scalar("SELECT message FROM ambiance_alerte WHERE type='soupe_repas' AND fin IS NULL").fetch_one(pool).await.unwrap();
+        assert!(message.contains("05:30 Engraisement") && message.contains("Veille automate"), "{message}");
+        sqlx::query("UPDATE soupe_cycle SET effectue=1 WHERE heure IN ('05:30','12:00') AND formule=3").execute(pool).await.unwrap();
+        alertes(pool, ts, paris).await.unwrap();
+        let ouvertes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ambiance_alerte WHERE type='soupe_repas' AND fin IS NULL").fetch_one(pool).await.unwrap();
+        assert_eq!(ouvertes, 0, "repas fait : alerte refermée");
+        alertes(pool, ts + 3600, paris).await.unwrap();
+        let muet: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ambiance_alerte WHERE type='soupe_megafeeder' AND fin IS NULL").fetch_one(pool).await.unwrap();
+        assert_eq!(muet, 1, "Mega-feeder muet depuis plus de 30 min");
     }
 }
