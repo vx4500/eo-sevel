@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.93.0** — Mega-feeder interrogé chaque minute, SMS repas pas fait.
+Version actuelle : **2.94.0** — Planning des départs.
 
+
+Version Rust 2.94.0 : départs — /departs/planning (routes/planning_departs.rs) : bandes actives de 110 à 300 jours avec porcs présents (band_stock_balance) ; poids carcasse estimé = repère des 6 dernières bandes terminées (poids moyen pondéré à l’âge moyen de départ) + gain (0,62 kg/j par défaut), ou depuis le dernier départ de la bande moins 0,6 écart ; loi normale (écart 9 kg) ; prix = cours porc_cooperl + plus-value moyenne des 5 derniers départs ; grille de pénalités relevée sur le bon Cooperl du 27/07/2026 (gamme 83–105 kg) ; aliment = prix finition livré sur 90 j × 2,7 kg/j ; meilleure semaine sur 8 = valeur d’un porc − aliment d’attente. Repères réglables (parametre planning_gain_kg_jour, planning_ecart_kg, planning_conso_kg_jour).
 
 Version Rust 2.93.0 : machine à soupe — soupe_pilotage::boucle_interrogation (60 s, lecture seule, pas en démo) : GetSynoptique → soupe_megafeeder, ListeCycleEffectueGetList → soupe_cycle (jour en heure de Paris, heure_paris sans base de fuseaux) ; cycles_du_jour : repas attendu si fait (soupe_cycle ou soupe_distribution) dans les 7 jours, « en retard » 60 min après son heure ; alertes ambiance_alerte soupe_repas (une à la fois) et soupe_megafeeder (30 min sans réponse) envoyées par SMS ; cadre « Mega-feeder » et repas du jour sur /equipements/soupe.
 

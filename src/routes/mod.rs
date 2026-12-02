@@ -39,6 +39,7 @@ mod soins;
 mod eclairage;
 mod demo_portal;
 mod departs;
+mod planning_departs;
 mod inventaire;
 mod verrats;
 mod demandes_ia;
@@ -739,6 +740,8 @@ pub fn router(state: AppState) -> Router {
         .route("/structure", get(structure))
         .route("/salles", get(salles::liste))
         .route("/departs", get(departs::page))
+        .route("/departs/planning", get(planning_departs::page))
+        .route("/departs/planning/reglages", post(planning_departs::reglages))
         .route("/inventaire", get(inventaire::liste))
         .route("/inventaire/nouveau", post(inventaire::creer))
         .route("/inventaire/{id}", get(inventaire::feuille).post(inventaire::enregistrer))

@@ -146,6 +146,7 @@ pub fn build() -> anyhow::Result<Environment<'static>> {
     )?;
     env.add_template("salles.html", include_str!("../templates/salles.html"))?;
     env.add_template("departs.html", include_str!("../templates/departs.html"))?;
+    env.add_template("planning_departs.html", include_str!("../templates/planning_departs.html"))?;
     env.add_template("comparateur.html", include_str!("../templates/comparateur.html"))?;
     env.add_template("diagramme_resultat.html", include_str!("../templates/diagramme_resultat.html"))?;
     env.add_template("inventaire.html", include_str!("../templates/inventaire.html"))?;
