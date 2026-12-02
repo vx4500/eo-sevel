@@ -35,12 +35,18 @@ const PORTEES: &str = "SELECT code,porcelets,quoi,bande,vanne FROM (\
   UNION ALL SELECT b.code,SUM(pe.presents),'bande',b.code,NULL FROM portee_effectif pe JOIN evenement e ON e.id=pe.id JOIN bande b ON b.id=e.bande_id WHERE pe.presents>0 GROUP BY b.code\
   ) ORDER BY quoi='truie',vanne IS NULL,CAST(vanne AS INTEGER),vanne,code";
 
+/// Produits proposés : pharmacie, soins déjà faits, plan sanitaire et
+/// produits achetés chez le vétérinaire (factures), sauf les lignes qui ne
+/// sont pas des produits (éco-contribution, transport, avoir). Les espaces
+/// en trop des factures sont retirés (« PREVIRON 200MG/ML    FL 100ML »).
 pub(super) const PRODUITS: &str = "WITH noms AS (\
     SELECT produit FROM produitpharmacie \
     UNION ALL SELECT produit FROM evenement WHERE type='traitement' AND produit IS NOT NULL \
     UNION ALL SELECT produit FROM traitementcharcutier WHERE produit IS NOT NULL \
-    UNION ALL SELECT produit FROM acteprotocole WHERE actif=1 AND produit IS NOT NULL), \
-  n AS (SELECT MIN(trim(produit)) AS produit FROM noms WHERE trim(produit)<>'' GROUP BY lower(trim(produit))) \
+    UNION ALL SELECT produit FROM acteprotocole WHERE actif=1 AND produit IS NOT NULL \
+    UNION ALL SELECT produit FROM achatveto WHERE produit IS NOT NULL AND upper(produit) NOT LIKE 'ECO-CONTRIBUTION%' AND upper(produit) NOT LIKE 'TRANSPORT%' AND upper(produit) NOT LIKE 'AVOIR%'), \
+  propres AS (SELECT replace(replace(replace(trim(produit),'    ',' '),'   ',' '),'  ',' ') AS produit FROM noms), \
+  n AS (SELECT MIN(produit) AS produit FROM propres WHERE produit<>'' GROUP BY lower(produit)) \
   SELECT n.produit,p.id,CASE WHEN COALESCE(p.stock_actuel,0)=CAST(COALESCE(p.stock_actuel,0) AS INTEGER) THEN CAST(COALESCE(p.stock_actuel,0) AS INTEGER) ELSE ROUND(p.stock_actuel,2) END AS stock,COALESCE(p.unite,'doses') AS unite,p.seuil_alerte,p.note, \
   CASE WHEN p.id IS NOT NULL AND (COALESCE(p.stock_actuel,0)<0 OR (p.seuil_alerte IS NOT NULL AND p.stock_actuel<=p.seuil_alerte)) THEN 1 ELSE 0 END AS alerte, \
   (SELECT MAX(d) FROM (SELECT date AS d FROM evenement e WHERE e.type='traitement' AND lower(e.produit)=lower(n.produit) \

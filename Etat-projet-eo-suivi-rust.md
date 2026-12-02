@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.92.1** — N° de vanne dans le soin des porcelets.
+Version actuelle : **2.92.2** — Produits des factures véto proposés dans les soins.
 
+
+Version Rust 2.92.2 : soins — soins::PRODUITS ajoute les produits de achatveto (sauf ECO-CONTRIBUTION, TRANSPORT, AVOIR) et retire les espaces en trop des noms ; le fer de La Basse Chevrie (PREVIRON 200MG/ML FL 100ML, acheté mais jamais créé en pharmacie) devient proposé.
 
 Version Rust 2.92.1 : soins — PORTEES donne la vanne (casesalle.num_vanne de COALESCE(e.case_id,t.case_id)), liste rangée par vanne, libellé « Vanne N · P porcelets · bande » ; le soin « porcelets » accepte aussi le n° de vanne.
 

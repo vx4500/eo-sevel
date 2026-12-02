@@ -526,6 +526,11 @@ async fn page_soins_s_affiche_avec_a_faire_stock_et_historique() -> anyhow::Resu
     assert!(page.contains("22 porcelets"), "10 + 12 porcelets");
     let axum::Json(choix) = soins::api_choix(State(state.clone())).await?;
     assert!(choix["portees"].as_array().unwrap().iter().any(|p| p["code"] == "T1" && p["porcelets"] == 10));
+    sqlx::query("INSERT INTO achatveto(id,date,produit,quantite) VALUES(1,'2026-07-11','PREVIRON 200MG/ML    FL 100ML',10),(2,'2026-07-11','TRANSPORT COOPERL',1)").execute(&state.pool).await?;
+    let axum::Json(choix) = soins::api_choix(State(state.clone())).await?;
+    let produits: Vec<&str> = choix["produits"].as_array().unwrap().iter().filter_map(|p| p["produit"].as_str()).collect();
+    assert!(produits.contains(&"PREVIRON 200MG/ML FL 100ML"), "produit acheté chez le véto proposé : {produits:?}");
+    assert!(!produits.iter().any(|p| p.starts_with("TRANSPORT")));
     assert!(choix["produits"].as_array().unwrap().iter().any(|p| p["produit"] == "A" && p["stock"].as_f64().is_some()));
     assert!(choix["bandes"].as_array().is_some() && choix["motifs"].as_array().unwrap().len() > 3);
     assert!(page.contains("Enregistrer le soin"));
