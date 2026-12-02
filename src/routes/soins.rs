@@ -1,6 +1,8 @@
 //! Page « Soins » : tout ce qui touche aux soins sur une seule page.
-//! 1. À faire (plan sanitaire), 2. Enregistrer un soin, 3. Pharmacie,
-//! 4. Derniers soins. Chaque soin sort ses doses du stock pharmacie.
+//! chiffres du moment, à faire (plan sanitaire), enregistrer un soin,
+//! derniers soins (regroupés : un même produit donné le même jour à
+//! plusieurs truies fait une seule ligne), pharmacie. Chaque soin sort ses
+//! doses du stock pharmacie.
 
 use super::*;
 
@@ -22,6 +24,17 @@ pub(super) const MOTIFS: &[&str] = &[
 /// retrouver dans l'historique et à les annuler).
 const NOTE_BANDE: &str = "Soin de bande";
 
+/// Début de la note d'un soin donné aux porcelets d'une portée (fer…) : le
+/// soin est rangé sur la truie, la note dit combien de porcelets.
+const NOTE_PORCELETS: &str = "Porcelets : ";
+
+/// Portées sous la mère (porcelets présents), puis bandes qui en ont, pour
+/// choisir « Porcelets » dans un soin.
+const PORTEES: &str = "SELECT code,porcelets,quoi,bande FROM (\
+  SELECT t.num_travail AS code,pe.presents AS porcelets,'truie' AS quoi,b.code AS bande FROM portee_effectif pe JOIN evenement e ON e.id=pe.id JOIN truie t ON t.id=e.truie_id LEFT JOIN bande b ON b.id=e.bande_id WHERE pe.presents>0 \
+  UNION ALL SELECT b.code,SUM(pe.presents),'bande',b.code FROM portee_effectif pe JOIN evenement e ON e.id=pe.id JOIN bande b ON b.id=e.bande_id WHERE pe.presents>0 GROUP BY b.code\
+  ) ORDER BY quoi='truie',code";
+
 pub(super) const PRODUITS: &str = "WITH noms AS (\
     SELECT produit FROM produitpharmacie \
     UNION ALL SELECT produit FROM evenement WHERE type='traitement' AND produit IS NOT NULL \
@@ -42,17 +55,101 @@ pub(super) const PRODUITS: &str = "WITH noms AS (\
 
 /// Derniers soins, tous animaux confondus.
 const HISTORIQUE: &str = "SELECT * FROM (\
-  SELECT e.date,'truie' AS qui,'Truie '||t.num_travail AS animal,'/truie/'||t.id||'#soins' AS lien,e.produit,e.nb_doses AS doses,e.date_fin,e.motif,e.delai_attente,e.note,NULL AS annuler,e.id AS tri \
-    FROM evenement e JOIN truie t ON t.id=e.truie_id WHERE e.type='traitement' \
-  UNION ALL SELECT e.date,'verrat','Verrat '||v.code,'/verrat/'||v.id,e.produit,e.nb_doses,e.date_fin,e.motif,e.delai_attente,e.note,NULL,e.id \
+  SELECT e.date,CASE WHEN e.note LIKE 'Porcelets : %' THEN 'porcelets' ELSE 'truie' END AS qui,CASE WHEN e.note LIKE 'Porcelets : %' THEN 'Portée de '||t.num_travail ELSE 'Truie '||t.num_travail END AS animal,'/truie/'||t.id||'#soins' AS lien,e.produit,e.nb_doses AS doses,e.date_fin,e.motif,e.delai_attente,e.note,NULL AS annuler,e.id AS tri,COALESCE(b.code,t.bande_code) AS bande \
+    FROM evenement e JOIN truie t ON t.id=e.truie_id LEFT JOIN bande b ON b.id=e.bande_id WHERE e.type='traitement' \
+  UNION ALL SELECT e.date,'verrat','Verrat '||v.code,'/verrat/'||v.id,e.produit,e.nb_doses,e.date_fin,e.motif,e.delai_attente,e.note,NULL,e.id,NULL \
     FROM evenement e JOIN verrat v ON v.id=e.verrat_id WHERE e.type='traitement' AND e.truie_id IS NULL \
-  UNION ALL SELECT tc.date,'porc','Porc '||COALESCE(NULLIF(p.rfid,''),'#'||p.id),'/charcutier/'||p.id,tc.produit,tc.dose,NULL,tc.motif,tc.delai_attente,tc.note,NULL,tc.id \
+  UNION ALL SELECT tc.date,'porc','Porc '||COALESCE(NULLIF(p.rfid,''),'#'||p.id),'/charcutier/'||p.id,tc.produit,tc.dose,NULL,tc.motif,tc.delai_attente,tc.note,NULL,tc.id,tc.bande_code \
     FROM traitementcharcutier tc JOIN porccharcutier p ON p.id=tc.charcutier_id \
-  UNION ALL SELECT m.date,'bande','Bande '||COALESCE(m.bande_code,'—'),NULL,m.produit,m.quantite,NULL,NULL,NULL,substr(m.note,length('Soin de bande')+4),m.id,m.id \
+  UNION ALL SELECT m.date,'bande','Bande '||COALESCE(m.bande_code,'—'),NULL,m.produit,m.quantite,NULL,NULL,NULL,substr(m.note,length('Soin de bande')+4),m.id,m.id,m.bande_code \
     FROM mouvementpharmacie m WHERE m.type='sortie' AND m.note LIKE 'Soin de bande%' \
-  UNION ALL SELECT ar.date_realise,'bande','Bande '||b.code,'/bande/'||b.id,a.produit,NULL,NULL,'Plan sanitaire : '||a.libelle,a.delai_attente,ar.note,NULL,ar.id \
+  UNION ALL SELECT ar.date_realise,'bande','Bande '||b.code,'/bande/'||b.id,a.produit,NULL,NULL,'Plan sanitaire : '||a.libelle,a.delai_attente,ar.note,NULL,ar.id,b.code \
     FROM acterealise ar JOIN acteprotocole a ON a.id=ar.acte_id JOIN bande b ON b.id=ar.bande_id \
-  ) ORDER BY date DESC,tri DESC LIMIT 200";
+  ) ORDER BY date DESC,tri DESC LIMIT 3000";
+
+/// Nombre de lignes (regroupées) montrées dans « Derniers soins ».
+const LIGNES_HISTORIQUE: usize = 80;
+
+/// Regroupe les soins identiques (même jour, même produit, même motif, même
+/// sorte d'animal) en une ligne « 28 truies » ; les doses s'additionnent. Les soins de bande,
+/// qu'on peut annuler un par un, restent seuls.
+/// Porcelets soignés d'un groupe de portées : somme des « Porcelets : N × … ».
+fn porcelets_de(groupe: &Value) -> i64 {
+    groupe["notes_porcelets"].as_array().map_or(0, |notes| {
+        notes
+            .iter()
+            .filter_map(|n| n.as_str()?.strip_prefix(NOTE_PORCELETS)?.split(' ').next()?.parse::<i64>().ok())
+            .sum()
+    })
+}
+
+fn regrouper(lignes: Vec<Value>) -> Vec<Value> {
+    let cle = |l: &Value| -> Option<String> {
+        if !l["annuler"].is_null() || l["qui"] == "bande" {
+            return None;
+        }
+        // Soin des porcelets : la note dit le nombre de porcelets de chaque
+        // portée, elle ne doit pas séparer les portées d'un même passage.
+        let cles: &[&str] = if l["qui"] == "porcelets" {
+            &["date", "date_fin", "qui", "produit", "motif", "delai_attente"]
+        } else {
+            &["date", "date_fin", "qui", "produit", "motif", "delai_attente", "note"]
+        };
+        Some(cles.iter().map(|k| l[*k].to_string()).collect::<Vec<_>>().join("\u{1f}"))
+    };
+    let mut groupes: Vec<(Option<String>, Value)> = Vec::new();
+    for ligne in lignes {
+        let k = cle(&ligne);
+        let animal = json!({"nom": ligne["animal"], "lien": ligne["lien"]});
+        if let Some(k) = &k {
+            if let Some((_, g)) = groupes.iter_mut().find(|(gk, _)| gk.as_ref() == Some(k)) {
+                g["animaux"].as_array_mut().map(|a| a.push(animal));
+                if let Some(notes) = g["notes_porcelets"].as_array_mut() {
+                    notes.push(ligne["note"].clone());
+                }
+                let total = g["total"].as_f64().unwrap_or(0.0) + ligne["doses"].as_f64().unwrap_or(0.0);
+                g["total"] = json!(total);
+                if g["doses"] != ligne["doses"] {
+                    g["doses_variables"] = json!(true);
+                }
+                if let Some(b) = ligne["bande"].as_str() {
+                    let bandes = g["bandes"].as_array_mut().expect("bandes");
+                    if !bandes.iter().any(|x| x == b) {
+                        bandes.push(json!(b));
+                    }
+                }
+                continue;
+            }
+        }
+        if groupes.len() >= LIGNES_HISTORIQUE {
+            continue;
+        }
+        let mut g = ligne.clone();
+        g["animaux"] = json!([animal]);
+        g["total"] = json!(ligne["doses"].as_f64().unwrap_or(0.0));
+        if ligne["qui"] == "porcelets" {
+            g["notes_porcelets"] = json!([ligne["note"].clone()]);
+        }
+        g["bandes"] = json!(ligne["bande"].as_str().map(|b| vec![b]).unwrap_or_default());
+        groupes.push((k, g));
+    }
+    groupes
+        .into_iter()
+        .map(|(_, mut g)| {
+            let n = g["animaux"].as_array().map_or(0, Vec::len);
+            g["nombre"] = json!(n);
+            if g["qui"] == "porcelets" && n > 1 {
+                let porcelets = porcelets_de(&g);
+                g["note"] = json!(format!("{porcelets} porcelets"));
+            }
+            if g["doses"].as_f64().is_some() {
+                let total = (g["total"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0;
+                g["total_doses_texte"] = json!(if total.fract() == 0.0 { format!("{}", total as i64) } else { format!("{total}").replace('.', ",") });
+            }
+            g
+        })
+        .collect()
+}
 
 pub(super) async fn page(
     State(state): State<AppState>,
@@ -66,12 +163,34 @@ pub(super) async fn page(
     ctx.insert("truies".into(), Value::Array(generic_rows(pool, "SELECT id,num_travail AS code FROM truie WHERE reformee=0 ORDER BY CAST(num_travail AS INTEGER),num_travail").await?));
     ctx.insert("bandes".into(), Value::Array(generic_rows(pool, "SELECT id,code FROM bande WHERE active=1 ORDER BY date_mb DESC,code").await?));
     ctx.insert("verrats".into(), Value::Array(generic_rows(pool, "SELECT id,code FROM verrat WHERE actif=1 ORDER BY code").await?));
-    ctx.insert("historique".into(), Value::Array(generic_rows(pool, HISTORIQUE).await?));
+    let historique = regrouper(generic_rows(pool, HISTORIQUE).await?);
+    let depuis = (Local::now().date_naive() - Duration::days(30)).to_string();
+    let soins_30j: i64 = historique
+        .iter()
+        .filter(|h| h["date"].as_str().is_some_and(|d| d >= depuis.as_str()))
+        .map(|h| h["nombre"].as_i64().unwrap_or(0))
+        .sum();
+    ctx.insert("soins_30j".into(), json!(soins_30j));
+    ctx.insert("historique".into(), Value::Array(historique));
     ctx.insert("motifs".into(), json!(MOTIFS));
+    ctx.insert("portees".into(), Value::Array(generic_rows(pool, PORTEES).await?));
     ctx.insert("gere_stock".into(), json!(matches!(session.role.as_str(), "admin" | "eleveur")));
     ctx.insert("ok".into(), json!(query.get("ok")));
     ctx.insert("today".into(), json!(today_iso()));
     render(&state, "soins.html", Value::Object(ctx))
+}
+
+/// Listes de la saisie rapide « Soin » : produits (avec stock et dernières
+/// doses), bandes actives, verrats, motifs.
+pub(super) async fn api_choix(State(state): State<AppState>) -> AppResult<axum::Json<Value>> {
+    let pool = &state.pool;
+    Ok(axum::Json(json!({
+        "produits": generic_rows(pool, PRODUITS).await?,
+        "bandes": generic_rows(pool, "SELECT code FROM bande WHERE active=1 ORDER BY date_mb DESC,code").await?,
+        "verrats": generic_rows(pool, "SELECT code FROM verrat WHERE actif=1 ORDER BY code").await?,
+        "motifs": MOTIFS,
+        "portees": generic_rows(pool, PORTEES).await?,
+    })))
 }
 
 fn texte_soin(motif: Option<&str>, doses: i64, jours: i64, delai: Option<i64>, note: Option<&str>) -> String {
@@ -190,6 +309,41 @@ pub(super) async fn enregistrer(
             ).await?;
             format!("porc #{id}")
         }
+        "porcelets" => {
+            // Le numéro d'une truie : sa portée ; le code d'une bande : toutes
+            // ses portées sous la mère. Doses = doses par porcelet × porcelets.
+            let portees: Vec<(i64, i64, Option<i64>, i64)> = sqlx::query_as(
+                "SELECT pe.id,e.truie_id,e.bande_id,pe.presents FROM portee_effectif pe JOIN evenement e ON e.id=pe.id \
+                 JOIN truie t ON t.id=e.truie_id LEFT JOIN bande b ON b.id=e.bande_id \
+                 WHERE pe.presents>0 AND (t.num_travail=?1 OR b.code=?1) ORDER BY t.num_travail",
+            )
+            .bind(&numero)
+            .fetch_all(&mut *tx)
+            .await?;
+            if portees.is_empty() {
+                return Err(AppError::Invalid(format!(
+                    "Aucune portée sous la mère pour « {} » : tapez le numéro de la truie, ou le code de la bande pour toutes ses portées",
+                    numero.as_deref().unwrap_or("")
+                )));
+            }
+            let mut porcelets = 0;
+            for (mise_bas, truie, bande, presents) in &portees {
+                porcelets += presents;
+                let texte = format!("{NOTE_PORCELETS}{presents} × {doses} dose(s)");
+                let note_portee = match &note {
+                    Some(n) => format!("{texte} · {n}"),
+                    None => texte,
+                };
+                let event = sqlx::query("INSERT INTO evenement(type,date,date_fin,truie_id,bande_id,produit,motif,delai_attente,nb_doses,note,suivi_actif) VALUES('traitement',?,?,?,?,?,?,?,?,?,0)")
+                    .bind(&date).bind(&date_fin).bind(truie).bind(bande).bind(&produit).bind(&motif).bind(delai).bind(doses * presents).bind(&note_portee)
+                    .execute(&mut *tx).await?.last_insert_rowid();
+                traitement_stock::appliquer(&mut tx, event).await?;
+                // Le soin du plan sanitaire prévu pour cette portée avec ce produit est fait.
+                sqlx::query("UPDATE soinportee SET date_realisee=? WHERE evenement_id=? AND date_realisee IS NULL AND protocole_id IN (SELECT id FROM acteprotocole WHERE lower(trim(produit))=lower(trim(?)))")
+                    .bind(&date).bind(mise_bas).bind(&produit).execute(&mut *tx).await?;
+            }
+            format!("{} portée(s), {porcelets} porcelets", portees.len())
+        }
         "bande" => {
             let code: String = sqlx::query_scalar("SELECT code FROM bande WHERE code=? ORDER BY active DESC,id DESC LIMIT 1")
                 .bind(&numero).fetch_optional(&mut *tx).await?.ok_or_else(|| introuvable("Bande"))?;
@@ -200,7 +354,7 @@ pub(super) async fn enregistrer(
             ).await?;
             format!("bande {code}")
         }
-        _ => return Err(AppError::Invalid("Choisissez qui est soigné : truie, bande, verrat ou porc".into())),
+        _ => return Err(AppError::Invalid("Choisissez qui est soigné : truie, porcelets, bande, verrat ou porc".into())),
     };
     tx.commit().await?;
     db::journal(pool, &session.nom, "ajouter", "soin", &cible, "/soins").await;

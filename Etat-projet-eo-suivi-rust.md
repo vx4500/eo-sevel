@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.91.0** — Coupure des détections caméra (par heure ou d’un bouton).
+Version actuelle : **2.92.0** — Page Soins plus claire, soin en saisie rapide, fer des porcelets.
 
+
+Version Rust 2.92.0 : soins — page /soins réorganisée (4 chiffres en tête, derniers soins regroupés par soins::regrouper : même jour/produit/motif/sorte d’animal, doses additionnées, numéros dépliables ; pharmacie en bas avec badge d’état et un seul formulaire « J’ai reçu / J’ai compté en tout ») ; onglet « 💉 Soin » dans la saisie rapide (base.html, POST /soins/enregistrer, listes par GET /api/soins/choix) ; qui = « porcelets » : numéro de truie (sa portée) ou code de bande (toutes ses portées sous la mère, portee_effectif.presents>0), un evenement traitement par portée sur la truie avec nb_doses = doses × porcelets et note « Porcelets : N × d dose(s) », soinportee du plan avec le même produit marqué fait.
 
 Version Rust 2.91.0 : caméras — colonnes camera.coupure_debut/coupure_fin (« HH:MM », ajoutées par db::colonnes_detection_camera) : la boucle de détection saute la caméra pendant cette plage quotidienne (dans_coupure, passage de minuit géré) ; réglage parametre cameras_detection_pause=1 (POST /equipements/cameras/pause, bouton en tête de la page Caméras) coupe toutes les détections et SMS, relu toutes les 30 s ; tuiles « ⏸ COUPÉE ».
 

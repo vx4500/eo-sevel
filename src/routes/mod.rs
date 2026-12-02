@@ -808,6 +808,7 @@ pub fn router(state: AppState) -> Router {
         .route("/soins/enregistrer", post(soins::enregistrer))
         .route("/soins/fait", post(soins::fait))
         .route("/soins/annuler", post(soins::annuler))
+        .route("/api/soins/choix", get(soins::api_choix))
         .route("/sanitaire/plan", get(vaccination::page).post(vaccination::enregistrer))
         .route("/resolution-problemes", get(resolution_problemes))
         .route("/pharmacie", get(pharmacie))

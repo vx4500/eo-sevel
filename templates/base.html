@@ -368,6 +368,7 @@
     <button type="button" class="fab-t" data-type="chaleur">Chaleur</button>
     <button type="button" class="fab-t" data-type="echo">Écho</button>
     <button type="button" class="fab-t" data-type="mise_bas">Mise-bas</button>
+    {% if 'sanitaire' in session.pages %}<button type="button" class="fab-t" data-type="soin">💉 Soin</button>{% endif %}
     <button type="button" class="fab-t" data-type="note">📝 Note</button>
     <details class="fab-autres"><summary>Autres…</summary><div>
       <button type="button" class="fab-t" data-type="eld">ELD / poids</button>
@@ -542,6 +543,27 @@
         <label>N° de la mère<input name="mere_national" disabled></label>
       </div>
       <p class="fab-aide">L’âge se calcule depuis la date de naissance. Le poids rejoint les mesures de la truie.</p>
+    </div>
+    <div class="fab-f fab-soin" data-for="soin" hidden>
+      <input type="hidden" name="retour" value="/soins?ok=1#historique" disabled>
+      <fieldset class="fab-choix"><legend>Qui ?</legend>
+        <label><input type="radio" name="qui" value="truie" checked disabled><span>Truie</span></label>
+        <label><input type="radio" name="qui" value="porcelets" disabled><span>Porcelets</span></label>
+        <label><input type="radio" name="qui" value="bande" disabled><span>Bande</span></label>
+        <label><input type="radio" name="qui" value="verrat" disabled><span>Verrat</span></label>
+        <label><input type="radio" name="qui" value="porc" disabled><span>Porc</span></label>
+      </fieldset>
+      <label id="fab-soin-numero-wrap" hidden><span id="fab-soin-numero-lib">Code de la bande</span><input name="numero" id="fab-soin-numero" autocomplete="off" disabled></label>
+      <label>Produit<input name="produit" id="fab-soin-produit" list="fab-soin-produits" autocomplete="off" required disabled placeholder="Choisir dans la pharmacie"></label>
+      <p class="fab-aide" id="fab-soin-stock"></p>
+      <div class="fab-mini-grid">
+        <label><span id="fab-soin-doses-lib">Doses par animal et par jour</span><input name="nb_doses" id="fab-soin-doses" type="number" inputmode="numeric" min="1" step="1" value="1" disabled></label>
+        <label>Nombre de jours<input name="jours" id="fab-soin-jours" type="number" inputmode="numeric" min="1" max="365" step="1" value="1" disabled></label>
+        <label>Motif<input name="motif" id="fab-soin-motif" list="fab-soin-motifs" autocomplete="off" disabled></label>
+        <label>Délai d’attente (j)<input name="delai_attente" id="fab-soin-delai" type="number" inputmode="numeric" min="0" step="1" disabled></label>
+      </div>
+      <p class="fab-aide" id="fab-soin-total">1 dose sortira du stock.</p>
+      <datalist id="fab-soin-produits"></datalist><datalist id="fab-soin-motifs"></datalist><datalist id="fab-soin-bandes"></datalist><datalist id="fab-soin-verrats"></datalist><datalist id="fab-soin-portees"></datalist>
     </div>
     <div class="fab-f" data-for="note" hidden>
       <label>Note
@@ -939,6 +961,68 @@
     }
   }
 
+  // Saisie rapide « Soin » : même enregistrement que la page Soins.
+  var soinCharge=false, soinProduits={}, soinPortees={};
+  function soinChamp(id){return document.getElementById(id);}
+  function soinQui(){var c=form.querySelector('[data-for="soin"] input[name="qui"]:checked');return c?c.value:'truie';}
+  function soinTotal(){
+    var doses=soinChamp('fab-soin-doses'), jours=soinChamp('fab-soin-jours'), tot=soinChamp('fab-soin-total'), prod=soinChamp('fab-soin-produit');
+    var d=Math.max(1,parseInt(doses.value,10)||1), j=Math.max(1,parseInt(jours.value,10)||1), n=d*j, pc=null;
+    if(soinQui()==='porcelets'){pc=soinPortees[(soinChamp('fab-soin-numero').value||'').trim().toLowerCase()]; if(pc) n=n*pc;}
+    var t=(soinQui()==='porcelets'&&!pc?'Portée inconnue : numéro d’une truie qui a ses porcelets, ou une bande · ':'')+(pc?pc+' porcelets · ':'')+n+' dose'+(n>1?'s':'')+(soinQui()==='bande'||pc?' en tout':'')+' sortir'+(n>1?'ont':'a')+' du stock';
+    if(j>1) t+=' ('+d+' par jour pendant '+j+' jours)';
+    var p=soinProduits[(prod.value||'').trim().toLowerCase()];
+    if(p&&p.id){var reste=Math.round((p.stock-n)*100)/100; t+=' · il restera '+reste+' '+p.unite;}
+    tot.textContent=t+'.';
+  }
+  function soinProduit(){
+    var prod=soinChamp('fab-soin-produit'), info=soinChamp('fab-soin-stock'), p=soinProduits[(prod.value||'').trim().toLowerCase()];
+    if(!p){info.textContent=prod.value?'Produit nouveau : il sera ajouté à la pharmacie.':'';}
+    else{
+      info.textContent=p.id?('Stock : '+p.stock+' '+p.unite+(p.alerte?' · stock bas':'')):'Pas encore en pharmacie : il sera ajouté.';
+      var doses=soinChamp('fab-soin-doses'), delai=soinChamp('fab-soin-delai'), motif=soinChamp('fab-soin-motif');
+      if(p.doses&&!doses.dataset.touche) doses.value=p.doses;
+      if(p.delai!==null&&p.delai!==undefined&&!delai.dataset.touche) delai.value=p.delai;
+      if(p.motif&&!motif.value) motif.value=p.motif;
+    }
+    soinTotal();
+  }
+  function soinListe(id,valeurs){var dl=soinChamp(id); dl.innerHTML=''; valeurs.forEach(function(v){var o=document.createElement('option'); o.value=v; dl.appendChild(o);});}
+  function chargerSoin(){
+    if(soinCharge) return; soinCharge=true;
+    fetch('/api/soins/choix',{credentials:'same-origin'})
+      .then(function(r){return r.ok?r.json():Promise.reject();})
+      .then(function(d){
+        var dl=soinChamp('fab-soin-produits'); dl.innerHTML='';
+        (d.produits||[]).forEach(function(p){soinProduits[String(p.produit).toLowerCase()]=p; var o=document.createElement('option'); o.value=p.produit; if(p.id) o.textContent='stock '+p.stock+' '+p.unite; dl.appendChild(o);});
+        soinListe('fab-soin-motifs',d.motifs||[]);
+        soinListe('fab-soin-bandes',(d.bandes||[]).map(function(b){return b.code;}));
+        soinListe('fab-soin-verrats',(d.verrats||[]).map(function(v){return v.code;}));
+        var dlp=soinChamp('fab-soin-portees'); dlp.innerHTML='';
+        (d.portees||[]).forEach(function(p){soinPortees[String(p.code).toLowerCase()]=p.porcelets; var o=document.createElement('option'); o.value=p.code; o.textContent=p.quoi==='bande'?('toute la bande · '+p.porcelets+' porcelets'):(p.porcelets+' porcelets'+(p.bande?' · '+p.bande:'')); dlp.appendChild(o);});
+        soinProduit();
+      }).catch(function(){soinCharge=false;});
+    if(!form.dataset.soinPret){
+      form.dataset.soinPret='1';
+      form.querySelectorAll('[data-for="soin"] input[name="qui"]').forEach(function(r){r.addEventListener('change',function(){soinChamp('fab-soin-numero').value=''; majSoinQui();});});
+      ['fab-soin-doses','fab-soin-delai'].forEach(function(id){soinChamp(id).addEventListener('input',function(){soinChamp(id).dataset.touche='1';});});
+      ['input','change'].forEach(function(e){soinChamp('fab-soin-produit').addEventListener(e,soinProduit);});
+      ['fab-soin-doses','fab-soin-jours','fab-soin-numero'].forEach(function(id){soinChamp(id).addEventListener('input',soinTotal);});
+    }
+  }
+  function majSoinQui(){
+    var q=soinQui(), truie=q==='truie';
+    sow.disabled=!truie; sow.required=truie;
+    document.getElementById('fab-truie-wrap').hidden=!truie;
+    sowSearch.hidden=!truie;
+    var num=soinChamp('fab-soin-numero');
+    soinChamp('fab-soin-numero-wrap').hidden=truie; num.disabled=truie; num.required=!truie;
+    var lib={porcelets:['Portée : n° de la truie (ou code de la bande)','fab-soin-portees',''],bande:['Code de la bande','fab-soin-bandes',''],verrat:['Code du verrat','fab-soin-verrats',''],porc:['RFID du porc (ou #numéro interne)','','RFID']}[q];
+    if(lib){soinChamp('fab-soin-numero-lib').textContent=lib[0]; if(lib[1]) num.setAttribute('list',lib[1]); else num.removeAttribute('list'); num.placeholder=lib[2];}
+    soinChamp('fab-soin-doses-lib').textContent=q==='bande'?'Doses pour toute la bande, par jour':(q==='porcelets'?'Doses par porcelet et par jour':'Doses par animal et par jour');
+    soinTotal();
+  }
+
   function chooseType(type,chosen){
     typeInput.value=type;
     document.querySelectorAll('.fab-t').forEach(function(item){item.classList.toggle('on',item===chosen);});
@@ -952,7 +1036,9 @@
     var loss=type==='perte', bandLoss=type==='perte_bande', movement=type==='mouvement', sevrage=type==='sevrage', cochette=type==='cochette', comportement=type==='comportement', noteLibre=type==='note';
     if(cochette) chargerCochette();
     if(comportement) initComportement();
-    form.action=movement?'/transferts/porcs':'/saisie-rapide';
+    var soin=type==='soin';
+    if(soin) chargerSoin();
+    form.action=movement?'/transferts/porcs':(soin?'/soins/enregistrer':'/saisie-rapide');
     // Une cochette n'existe pas encore, un comportement n'est pas rattaché à
     // une truie précise : il n'y a pas de truie à choisir dans ces deux cas.
     var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement||noteLibre;
@@ -976,6 +1062,7 @@
     var sansNote=type==='sortie'||loss||sevrage||cochette||noteLibre;
     if(noteLibre) setTimeout(function(){var t=document.getElementById('fab-note-texte'); if(t) t.focus();},50);
     noteWrap.hidden=sansNote; note.disabled=sansNote;
+    if(soin) majSoinQui();
 
     // Sevrage: initialisation spécifique
     if(type==='sevrage'){

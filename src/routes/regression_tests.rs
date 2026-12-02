@@ -485,10 +485,45 @@ async fn page_soins_s_affiche_avec_a_faire_stock_et_historique() -> anyhow::Resu
     soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
         ("qui", "bande"), ("numero", "B"), ("produit", "A"), ("nb_doses", "4"), ("motif", "Digestif"),
     ]))).await?;
+    for truie in ["T1", "T2"] {
+        soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
+            ("qui", "truie"), ("numero", truie), ("produit", "B"), ("nb_doses", "2"), ("motif", "Vaccin"), ("date", "2026-09-02"),
+        ]))).await?;
+    }
     let Html(page) = soins::page(State(state.clone()), Extension(session()), Query(HashMap::new())).await?;
-    assert!(page.contains("1. À faire"));
+    assert!(page.contains("À faire"));
+    assert!(page.contains("2 truies"), "les deux truies vaccinées le même jour font une ligne");
+    assert!(page.contains("4 doses en tout"));
+    assert!(page.contains("Truie T1") && page.contains("Truie T2"), "le détail reste dépliable");
+    // Fer des porcelets : 10 nés vifs sous T1, 1 dose par porcelet.
+    sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,nes_vifs) VALUES('mise_bas',date('now','localtime','-3 day'),1,1,10)").execute(&state.pool).await?;
+    let avant = stock(&state, "A").await;
+    soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
+        ("qui", "porcelets"), ("numero", "T1"), ("produit", "A"), ("nb_doses", "1"), ("motif", "Fer"),
+    ]))).await?;
+    assert_eq!(stock(&state, "A").await, avant - 10.0, "une dose par porcelet");
+    soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
+        ("qui", "porcelets"), ("numero", "B"), ("produit", "A"), ("nb_doses", "1"),
+    ]))).await?;
+    assert_eq!(stock(&state, "A").await, avant - 20.0, "la bande B n'a qu'une portée");
+    assert!(soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
+        ("qui", "porcelets"), ("numero", "T2"), ("produit", "A"),
+    ]))).await.is_err(), "T2 n'a pas de portée");
+    let Html(page) = soins::page(State(state.clone()), Extension(session()), Query(HashMap::new())).await?;
+    assert!(page.contains("Portée de T1"), "{page}");
+    sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,nes_vifs) VALUES('mise_bas',date('now','localtime','-2 day'),2,1,12)").execute(&state.pool).await?;
+    soins::enregistrer(State(state.clone()), Extension(session()), Form(form(&[
+        ("qui", "porcelets"), ("numero", "B"), ("produit", "B"), ("nb_doses", "1"), ("date", "2026-09-05"),
+    ]))).await?;
+    let Html(page) = soins::page(State(state.clone()), Extension(session()), Query(HashMap::new())).await?;
+    assert!(page.contains("2 portées"), "les deux portées de la bande sur une ligne");
+    assert!(page.contains("22 porcelets"), "10 + 12 porcelets");
+    let axum::Json(choix) = soins::api_choix(State(state.clone())).await?;
+    assert!(choix["portees"].as_array().unwrap().iter().any(|p| p["code"] == "T1" && p["porcelets"] == 10));
+    assert!(choix["produits"].as_array().unwrap().iter().any(|p| p["produit"] == "A" && p["stock"].as_f64().is_some()));
+    assert!(choix["bandes"].as_array().is_some() && choix["motifs"].as_array().unwrap().len() > 3);
     assert!(page.contains("Enregistrer le soin"));
-    assert!(page.contains("96 doses"));
+    assert!(page.contains("76 doses"), "100 − 4 (bande) − 10 − 10 (fer des porcelets)");
     assert!(page.contains("Bande B"));
     assert!(page.contains("Digestif"));
     Ok(())
