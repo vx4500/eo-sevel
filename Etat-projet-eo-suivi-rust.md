@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.90.5** — Démo ouverte sur l’accueil Cockpit.
+Version actuelle : **2.90.6** — Jour et heure sur les passages caméra.
 
+
+Version Rust 2.90.6 : caméras — jour_et_heure() donne « mer. 02/12/2026 » et « 11:41:47 » pour chaque passage, incrustés sur la photo (.cp-horodatage) et dans la légende de la page Passages et des vignettes ; quand_court() dit « aujourd’hui », « hier » ou « ven. 27/11 » ; le SMS de passage donne la date.
 
 Version Rust 2.90.5 : démo — demo_portal::apparence_comme_un_eleveur (marqueur demo_apparence_v1) pose une fois accueil_style=cockpit, les critères de réforme et de cochettes et les seuils de La Basse Chevrie, et des places par salle à l'échelle de la démo ; un choix ultérieur du visiteur est gardé.
 

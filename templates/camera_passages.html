@@ -24,9 +24,9 @@
 
 {% if photos %}<div class="cp-grille">
 {% for p in photos %}<figure class="card cp-passage" id="passage-{{ p.id }}">
-<a class="cp-photo" href="/equipements/cameras/passage/{{ p.id }}/photo" target="_blank" rel="noopener"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage de {{ p.heure }}" loading="lazy">
+<a class="cp-photo" href="/equipements/cameras/passage/{{ p.id }}/photo" target="_blank" rel="noopener"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage du {{ p.jour_texte }} à {{ p.heure }}" loading="lazy"><span class="cp-horodatage">{{ p.jour_texte }} · {{ p.heure }}</span>
 {% for b in p.boites %}<span class="cp-boite {{ b.genre }}" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"><em>{{ b.nom }}</em></span>{% endfor %}</a>
-<figcaption><b>{{ p.heure }}</b> · {{ p.camera or 'caméra supprimée' }} · {{ p.resume }} <small class="muted">(sûr à {{ (p.score * 100)|round|int }} %)</small>
+<figcaption><b>{{ p.jour_texte }} à {{ p.heure }}</b> · {{ p.camera or 'caméra supprimée' }} · {{ p.resume }} <small class="muted">(sûr à {{ (p.score * 100)|round|int }} %)</small>
 {% if session.peut_modifier %}<form method="post" action="/equipements/cameras/passage/{{ p.id }}/supprimer" class="no-print"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer</button></form>{% endif %}</figcaption>
 </figure>{% endfor %}
 </div>

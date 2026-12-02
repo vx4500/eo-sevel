@@ -10,6 +10,7 @@
 //! bas), qui garde une photo à chaque passage.
 
 use super::*;
+use chrono::Datelike;
 use std::sync::LazyLock;
 use std::time::{Duration as StdDuration, Instant};
 use tokio::sync::Mutex;
@@ -219,14 +220,30 @@ fn boites_et_resume(brut: Option<&str>) -> (Value, String) {
     (Value::Array(boites), resume)
 }
 
-/// « 14:32 » pour aujourd'hui, sinon « 30/11 14:32 ».
+/// « aujourd'hui 14:32 », « hier 14:32 », sinon « lun. 30/11 14:32 ».
 fn quand_court(quand: &str, aujourdhui: &str) -> String {
     let heure = quand.get(11..16).unwrap_or("");
-    if quand.starts_with(aujourdhui) {
-        heure.to_string()
-    } else {
-        format!("{}/{} {heure}", quand.get(8..10).unwrap_or(""), quand.get(5..7).unwrap_or(""))
+    let jour = NaiveDate::parse_from_str(quand.get(..10).unwrap_or(""), "%Y-%m-%d").ok();
+    let ref_jour = NaiveDate::parse_from_str(aujourdhui, "%Y-%m-%d").ok();
+    match (jour, ref_jour) {
+        (Some(j), Some(r)) if j == r => format!("aujourd’hui {heure}"),
+        (Some(j), Some(r)) if j.succ_opt() == Some(r) => format!("hier {heure}"),
+        (Some(j), _) => format!("{} {} {heure}", jour_semaine(j), j.format("%d/%m")),
+        _ => heure.to_string(),
     }
+}
+
+fn jour_semaine(jour: NaiveDate) -> &'static str {
+    ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."][jour.weekday().num_days_from_monday() as usize]
+}
+
+/// « mer. 02/12/2026 » et « 11:41:47 » pour un passage enregistré « 2026-12-02 11:41:47 ».
+fn jour_et_heure(quand: &str) -> (String, String) {
+    let heure = quand.get(11..19).unwrap_or("").to_string();
+    let jour = NaiveDate::parse_from_str(quand.get(..10).unwrap_or(""), "%Y-%m-%d")
+        .map(|j| format!("{} {}", jour_semaine(j), j.format("%d/%m/%Y")))
+        .unwrap_or_default();
+    (jour, heure)
 }
 
 pub(super) async fn page(
@@ -266,6 +283,9 @@ pub(super) async fn page(
     for passage in &mut recents {
         let texte = passage["quand"].as_str().map(|q| quand_court(q, &aujourdhui));
         passage["quand_texte"] = json!(texte);
+        let (jour, heure) = jour_et_heure(passage["quand"].as_str().unwrap_or(""));
+        passage["jour_texte"] = json!(jour);
+        passage["heure"] = json!(heure);
         let (boites, resume) = boites_et_resume(passage["boites"].as_str());
         passage["boites"] = boites;
         passage["resume"] = json!(resume);
@@ -701,10 +721,11 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
     if !personnes.is_empty() && suivi.camera.sms && suivi.dernier_sms.is_none_or(|t| t.elapsed() > PAUSE_SMS) {
         suivi.dernier_sms = Some(Instant::now());
         let texte = format!(
-            "EO_Sevel : {} vue{} par la caméra {} à {}.",
+            "EO_Sevel : {} vue{} par la caméra {} le {} à {}.",
             if personnes.len() > 1 { format!("{} personnes", personnes.len()) } else { "personne".to_string() },
             if personnes.len() > 1 { "s" } else { "" },
             suivi.camera.nom,
+            maintenant.format("%d/%m"),
             maintenant.format("%H:%M")
         );
         let _ = crate::sms_free::envoyer(pool, &texte, "camera").await;
@@ -825,7 +846,7 @@ pub(super) async fn passages(
         Some(j) => generic_rows(
             pool,
             &format!(
-                "SELECT p.id, substr(p.quand,12,5) AS heure, p.personnes, p.score, p.boites, c.nom AS camera \
+                "SELECT p.id, p.quand, p.personnes, p.score, p.boites, c.nom AS camera \
                  FROM camera_passage p LEFT JOIN camera c ON c.id=p.camera_id \
                  WHERE substr(p.quand,1,10)='{j}'{filtre} ORDER BY p.quand DESC"
             ),
@@ -834,6 +855,9 @@ pub(super) async fn passages(
         None => vec![],
     };
     for photo in &mut photos {
+        let (jour, heure) = jour_et_heure(photo["quand"].as_str().unwrap_or(""));
+        photo["jour_texte"] = json!(jour);
+        photo["heure"] = json!(heure);
         let (boites, resume) = boites_et_resume(photo["boites"].as_str());
         photo["boites"] = boites;
         photo["resume"] = json!(resume);
@@ -1008,8 +1032,10 @@ mod tests {
         assert!(html.contains("Détecter les véhicules"));
         assert!(html.contains("cam-tuile"), "mur d'images");
         assert!(html.contains("Derniers passages"));
-        assert_eq!(quand_court("2026-12-01 14:32:05", "2026-12-01"), "14:32");
-        assert_eq!(quand_court("2026-11-30 08:05:00", "2026-12-01"), "30/11 08:05");
+        assert_eq!(quand_court("2026-12-01 14:32:05", "2026-12-01"), "aujourd’hui 14:32");
+        assert_eq!(quand_court("2026-11-30 08:05:00", "2026-12-01"), "hier 08:05");
+        assert_eq!(quand_court("2026-11-27 08:05:00", "2026-12-01"), "ven. 27/11 08:05");
+        assert_eq!(jour_et_heure("2026-12-02 11:41:47"), ("mer. 02/12/2026".to_string(), "11:41:47".to_string()));
     }
 
     #[test]

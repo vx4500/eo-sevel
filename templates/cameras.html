@@ -78,7 +78,7 @@
   <h2>📸 Derniers passages <a href="/equipements/cameras/passages">tout voir →</a></h2>
   <div class="cam-bande">
   {% for p in recents %}<a class="cam-vignette" href="/equipements/cameras/passages?jour={{ p.quand[:10] }}#passage-{{ p.id }}">
-    <span class="cp-photo"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage {{ p.quand_texte }}" loading="lazy">{% for b in p.boites %}<span class="cp-boite {{ b.genre }}" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"><em>{{ b.nom }}</em></span>{% endfor %}</span>
+    <span class="cp-photo"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage {{ p.quand_texte }}" loading="lazy"><span class="cp-horodatage">{{ p.jour_texte }} · {{ p.heure }}</span>{% for b in p.boites %}<span class="cp-boite {{ b.genre }}" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"><em>{{ b.nom }}</em></span>{% endfor %}</span>
     <small><b>{{ p.quand_texte }}</b> · {{ p.camera or 'caméra supprimée' }}<br>{{ p.resume }}</small>
   </a>{% endfor %}
   </div>

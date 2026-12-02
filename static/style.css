@@ -671,6 +671,7 @@ body.theme-console .ambiance-tile{background:#0c2434;border-color:#194660;color:
 .cam-bande{display:grid;grid-auto-flow:column;grid-auto-columns:200px;gap:10px;overflow-x:auto;padding-bottom:4px}
 .cam-vignette{display:flex;flex-direction:column;gap:5px;text-decoration:none;color:var(--eq-text)!important}.cam-vignette small{color:var(--eq-muted)}.cam-vignette b{color:var(--eq-text)}
 .cam-vignette .cp-photo img{aspect-ratio:4/3;object-fit:cover}
+.cp-horodatage{position:absolute;left:6px;bottom:6px;z-index:1;padding:3px 7px;border-radius:5px;background:#000b;color:#fff;font:600 .78rem/1.2 system-ui,sans-serif;font-variant-numeric:tabular-nums;pointer-events:none}
 .cam-plie>summary{cursor:pointer;font-weight:800;color:var(--eq-text)}.cam-page>p>a{color:var(--eq-cyan)!important}.cam-plie[open]>summary{margin-bottom:12px}
 .cam-page img.camera-grande{position:fixed;inset:0;z-index:1000;width:100vw;height:100vh;object-fit:contain;background:#000;cursor:zoom-out}
 @keyframes cam-clignote{50%{opacity:.25}}
