@@ -6,11 +6,17 @@
   {% if cameras %}<div class="cam-actions-tete">
     <button type="button" class="cam-bouton" id="cam-tout-direct">▶ Tout en direct</button>
     <a class="cam-bouton" href="/equipements/cameras/passages">📸 Passages</a>
+    {% if session.peut_modifier %}<form method="post" action="/equipements/cameras/pause" class="cam-pause"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+      {% if pause_generale %}<input type="hidden" name="couper" value="0"><button class="cam-bouton">▶ Reprendre les détections</button>
+      {% else %}<input type="hidden" name="couper" value="1"><button class="cam-bouton">⏸ Couper les détections</button>{% endif %}
+    </form>{% endif %}
   </div>{% else %}<span class="equipment-state attente">À configurer</span>{% endif %}
 </section>
 
 {% if resultat == 'enregistre' %}<p class="cam-message">✓ Caméra enregistrée. Vérifiez son image ci-dessous.</p>
-{% elif resultat == 'supprimee' %}<p class="cam-message">✓ Caméra supprimée.</p>{% endif %}
+{% elif resultat == 'supprimee' %}<p class="cam-message">✓ Caméra supprimée.</p>
+{% elif resultat == 'reprises' %}<p class="cam-message">✓ Détections reprises.</p>{% endif %}
+{% if pause_generale %}<p class="cam-message cam-coupee">⏸ Détections coupées : aucune photo de passage ni SMS tant que vous ne les reprenez pas. Les images en direct restent visibles.</p>{% endif %}
 
 {% if cameras %}
 <div class="cam-chiffres">
@@ -31,7 +37,7 @@
       {% if c.salle %}<span class="cam-etiquette">{{ c.salle }}</span>{% endif %}
     </div>
     <div class="cam-bandeau-bas">
-      {% if c.actif and (c.detection or c.detection_vehicules or c.detection_animaux) %}<span class="cam-veille" title="Une photo est gardée à chaque passage">● VEILLE{% if c.detection %} 👤{% endif %}{% if c.detection_vehicules %} 🚚{% endif %}{% if c.detection_animaux %} 🐕{% endif %}</span>{% endif %}
+      {% if c.actif and (c.detection or c.detection_vehicules or c.detection_animaux) %}{% if pause_generale or c.en_coupure %}<span class="cam-veille coupee" title="{% if pause_generale %}Toutes les détections sont coupées{% else %}Détection coupée de {{ c.coupure_debut }} à {{ c.coupure_fin }}{% endif %}">⏸ COUPÉE{% if c.en_coupure and not pause_generale %} jusqu’à {{ c.coupure_fin }}{% endif %}</span>{% else %}<span class="cam-veille" title="Une photo est gardée à chaque passage">● VEILLE{% if c.detection %} 👤{% endif %}{% if c.detection_vehicules %} 🚚{% endif %}{% if c.detection_animaux %} 🐕{% endif %}</span>{% endif %}{% endif %}
       <span class="cam-heure" id="cam-heure-{{ c.id }}">{% if c.hors_ligne_depuis %}hors ligne depuis {{ c.hors_ligne_depuis }}{% endif %}</span>
     </div>
   </div>
@@ -39,6 +45,7 @@
     <div class="cam-infos">
       {% if c.detection or c.detection_vehicules or c.detection_animaux %}<a href="/equipements/cameras/passages?camera={{ c.id }}">📸 <b>{{ c.passages_jour }}</b> passage{% if c.passages_jour > 1 %}s{% endif %} aujourd’hui</a>
       {% if c.dernier_passage_texte %}<small>dernier : {{ c.dernier_passage_texte }}</small>{% endif %}
+      {% if c.coupure_debut %}<small>⏸ coupée de {{ c.coupure_debut }} à {{ c.coupure_fin }}</small>{% endif %}
       {% else %}<small class="cam-discret">Sans détection</small>{% endif %}
     </div>
     <div class="cam-boutons">
@@ -64,6 +71,7 @@
         <label class="cam-interrupteur"><input type="checkbox" name="detection_animaux" {% if c.detection_animaux %}checked{% endif %}><span></span>Détecter les animaux <small>chien, chat, oiseau… pas en salle : les porcs seraient pris pour des moutons</small></label>
         <label class="cam-interrupteur"><input type="checkbox" name="detection_sms" {% if c.detection_sms %}checked{% endif %}><span></span>SMS à chaque passage <small>au plus un toutes les 10 min</small></label>
       </div>
+      <div class="cam-coupure">Couper la détection de <input type="time" name="coupure_debut" value="{{ c.coupure_debut or '' }}"> à <input type="time" name="coupure_fin" value="{{ c.coupure_fin or '' }}"> <small>chaque jour ; laisser vide pour détecter toute la journée ; 22:00 à 06:00 coupe la nuit</small></div>
       <div class="cam-boutons"><button>Enregistrer</button></div>
     </form>
     <form method="post" action="/equipements/cameras/{{ c.id }}/supprimer" onsubmit="return confirm('Supprimer la caméra {{ c.nom }} et ses photos de passage ?')" class="cam-supprimer"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer la caméra</button></form>

@@ -180,6 +180,7 @@ pub fn router(state: AppState) -> Router {
         .route("/equipements/cameras/{id}/supprimer", post(cameras::supprimer))
         .route("/salles/camera/{id}/image", get(cameras::image))
         .route("/equipements/cameras/passages", get(cameras::passages))
+        .route("/equipements/cameras/pause", post(cameras::pause))
         .route("/equipements/cameras/passage/{id}/photo", get(cameras::photo_passage))
         .route("/equipements/cameras/passage/{id}/supprimer", post(cameras::supprimer_passage))
         .route("/equipements/acces-distance", get(acces::page).post(acces::enregistrer))

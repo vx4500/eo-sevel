@@ -801,6 +801,16 @@ pub async fn colonnes_detection_camera(pool: &SqlitePool) -> Result<(), sqlx::Er
                 .await?;
         }
     }
+    // (2.91.0) Plage horaire où la détection est coupée (« HH:MM »).
+    for colonne in ["coupure_debut", "coupure_fin"] {
+        let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('camera') WHERE name=?")
+            .bind(colonne)
+            .fetch_one(pool)
+            .await?;
+        if existe == 0 {
+            sqlx::query(&format!("ALTER TABLE camera ADD COLUMN {colonne} TEXT")).execute(pool).await?;
+        }
+    }
     Ok(())
 }
 

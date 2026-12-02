@@ -233,6 +233,55 @@ fn quand_court(quand: &str, aujourdhui: &str) -> String {
     }
 }
 
+/// Réglage qui coupe toutes les détections (« 1 ») tant qu'on ne les reprend pas.
+const CLE_PAUSE: &str = "cameras_detection_pause";
+
+async fn pause_generale(pool: &SqlitePool) -> bool {
+    sqlx::query_scalar::<_, Option<String>>("SELECT valeur FROM parametre WHERE cle=?")
+        .bind(CLE_PAUSE)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .is_some_and(|v| v.trim() == "1")
+}
+
+fn heure_valide(texte: Option<&str>) -> Option<chrono::NaiveTime> {
+    chrono::NaiveTime::parse_from_str(texte?.trim(), "%H:%M").ok()
+}
+
+/// Vrai si `t` tombe dans la coupure [debut, fin[ ; la plage peut passer
+/// minuit (22:00 → 06:00). Début égal à la fin : pas de coupure.
+fn dans_coupure(coupure: Option<(chrono::NaiveTime, chrono::NaiveTime)>, t: chrono::NaiveTime) -> bool {
+    match coupure {
+        Some((debut, fin)) if debut < fin => t >= debut && t < fin,
+        Some((debut, fin)) if debut > fin => t >= debut || t < fin,
+        _ => false,
+    }
+}
+
+fn coupure_de(debut: Option<&str>, fin: Option<&str>) -> Option<(chrono::NaiveTime, chrono::NaiveTime)> {
+    Some((heure_valide(debut)?, heure_valide(fin)?))
+}
+
+/// Coupe ou reprend toutes les détections.
+pub(super) async fn pause(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let couper = form.get("couper").map(String::as_str) == Some("1");
+    sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur")
+        .bind(CLE_PAUSE)
+        .bind(if couper { "1" } else { "0" })
+        .execute(&state.pool)
+        .await?;
+    Ok(Redirect::to(if couper { "/equipements/cameras?resultat=coupees" } else { "/equipements/cameras?resultat=reprises" }).into_response())
+}
+
 fn jour_semaine(jour: NaiveDate) -> &'static str {
     ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."][jour.weekday().num_days_from_monday() as usize]
 }
@@ -257,14 +306,17 @@ pub(super) async fn page(
         pool,
         "SELECT c.id, c.nom, c.url, c.identifiant, \
          (c.mot_de_passe IS NOT NULL AND c.mot_de_passe<>'') AS mdp, c.salle_id, c.actif, s.nom AS salle, \
-         c.detection, c.detection_sms, c.detection_vehicules, c.detection_animaux, \
+         c.detection, c.detection_sms, c.detection_vehicules, c.detection_animaux, c.coupure_debut, c.coupure_fin, \
          (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.quand >= date('now','localtime')) AS passages_jour, \
          (SELECT MAX(p.quand) FROM camera_passage p WHERE p.camera_id=c.id) AS dernier_passage \
          FROM camera c LEFT JOIN salle s ON s.id=c.salle_id ORDER BY s.ordre, s.nom, c.nom",
     )
     .await?;
     let aujourdhui = Local::now().format("%Y-%m-%d").to_string();
+    let maintenant = Local::now().time();
     for camera in &mut cameras {
+        let coupure = coupure_de(camera["coupure_debut"].as_str(), camera["coupure_fin"].as_str());
+        camera["en_coupure"] = json!(dans_coupure(coupure, maintenant));
         let depuis = camera.get("id").and_then(Value::as_i64).and_then(hors_ligne_depuis);
         let dernier = camera.get("dernier_passage").and_then(Value::as_str).map(|q| quand_court(q, &aujourdhui));
         if let Some(objet) = camera.as_object_mut() {
@@ -297,6 +349,7 @@ pub(super) async fn page(
         "passages_jour": cameras.iter().filter_map(|c| c["passages_jour"].as_i64()).sum::<i64>(),
     }));
     ctx.insert("recents".into(), Value::Array(recents));
+    ctx.insert("pause_generale".into(), json!(pause_generale(pool).await));
     ctx.insert("cameras".into(), Value::Array(cameras));
     ctx.insert("salles".into(), Value::Array(generic_rows(pool, "SELECT id, nom FROM salle ORDER BY ordre, nom").await?));
     ctx.insert("resultat".into(), json!(query.get("resultat")));
@@ -327,10 +380,14 @@ pub(super) async fn enregistrer(
     let detection_sms = i64::from(form.contains_key("detection_sms"));
     let detection_vehicules = i64::from(form.contains_key("detection_vehicules"));
     let detection_animaux = i64::from(form.contains_key("detection_animaux"));
+    let (coupure_debut, coupure_fin) = match coupure_de(form.get("coupure_debut").map(String::as_str), form.get("coupure_fin").map(String::as_str)) {
+        Some((d, f)) if d != f => (Some(d.format("%H:%M").to_string()), Some(f.format("%H:%M").to_string())),
+        _ => (None, None),
+    };
     let id = form.get("id").and_then(|v| v.parse::<i64>().ok());
     let id = match id {
         Some(id) => {
-            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=?, detection=?, detection_sms=?, detection_vehicules=?, detection_animaux=? WHERE id=?")
+            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=?, detection=?, detection_sms=?, detection_vehicules=?, detection_animaux=?, coupure_debut=?, coupure_fin=? WHERE id=?")
                 .bind(&nom)
                 .bind(&url)
                 .bind(&user)
@@ -341,12 +398,14 @@ pub(super) async fn enregistrer(
                 .bind(detection_sms)
                 .bind(detection_vehicules)
                 .bind(detection_animaux)
+                .bind(&coupure_debut)
+                .bind(&coupure_fin)
                 .bind(id)
                 .execute(pool)
                 .await?;
             id
         }
-        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif, detection, detection_sms, detection_vehicules, detection_animaux) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif, detection, detection_sms, detection_vehicules, detection_animaux, coupure_debut, coupure_fin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(&nom)
             .bind(&url)
             .bind(&user)
@@ -357,6 +416,8 @@ pub(super) async fn enregistrer(
             .bind(detection_sms)
             .bind(detection_vehicules)
             .bind(detection_animaux)
+            .bind(&coupure_debut)
+            .bind(&coupure_fin)
             .execute(pool)
             .await?
             .last_insert_rowid(),
@@ -548,6 +609,7 @@ struct Surveillee {
     mot_de_passe: Option<String>,
     sms: bool,
     genres: Vec<crate::detection::Genre>,
+    coupure: Option<(chrono::NaiveTime, chrono::NaiveTime)>,
 }
 
 enum Source {
@@ -584,12 +646,12 @@ impl Suivi {
     }
 }
 
-type LigneSurveillee = (i64, String, String, Option<String>, Option<String>, i64, i64, i64, i64);
+type LigneSurveillee = (i64, String, String, Option<String>, Option<String>, i64, i64, i64, i64, Option<String>, Option<String>);
 
 async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
     use crate::detection::Genre;
     let lignes: Vec<LigneSurveillee> = sqlx::query_as(
-        "SELECT id, nom, url, identifiant, mot_de_passe, detection_sms, detection, detection_vehicules, detection_animaux \
+        "SELECT id, nom, url, identifiant, mot_de_passe, detection_sms, detection, detection_vehicules, detection_animaux, coupure_debut, coupure_fin \
          FROM camera WHERE actif=1 AND (detection=1 OR detection_vehicules=1 OR detection_animaux=1) ORDER BY id",
     )
     .fetch_all(pool)
@@ -597,13 +659,14 @@ async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
     .unwrap_or_default();
     lignes
         .into_iter()
-        .map(|(id, nom, url, identifiant, mot_de_passe, sms, personnes, vehicules, animaux)| {
+        .map(|(id, nom, url, identifiant, mot_de_passe, sms, personnes, vehicules, animaux, debut, fin)| {
             let genres = [(personnes, Genre::Personne), (vehicules, Genre::Vehicule), (animaux, Genre::Animal)]
                 .into_iter()
                 .filter(|(coche, _)| *coche == 1)
                 .map(|(_, g)| g)
                 .collect();
-            Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1, genres }
+            let coupure = coupure_de(debut.as_deref(), fin.as_deref());
+            Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1, genres, coupure }
         })
         .collect()
 }
@@ -625,6 +688,7 @@ pub(crate) async fn boucle(pool: SqlitePool, dossier_donnees: std::path::PathBuf
     let mut suivis: Vec<Suivi> = Vec::new();
     let mut liste_lue: Option<Instant> = None;
     let mut purge: Option<Instant> = None;
+    let mut en_pause = false;
     loop {
         tokio::time::sleep(StdDuration::from_secs(1)).await;
         if liste_lue.is_none_or(|t| t.elapsed() > StdDuration::from_secs(30)) {
@@ -635,6 +699,7 @@ pub(crate) async fn boucle(pool: SqlitePool, dossier_donnees: std::path::PathBuf
                     suivis.push(Suivi::nouveau(camera));
                 }
             }
+            en_pause = pause_generale(&pool).await;
             liste_lue = Some(Instant::now());
         }
         if purge.is_none_or(|t| t.elapsed() > StdDuration::from_secs(3600)) {
@@ -643,7 +708,15 @@ pub(crate) async fn boucle(pool: SqlitePool, dossier_donnees: std::path::PathBuf
             }
             purge = Some(Instant::now());
         }
+        if en_pause {
+            continue;
+        }
+        let heure = Local::now().time();
         for suivi in &mut suivis {
+            if dans_coupure(suivi.camera.coupure, heure) {
+                suivi.deja_la.clear();
+                continue;
+            }
             match surveiller(&pool, &client, &dossier, suivi).await {
                 Ok(()) => {
                     if suivi.en_panne {
@@ -1027,14 +1100,40 @@ mod tests {
         let Html(html) = passages(State(state.clone()), Extension(session.clone()), Query(filtre)).await.unwrap();
         assert!(html.contains("1 camion"));
         assert!(!html.contains("14:32"), "le passage de personne est filtré");
-        let Html(html) = page(State(state.clone()), Extension(session), Query(HashMap::new())).await.unwrap();
+        let Html(html) = page(State(state.clone()), Extension(session.clone()), Query(HashMap::new())).await.unwrap();
+        assert!(html.contains("⏸ Couper les détections"));
         assert!(html.contains("Détecter les personnes"));
         assert!(html.contains("Détecter les véhicules"));
         assert!(html.contains("cam-tuile"), "mur d'images");
         assert!(html.contains("Derniers passages"));
+        // Plage de coupure enregistrée avec la caméra, puis coupure générale.
+        let formulaire = |paires: &[(&str, &str)]| -> HashMap<String, String> { paires.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+        enregistrer(State(state.clone()), Extension(session.clone()), Form(formulaire(&[("csrf_token", "test"), ("id", "4"), ("nom", "Ext Nord"), ("url", "rtsp://192.168.1.104/x"), ("actif", "on"), ("detection", "on"), ("coupure_debut", "22:00"), ("coupure_fin", "06:00")])))
+            .await
+            .unwrap();
+        let plage: (Option<String>, Option<String>) = sqlx::query_as("SELECT coupure_debut, coupure_fin FROM camera WHERE id=4").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(plage, (Some("22:00".into()), Some("06:00".into())));
+        assert_eq!(cameras_surveillees(&state.pool).await[0].coupure, coupure_de(Some("22:00"), Some("06:00")));
+        pause(State(state.clone()), Extension(session.clone()), Form(formulaire(&[("csrf_token", "test"), ("couper", "1")]))).await.unwrap();
+        assert!(pause_generale(&state.pool).await);
+        let Html(html) = page(State(state.clone()), Extension(session.clone()), Query(HashMap::new())).await.unwrap();
+        assert!(html.contains("Détections coupées"), "{html}");
+        assert!(html.contains("▶ Reprendre les détections"));
+        assert!(html.contains("coupée de 22:00 à 06:00"));
+        pause(State(state.clone()), Extension(session), Form(formulaire(&[("csrf_token", "test"), ("couper", "0")]))).await.unwrap();
+        assert!(!pause_generale(&state.pool).await);
         assert_eq!(quand_court("2026-12-01 14:32:05", "2026-12-01"), "aujourd’hui 14:32");
         assert_eq!(quand_court("2026-11-30 08:05:00", "2026-12-01"), "hier 08:05");
         assert_eq!(quand_court("2026-11-27 08:05:00", "2026-12-01"), "ven. 27/11 08:05");
+        let h = |t: &str| chrono::NaiveTime::parse_from_str(t, "%H:%M").unwrap();
+        let jour = coupure_de(Some("07:00"), Some("19:00"));
+        assert!(dans_coupure(jour, h("07:00")) && dans_coupure(jour, h("12:30")));
+        assert!(!dans_coupure(jour, h("19:00")) && !dans_coupure(jour, h("03:00")));
+        let nuit = coupure_de(Some("22:00"), Some("06:00"));
+        assert!(dans_coupure(nuit, h("23:15")) && dans_coupure(nuit, h("05:59")));
+        assert!(!dans_coupure(nuit, h("06:00")) && !dans_coupure(nuit, h("12:00")));
+        assert!(!dans_coupure(coupure_de(Some("08:00"), Some("08:00")), h("08:00")));
+        assert!(!dans_coupure(coupure_de(Some(""), Some("08:00")), h("07:00")));
         assert_eq!(jour_et_heure("2026-12-02 11:41:47"), ("mer. 02/12/2026".to_string(), "11:41:47".to_string()));
     }
 

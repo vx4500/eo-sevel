@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.90.6** — Jour et heure sur les passages caméra.
+Version actuelle : **2.91.0** — Coupure des détections caméra (par heure ou d’un bouton).
 
+
+Version Rust 2.91.0 : caméras — colonnes camera.coupure_debut/coupure_fin (« HH:MM », ajoutées par db::colonnes_detection_camera) : la boucle de détection saute la caméra pendant cette plage quotidienne (dans_coupure, passage de minuit géré) ; réglage parametre cameras_detection_pause=1 (POST /equipements/cameras/pause, bouton en tête de la page Caméras) coupe toutes les détections et SMS, relu toutes les 30 s ; tuiles « ⏸ COUPÉE ».
 
 Version Rust 2.90.6 : caméras — jour_et_heure() donne « mer. 02/12/2026 » et « 11:41:47 » pour chaque passage, incrustés sur la photo (.cp-horodatage) et dans la légende de la page Passages et des vignettes ; quand_court() dit « aujourd’hui », « hier » ou « ven. 27/11 » ; le SMS de passage donne la date.
 
