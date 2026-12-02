@@ -400,6 +400,11 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         .await?;
     // (2.93.0) Mega-feeder interrogé chaque minute : état et programme du jour.
     sqlx::raw_sql(SOUPE_MEGAFEEDER_SQL).execute(pool).await?;
+    // (2.94.1) Lots de charcutiers importés à tort comme réformes.
+    let corriges = crate::economic_import::corriger_reformes_charcutiers(pool).await?;
+    if corriges > 0 {
+        tracing::info!(corriges, "apports de charcutiers remis hors réforme");
+    }
     // Départs de porcs prévus (voir /departs).
     sqlx::raw_sql(include_str!("../migrations/0025_depart_prevu.sql"))
         .execute(pool)

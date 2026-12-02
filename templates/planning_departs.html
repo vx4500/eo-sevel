@@ -6,17 +6,25 @@
 .pd-chiffres div{padding:10px 12px;border:1px solid #d5e2da;border-radius:10px;background:#fff}
 .pd-chiffres b{display:block;font-size:1.4rem;color:#173f32}
 .pd-chiffres small{color:var(--muted,#667)}
+.pd-viser{display:flex;gap:18px;flex-wrap:wrap;align-items:center;padding:14px 18px;border-radius:12px;background:#173f32;color:#fff;margin:10px 0 16px}
+.pd-viser b{font-size:2rem;line-height:1}
+.pd-viser small{display:block;opacity:.85}
 .pd-conseil{padding:10px 14px;border-radius:10px;font-weight:700;margin:6px 0}
 .pd-conseil.maintenant{background:#fff1e6;border-left:5px solid #c2620f;color:#7a3c06}
 .pd-conseil.attendre{background:#e6f4ec;border-left:5px solid #2f7a55;color:#1f5a3e}
-.pd-semaines td.meilleure{background:#e6f4ec;font-weight:700}
-.pd-lourds{color:#b42318;font-weight:700}
+.pd-semaines tr.zero td{color:#9aa39e}
+.pd-rouge{color:#b42318;font-weight:700}
 </style>
 <p><a href="/departs">← Départs prévus</a></p>
 <div class="pd-tete"><h1>📈 Planning des départs</h1></div>
-<p class="muted">Pour chaque bande en engraissement : poids carcasse estimé, porcs prêts, porcs qui deviennent trop lourds, et la semaine où l’envoi rapporte le plus (prix du porc et grille de poids, moins l’aliment d’une semaine de plus). Ce sont des <b>estimations</b> à partir de vos ventes passées : à confirmer par une pesée.</p>
+<p class="muted">Le poids à viser au tri, puis pour chaque bande en engraissement combien de porcs charger chaque semaine. Ce sont des <b>estimations</b> à partir de vos ventes passées : à confirmer par une pesée.</p>
 {% if ok %}<p class="card" style="border-left:4px solid #2f7a55">Repères enregistrés.</p>{% endif %}
 {% set p = planning %}
+<div class="pd-viser">
+  <div><small>Poids carcasse à viser au tri</small><b>{{ p.bas }} – {{ p.haut }} kg</b></div>
+  <div><small>Optimum</small><b>{{ p.optimum }} kg</b></div>
+  <div style="flex:1;min-width:220px"><small>Au prix de {{ p.prix }} €/kg et un aliment à {{ p.prix_aliment }} €/kg : dans cette plage, la marge par porc reste à moins de 2 € du maximum. Au-dessus de 103 kg, la grille commence à pénaliser.</small></div>
+</div>
 <section class="pd-bandes">
 {% for b in p.bandes %}
 <article class="card">
@@ -24,16 +32,17 @@
   <div class="pd-chiffres">
     <div><b>{{ b.presents }}</b><small>porcs présents{% if b.vendus %} ({{ b.vendus }} déjà vendus){% endif %}</small></div>
     <div><b>{{ b.poids }} kg</b><small>poids carcasse moyen estimé{% if b.depuis_depart %} des porcs restants (d’après le dernier départ){% endif %}</small></div>
-    <div><b>{{ b.prets }}</b><small>porcs dans la gamme ({{ p.gamme_min|int }} kg et plus)</small></div>
-    <div><b class="{% if b.lourds_s1 %}pd-lourds{% endif %}">{{ b.lourds_s1 }}</b><small>au-dessus de {{ p.gamme_max|int }} kg dans une semaine</small></div>
+    <div><b>{{ b.semaines[0].envoyer }}</b><small>porcs à charger cette semaine</small></div>
+    <div><b class="{% if b.semaines|length > 1 and b.semaines[1].lourds %}pd-rouge{% endif %}">{% if b.semaines|length > 1 %}{{ b.semaines[1].envoyer }}{% else %}0{% endif %}</b><small>la semaine suivante</small></div>
   </div>
-  {% if b.conseil_semaine == 0 %}<p class="pd-conseil maintenant">À envoyer maintenant : attendre une semaine de plus {% if b.gain_semaine < 0 %}fait perdre environ {{ (-b.gain_semaine)|round(2) }} € par porc{% else %}ne rapporte presque plus rien ({{ b.gain_semaine|round(2) }} € par porc){% endif %}. Commencez par les plus lourds.</p>
-  {% else %}<p class="pd-conseil attendre">Meilleur moment : semaine du {{ b.conseil_date|date_fr }} (poids moyen estimé {{ b.conseil_poids }} kg). Une semaine de plus rapporte encore environ {{ b.gain_semaine|round(2) }} € par porc{% if b.gain_total > 0 %}, soit environ {{ b.gain_total|int }} € pour la bande{% endif %}.</p>{% endif %}
+  {% if b.premiere == 0 %}<p class="pd-conseil maintenant">Cette semaine : chargez {{ b.semaines[0].envoyer }} porcs, ceux qui font {{ p.bas }} kg carcasse et plus (poids moyen envoyé estimé {{ b.semaines[0].poids_envoyes }} kg){% if b.semaines[0].lourds %}, dont {{ b.semaines[0].lourds }} déjà au-dessus de {{ p.gamme_max|int }} kg : ne les gardez pas{% endif %}.</p>
+  {% elif b.premiere is not none %}<p class="pd-conseil attendre">Pas encore : les premiers porcs atteignent la plage vers la semaine du {{ b.premiere_date|date_fr }} ({{ b.premiere_nb }} porcs).</p>
+  {% else %}<p class="pd-conseil attendre">Pas de porcs dans la plage d’ici 8 semaines.</p>{% endif %}
   <details><summary>Semaine par semaine</summary>
-  <div class="rust-scroll"><table class="pd-semaines"><thead><tr><th>Semaine du</th><th>Âge</th><th>Poids moyen</th><th>Dans la gamme</th><th>Trop légers</th><th>Trop lourds</th><th>Valeur d’un porc</th><th>Après aliment</th></tr></thead><tbody>
-  {% for s in b.semaines %}<tr><td{% if loop.index0 == b.conseil_semaine %} class="meilleure"{% endif %}>{{ s.date|date_fr }}{% if loop.index0 == b.conseil_semaine %} ★{% endif %}</td><td>{{ s.age }} j</td><td>{{ s.poids }} kg</td><td>{{ s.prets }}</td><td>{{ s.legers }}</td><td{% if s.lourds %} class="pd-lourds"{% endif %}>{{ s.lourds }}</td><td>{{ s.valeur|round(2) }} €</td><td>{{ s.net|round(2) }} €</td></tr>{% endfor %}
+  <div class="rust-scroll"><table class="pd-semaines"><thead><tr><th>Semaine du</th><th>Âge</th><th>Poids moyen de la bande</th><th>À charger</th><th>Poids moyen chargé</th><th>Dans la plage</th><th>Trop légers (&lt; {{ p.gamme_min|int }})</th><th>Trop lourds (≥ {{ p.gamme_max|int }})</th><th>Pénalités grille</th><th>Restent</th></tr></thead><tbody>
+  {% for s in b.semaines %}<tr{% if not s.envoyer %} class="zero"{% endif %}><td>{{ s.date|date_fr }}</td><td>{{ s.age }} j</td><td>{{ s.poids_moyen }} kg</td><td><b>{{ s.envoyer }}</b></td><td>{% if s.envoyer %}{{ s.poids_envoyes }} kg{% else %}—{% endif %}</td><td>{{ s.dans_plage }}</td><td{% if s.legers %} class="pd-rouge"{% endif %}>{{ s.legers }}</td><td{% if s.lourds %} class="pd-rouge"{% endif %}>{{ s.lourds }}</td><td>{% if s.penalites %}{{ s.penalites|int }} €{% else %}—{% endif %}</td><td>{{ s.restent }}</td></tr>{% endfor %}
   </tbody></table></div>
-  <p class="muted">« Après aliment » : valeur d’un porc moins l’aliment des semaines d’attente. ★ = la semaine qui rapporte le plus.</p></details>
+  <p class="muted">Chaque semaine, les porcs qui paraissent à {{ p.bas }} kg ou plus partent, avec une erreur de tri de ± {{ p.tri }} kg : quelques légers partent trop tôt, quelques lourds restent trop tard. Les autres prennent {{ (p.gain * 7)|round(1) }} kg par semaine.{% if b.restent_fin %} Il resterait {{ b.restent_fin }} porcs après 8 semaines.{% endif %}</p></details>
 </article>
 {% else %}
 <section class="card"><p>Aucune bande en engraissement avec des porcs présents (bandes de 110 à 300 jours, effectif connu par un inventaire).</p></section>
@@ -42,16 +51,17 @@
 
 <section class="card"><h2>D’où viennent les chiffres</h2>
 <ul>
-<li><b>Croissance</b> : {% if p.repere.bandes %}vos bandes terminées {{ p.repere.bandes|join(', ') }} ({{ p.repere.porcs }} porcs vendus) ont fait en moyenne <b>{{ p.repere.poids }} kg carcasse à {{ p.repere.age }} jours</b>{% else %}pas encore de bande terminée : repère type de {{ p.repere.poids }} kg à {{ p.repere.age }} jours{% endif %}, puis <b>+{{ p.gain }} kg carcasse par jour</b>. Dans une bande, les poids s’écartent d’environ {{ p.ecart }} kg autour de la moyenne. Après un départ, il ne reste que les plus légers.</li>
+<li><b>Croissance</b> : {% if p.repere.bandes %}vos bandes terminées {{ p.repere.bandes|join(', ') }} ({{ p.repere.porcs }} porcs vendus) ont fait en moyenne <b>{{ p.repere.poids }} kg carcasse à {{ p.repere.age }} jours</b>{% else %}pas encore de bande terminée : repère type de {{ p.repere.poids }} kg à {{ p.repere.age }} jours{% endif %}, puis <b>+{{ p.gain }} kg carcasse par jour</b>. Dans une bande, les poids s’écartent d’environ {{ p.ecart }} kg autour de la moyenne. Après un départ, on repart du poids de ce départ : il ne reste que les retardataires.</li>
 <li><b>Prix</b> : <b>{{ p.prix }} € le kg</b>{% if p.cours %} = cours de base Cooperl {{ p.cours }} €{% if p.cours_date %} ({{ p.cours_date|date_fr }}){% endif %}{% if p.plus_value %} + votre plus-value moyenne des 5 derniers départs {{ p.plus_value }} €{% endif %}{% endif %}.</li>
 <li><b>Grille de poids</b> (relevée sur un bon Cooperl) : gamme {{ p.gamme_min|int }} à {{ p.gamme_max|int }} kg ; moins 0,06 € sous 83 kg, 0,18 € sous 78, 0,33 € sous 73 ; moins 0,07 € de 103 à 106 kg, 0,12 € jusqu’à 110, 0,20 € jusqu’à 113, 0,33 € au-delà.</li>
-<li><b>Aliment</b> : {{ p.conso }} kg par porc et par jour, à {{ p.prix_aliment }} € le kg (vos livraisons de finition des 90 derniers jours), soit <b>{{ p.cout_semaine }} € par porc et par semaine</b>.</li>
+<li><b>Aliment</b> : {{ p.prix_aliment }} € le kg (vos livraisons de finition des 90 derniers jours), indice de consommation {{ p.ic }} à 90 kg carcasse, qui monte de 1 % par kg au-delà : une semaine de plus vers {{ p.optimum }} kg coûte environ <b>{{ p.cout_semaine }} €</b> d’aliment par porc.</li>
 </ul>
 {% if session.peut_modifier %}<form method="post" action="/departs/planning/reglages" class="rust-actions" style="flex-wrap:wrap;gap:10px;align-items:end"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
 <label>Gain carcasse (kg/jour)<input name="planning_gain_kg_jour" value="{{ p.gain }}" inputmode="decimal" style="width:90px"></label>
 <label>Écart des poids (kg)<input name="planning_ecart_kg" value="{{ p.ecart }}" inputmode="decimal" style="width:90px"></label>
-<label>Aliment (kg/porc/jour)<input name="planning_conso_kg_jour" value="{{ p.conso }}" inputmode="decimal" style="width:90px"></label>
+<label>Précision du tri (± kg)<input name="planning_tri_kg" value="{{ p.tri }}" inputmode="decimal" style="width:90px"></label>
+<label>Indice de consommation<input name="planning_ic" value="{{ p.ic }}" inputmode="decimal" style="width:90px"></label>
 <button class="ghost">Enregistrer</button></form>
-<p class="muted">0,62 kg carcasse par jour correspond à environ 810 g de croissance (poids vif) par jour. Après une pesée, ajustez ces repères pour coller à votre élevage.</p>{% endif %}
+<p class="muted">0,62 kg carcasse par jour correspond à environ 810 g de croissance (poids vif). Précision du tri : ± 6,5 kg pour un tri à l’œil, moins avec une bascule. Après une pesée, ajustez ces repères pour coller à votre élevage.</p>{% endif %}
 </section>
 {% endblock %}

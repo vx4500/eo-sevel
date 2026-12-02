@@ -863,11 +863,45 @@ fn parse_genetique(text: &str) -> Result<ImportDocument, String> {
 /// défaut il ne contient que des lignes TRUIE / VERRAT et aucun porc.
 fn is_apport_reforme(text: &str) -> bool {
     let upper = text.to_uppercase();
-    if upper.contains("HORS TAXES RÉFORMES") || upper.contains("HORS TAXES REFORMES") {
-        return true;
-    }
+    // Des lignes de porcs charcutiers (cœur de gamme, léger, lourd) : ce n'est
+    // pas une réforme, même si la facture porte une ligne de total « Hors
+    // taxes réformes » (2.94.1, apport du 25/11/2026 classé à tort).
     let porc = upper.lines().any(|l| l.contains(" PORC ") || l.contains("PORC (") || l.contains(" LOURD ") || l.contains(" LEGER "));
-    !porc && (upper.contains("TRUIE VIANDE") || upper.contains("VERRAT"))
+    if porc {
+        return false;
+    }
+    upper.contains("HORS TAXES RÉFORMES") || upper.contains("HORS TAXES REFORMES") || upper.contains("TRUIE VIANDE") || upper.contains("VERRAT")
+}
+
+/// (2.94.1) Lots de porcs charcutiers enregistrés à tort comme réformes :
+/// un lot avec un taux de muscle ou une plus-value technique est un lot de
+/// charcutiers (une truie de réforme n'en a pas). Rend le nombre d'apports
+/// corrigés.
+pub async fn corriger_reformes_charcutiers(pool: &sqlx::SqlitePool) -> Result<u64, sqlx::Error> {
+    let lignes: Vec<(i64, String)> = sqlx::query_as("SELECT id, lots_json FROM venteapport WHERE lots_json LIKE '%\"reforme\":true%'")
+        .fetch_all(pool)
+        .await?;
+    let mut corriges = 0;
+    for (id, texte) in lignes {
+        let Ok(mut lots) = serde_json::from_str::<Vec<serde_json::Value>>(&texte) else { continue };
+        let mut change = false;
+        for lot in &mut lots {
+            let charcutier = !lot["muscle_lot"].is_null() || !lot["muscle_gamme"].is_null() || !lot["value_technique"].is_null();
+            if lot["reforme"] == true && charcutier {
+                lot["reforme"] = serde_json::json!(false);
+                change = true;
+            }
+        }
+        if change {
+            sqlx::query("UPDATE venteapport SET lots_json=? WHERE id=?")
+                .bind(serde_json::Value::Array(lots).to_string())
+                .bind(id)
+                .execute(pool)
+                .await?;
+            corriges += 1;
+        }
+    }
+    Ok(corriges)
 }
 
 /// Vrai si les lots enregistrés d'un apport sont des réformes.
@@ -1863,6 +1897,27 @@ mod tests {
         assert_eq!(import_test_detail(vente, "frappe"), Some("DA9"));
         assert_eq!(vente.amount, Some(212.38));
         assert!(is_apport_reforme(text));
+    }
+
+    #[test]
+    fn facture_avec_total_reformes_mais_des_porcs_n_est_pas_une_reforme() {
+        let text = "Bon n° 26711\n35 PORC (COEUR DE GAMME) 2 DA914 3221,500 1,486 4.785,29\nTotal bon..... 3221,500 4.785,29\nHORS TAXES CHARCUTIERS 4.785,29\nHORS TAXES RÉFORMES 0,00";
+        assert!(!is_apport_reforme(text));
+        assert!(is_apport_reforme("Bon n° 25809\n3 TRUIE VIANDE 2 DA9 308,000 0,690 212,38\nHORS TAXES RÉFORMES 212,38"));
+    }
+
+    #[tokio::test]
+    async fn les_lots_de_charcutiers_classes_en_reforme_sont_corriges() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE venteapport(id INTEGER PRIMARY KEY, lots_json TEXT); \
+            INSERT INTO venteapport VALUES(1,'[{\"bon\":\"26711\",\"nb_porcs\":35,\"muscle_lot\":62.5,\"reforme\":true}]'),\
+            (2,'[{\"bon\":\"25809\",\"nb_porcs\":3,\"muscle_lot\":null,\"value_technique\":null,\"reforme\":true}]');")
+            .execute(&pool).await.unwrap();
+        assert_eq!(corriger_reformes_charcutiers(&pool).await.unwrap(), 1);
+        let lots: Vec<String> = sqlx::query_scalar("SELECT lots_json FROM venteapport ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert!(!lots_reforme(&lots[0]), "{}", lots[0]);
+        assert!(lots_reforme(&lots[1]), "les vraies réformes restent");
+        assert_eq!(corriger_reformes_charcutiers(&pool).await.unwrap(), 0, "rien à refaire");
     }
 
     #[test]

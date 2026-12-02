@@ -1,14 +1,19 @@
-//! Planning des départs (/departs/planning) : pour chaque bande en
-//! engraissement, poids carcasse estimé semaine par semaine, porcs prêts,
-//! porcs qui deviennent trop lourds, et la semaine où l'envoi rapporte le
-//! plus (prix du porc et grille de poids, moins l'aliment d'une semaine de
-//! plus). Aucun capteur : tout part des ventes déjà enregistrées.
+//! Planning des départs (/departs/planning) : le poids carcasse à viser au
+//! tri, puis pour chaque bande en engraissement combien de porcs charger
+//! chaque semaine. Aucun capteur : tout part des ventes déjà enregistrées.
 //!
-//! Croissance : les bandes terminées donnent le poids carcasse moyen à l'âge
-//! moyen de départ (repère de l'élevage), puis + `gain` kg carcasse par jour.
-//! Dans une bande, les poids suivent une loi normale d'écart-type `ecart`.
-//! Après des départs, il ne reste que les retardataires : on repart du poids
-//! moyen du dernier départ de la bande, moins un peu plus d'un demi-écart.
+//! Poids à viser : un jour de plus rapporte `gain` kg carcasse payés au prix
+//! de la grille, et coûte l'aliment de ce jour (indice de consommation qui
+//! monte avec le poids). L'optimum est le poids où la marge est la plus haute,
+//! la plage à viser couvre les poids à moins de 2 € de cet optimum.
+//!
+//! Départs : chaque porc de la bande est simulé (poids répartis en loi normale
+//! d'écart-type `ecart` autour du poids moyen estimé). Chaque semaine, les
+//! porcs qui paraissent au-dessus du bas de la plage partent, avec une erreur
+//! de tri de ± `tri` kg ; les autres grossissent d'une semaine.
+//! Poids moyen : repère des dernières bandes terminées (poids moyen à l'âge
+//! moyen de départ), ou dernier départ de la bande moins un peu plus d'un
+//! demi-écart (il ne reste que les retardataires).
 
 use super::*;
 
@@ -27,19 +32,21 @@ const GRILLE: &[(f64, f64)] = &[
 /// Gamme de poids Cooperl (PBE) : 83 à 105 kg chaud.
 const GAMME_MIN: f64 = 83.0;
 const GAMME_MAX: f64 = 105.0;
+/// Rendement carcasse (poids chaud / poids vif).
+const RENDEMENT: f64 = 0.765;
 /// Repères par défaut, modifiables sur la page.
 const GAIN_DEFAUT: f64 = 0.62;
 const ECART_DEFAUT: f64 = 9.0;
-const CONSO_DEFAUT: f64 = 2.7;
+const TRI_DEFAUT: f64 = 6.5;
+const IC_DEFAUT: f64 = 2.9;
 /// Semaines simulées.
 const SEMAINES: i64 = 8;
+/// Après un départ, les porcs restants pèsent en moyenne un peu plus d'un
+/// demi-écart de moins que ceux qui sont partis.
+const RETARD_RESTANTS: f64 = 0.6;
 
 fn penalite(poids: f64) -> f64 {
     GRILLE.iter().find(|(borne, _)| poids < *borne).map_or(-0.33, |(_, p)| *p)
-}
-
-fn densite(x: f64) -> f64 {
-    (-0.5 * x * x).exp() / (2.0 * std::f64::consts::PI).sqrt()
 }
 
 /// Fonction de répartition de la loi normale (Abramowitz et Stegun 7.1.26).
@@ -50,33 +57,49 @@ fn repartition(x: f64) -> f64 {
     if x >= 0.0 { 0.5 * (1.0 + erf) } else { 0.5 * (1.0 - erf) }
 }
 
-#[cfg(test)]
 fn quantile(p: f64) -> f64 {
     let (mut bas, mut haut) = (-8.0, 8.0);
-    for _ in 0..80 {
+    for _ in 0..60 {
         let milieu = (bas + haut) / 2.0;
         if repartition(milieu) < p { bas = milieu } else { haut = milieu }
     }
     (bas + haut) / 2.0
 }
 
-/// Après un départ, les porcs restants pèsent en moyenne un peu plus d'un
-/// demi-écart de moins que ceux qui sont partis.
-const RETARD_RESTANTS: f64 = 0.6;
+/// Indice de consommation au poids carcasse `poids` : il monte avec le poids
+/// (+1 % par kg au-dessus de 90 kg).
+fn ic(base: f64, poids: f64) -> f64 {
+    base * (1.0 + 0.01 * (poids - 90.0)).max(0.8)
+}
 
-/// Valeur moyenne d'un porc envoyé (€), parts légers / gamme / lourds.
-fn valeur(moyenne: f64, ecart: f64, prix: f64) -> (f64, f64, f64) {
-    let pas = 0.5;
-    let mut v = 0.0;
-    let mut x = moyenne - 4.0 * ecart;
-    while x <= moyenne + 4.0 * ecart {
-        let p = densite((x - moyenne) / ecart) / ecart * pas;
-        v += p * x.max(0.0) * (prix + penalite(x));
-        x += pas;
+/// Aliment (€) pour faire prendre 1 kg carcasse à un porc de `poids` kg.
+fn aliment_par_kg(base_ic: f64, poids: f64, prix_aliment: f64) -> f64 {
+    ic(base_ic, poids) / RENDEMENT * prix_aliment
+}
+
+/// Écart de marge toléré autour de l'optimum pour la plage à viser (€/porc).
+const TOLERANCE_PLAGE: f64 = 2.0;
+
+/// Poids à viser : (optimum, bas de plage, haut de plage).
+fn poids_a_viser(prix: f64, prix_aliment: f64, base_ic: f64) -> (f64, f64, f64) {
+    let mut marges = Vec::new();
+    let mut aliment = 0.0;
+    for dixieme in 750..=1200 {
+        let w = f64::from(dixieme) / 10.0;
+        marges.push((w, w * (prix + penalite(w)) - aliment));
+        aliment += aliment_par_kg(base_ic, w, prix_aliment) * 0.1;
     }
-    let legers = repartition((GAMME_MIN - moyenne) / ecart);
-    let lourds = 1.0 - repartition((GAMME_MAX - moyenne) / ecart);
-    (v, legers, lourds)
+    let meilleur = marges.iter().copied().fold((75.0, f64::MIN), |m, x| if x.1 > m.1 { x } else { m });
+    let proches: Vec<f64> = marges.iter().filter(|x| x.1 >= meilleur.1 - TOLERANCE_PLAGE).map(|x| x.0).collect();
+    let bas = proches.iter().copied().fold(f64::MAX, f64::min);
+    let haut = proches.iter().copied().fold(f64::MIN, f64::max);
+    ((meilleur.0 * 10.0).round() / 10.0, (bas * 2.0).round() / 2.0, (haut * 2.0).round() / 2.0)
+}
+
+/// Erreur de tri du porc n° `i` : suite régulière de la loi normale, mélangée.
+fn erreur_tri(i: usize, n: usize, tri: f64) -> f64 {
+    let u = ((i as f64 * 0.618_033_988_75 + 0.5 / n as f64) % 1.0).clamp(0.001, 0.999);
+    tri / 2.0 * quantile(u)
 }
 
 async fn reglage(pool: &SqlitePool, cle: &str, defaut: f64) -> f64 {
@@ -92,15 +115,21 @@ async fn reglage(pool: &SqlitePool, cle: &str, defaut: f64) -> f64 {
         .unwrap_or(defaut)
 }
 
-/// Ventes de porcs charcutiers (hors réformes) d'une bande ou de toutes.
+/// Ventes de porcs charcutiers (hors réformes).
 const VENTES: &str = "SELECT b.code, julianday(v.date)-julianday(b.date_mb) AS age, v.nb_porcs, v.poids_moyen, b.active \
     FROM venteapport v JOIN bande b ON b.id=v.bande_id \
     WHERE v.nb_porcs>=10 AND v.poids_moyen>0 AND b.date_mb IS NOT NULL AND COALESCE(v.lots_json,'') NOT LIKE '%\"reforme\":true%'";
 
+fn arrondi(x: f64, n: i32) -> f64 {
+    let f = 10_f64.powi(n);
+    (x * f).round() / f
+}
+
 pub(super) async fn calculer(pool: &SqlitePool, aujourdhui: chrono::NaiveDate) -> AppResult<Value> {
     let gain = reglage(pool, "planning_gain_kg_jour", GAIN_DEFAUT).await;
     let ecart = reglage(pool, "planning_ecart_kg", ECART_DEFAUT).await;
-    let conso = reglage(pool, "planning_conso_kg_jour", CONSO_DEFAUT).await;
+    let tri = reglage(pool, "planning_tri_kg", TRI_DEFAUT).await;
+    let base_ic = reglage(pool, "planning_ic", IC_DEFAUT).await;
     // Repère de croissance : les 6 dernières bandes terminées, sinon toutes.
     let ventes: Vec<(String, f64, i64, f64, i64)> = sqlx::query_as(VENTES).fetch_all(pool).await?;
     let recentes: Vec<String> = sqlx::query_scalar(
@@ -148,7 +177,8 @@ pub(super) async fn calculer(pool: &SqlitePool, aujourdhui: chrono::NaiveDate) -
     .flatten()
     .filter(|p| *p > 0.05 && *p < 2.0)
     .unwrap_or(0.30);
-    let cout_semaine = conso * 7.0 * prix_aliment;
+    let (optimum, bas, haut) = poids_a_viser(prix, prix_aliment, base_ic);
+    let cout_semaine = gain * 7.0 * aliment_par_kg(base_ic, optimum, prix_aliment);
 
     let lignes: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT id, code, date_mb, engraisseur_id FROM bande WHERE active=1 AND date_mb IS NOT NULL \
@@ -165,49 +195,59 @@ pub(super) async fn calculer(pool: &SqlitePool, aujourdhui: chrono::NaiveDate) -
             continue;
         }
         let vendus: i64 = ventes.iter().filter(|v| v.0 == code).map(|v| v.2).sum();
-        // Dernier départ de la bande : (âge, poids moyen).
         let dernier = ventes.iter().filter(|v| v.0 == code).max_by(|a, b| a.1.total_cmp(&b.1)).map(|v| (v.1, v.3));
+        let age0 = (aujourdhui - naissance).num_days() as f64;
+        let (moyenne, ec) = match dernier {
+            Some((age_depart, poids_depart)) => (poids_depart - RETARD_RESTANTS * ecart + gain * (age0 - age_depart), ecart * 0.8),
+            None => (poids_ref + gain * (age0 - age_ref), ecart),
+        };
+        // Un porc simulé par porc présent, poids répartis sur la loi normale.
+        let n = presents as usize;
+        let mut porcs: Vec<(f64, f64)> = (0..n)
+            .map(|i| (moyenne + ec * quantile((i as f64 + 0.5) / n as f64), erreur_tri(i, n, tri)))
+            .collect();
         let mut semaines = Vec::new();
-        let mut meilleure = (0_i64, f64::MIN);
+        let mut premiere: Option<usize> = None;
         for k in 0..=SEMAINES {
             let jour = aujourdhui + chrono::Duration::days(7 * k);
-            let age = (jour - naissance).num_days() as f64;
-            let (moyenne, ec) = match dernier {
-                Some((age_depart, poids_depart)) => (poids_depart - RETARD_RESTANTS * ecart + gain * (age - age_depart), ecart * 0.8),
-                None => (poids_ref + gain * (age - age_ref), ecart),
-            };
-            let (v, legers, lourds) = valeur(moyenne, ec, prix);
-            let net = v - cout_semaine * k as f64;
-            if net > meilleure.1 + 0.005 {
-                meilleure = (k, net);
+            let moyenne_avant = if porcs.is_empty() { 0.0 } else { porcs.iter().map(|p| p.0).sum::<f64>() / porcs.len() as f64 };
+            let (partent, restent): (Vec<(f64, f64)>, Vec<(f64, f64)>) = porcs.iter().partition(|p| p.0 + p.1 >= bas);
+            let nb = partent.len();
+            let poids_envoyes = if nb > 0 { partent.iter().map(|p| p.0).sum::<f64>() / nb as f64 } else { 0.0 };
+            let legers = partent.iter().filter(|p| p.0 < GAMME_MIN).count();
+            let lourds = partent.iter().filter(|p| p.0 >= GAMME_MAX).count();
+            let dans_plage = partent.iter().filter(|p| p.0 >= bas && p.0 <= haut).count();
+            let penalites: f64 = partent.iter().map(|p| p.0 * penalite(p.0)).sum();
+            if nb > 0 && premiere.is_none() {
+                premiere = Some(k as usize);
             }
             semaines.push(json!({
-                "date": jour.to_string(), "age": age as i64, "poids": (moyenne * 10.0).round() / 10.0,
-                "prets": ((1.0 - legers) * presents as f64).round() as i64,
-                "lourds": (lourds * presents as f64).round() as i64,
-                "legers": (legers * presents as f64).round() as i64,
-                "valeur": (v * 100.0).round() / 100.0, "net": (net * 100.0).round() / 100.0,
+                "date": jour.to_string(), "age": (age0 as i64) + 7 * k, "poids_moyen": arrondi(moyenne_avant, 1),
+                "envoyer": nb, "poids_envoyes": arrondi(poids_envoyes, 1), "dans_plage": dans_plage,
+                "legers": legers, "lourds": lourds, "penalites": arrondi(penalites, 0), "restent": restent.len(),
             }));
+            porcs = restent.into_iter().map(|(w, e)| (w + 7.0 * gain, e)).collect();
+            if porcs.is_empty() {
+                break;
+            }
         }
-        let gain_semaine = semaines[1]["net"].as_f64().unwrap_or(0.0) - semaines[0]["net"].as_f64().unwrap_or(0.0);
-        let conseil = &semaines[meilleure.0 as usize];
         bandes.push(json!({
-            "code": code, "id": id, "age": semaines[0]["age"], "presents": presents, "vendus": vendus,
+            "code": code, "id": id, "age": age0 as i64, "presents": presents, "vendus": vendus,
             "dehors": engraisseur.is_some(), "depuis_depart": dernier.is_some(),
-            "poids": semaines[0]["poids"], "prets": semaines[0]["prets"], "lourds_s1": semaines[1]["lourds"],
-            "conseil_semaine": meilleure.0, "conseil_date": conseil["date"], "conseil_poids": conseil["poids"],
-            "gain_semaine": (gain_semaine * 100.0).round() / 100.0,
-            "gain_total": ((gain_semaine * presents as f64) / 10.0).round() * 10.0,
-            "semaines": semaines,
+            "poids": arrondi(moyenne, 1),
+            "premiere": premiere, "premiere_date": premiere.map(|k| semaines[k]["date"].clone()),
+            "premiere_nb": premiere.map(|k| semaines[k]["envoyer"].clone()),
+            "semaines": semaines, "restent_fin": porcs.len(),
         }));
     }
     Ok(json!({
         "bandes": bandes,
-        "repere": {"age": age_ref.round() as i64, "poids": (poids_ref * 10.0).round() / 10.0, "bandes": bandes_ref, "porcs": porcs_ref},
-        "gain": gain, "ecart": ecart, "conso": conso,
-        "prix": (prix * 1000.0).round() / 1000.0, "cours": cours.as_ref().map(|c| c.0), "cours_date": cours.map(|c| c.1),
-        "plus_value": plus_value.map(|p| (p * 1000.0).round() / 1000.0),
-        "prix_aliment": (prix_aliment * 1000.0).round() / 1000.0, "cout_semaine": (cout_semaine * 100.0).round() / 100.0,
+        "repere": {"age": age_ref.round() as i64, "poids": arrondi(poids_ref, 1), "bandes": bandes_ref, "porcs": porcs_ref},
+        "gain": gain, "ecart": ecart, "tri": tri, "ic": base_ic,
+        "optimum": optimum, "bas": bas, "haut": haut,
+        "prix": arrondi(prix, 3), "cours": cours.as_ref().map(|c| c.0), "cours_date": cours.map(|c| c.1),
+        "plus_value": plus_value.map(|p| arrondi(p, 3)),
+        "prix_aliment": arrondi(prix_aliment, 3), "cout_semaine": arrondi(cout_semaine, 2),
         "gamme_min": GAMME_MIN, "gamme_max": GAMME_MAX,
     }))
 }
@@ -223,7 +263,7 @@ pub(super) async fn page(
     render(&state, "planning_departs.html", Value::Object(ctx))
 }
 
-/// Repères de croissance et de consommation, réglables par l'éleveur.
+/// Repères de croissance, de tri et de consommation, réglables par l'éleveur.
 pub(super) async fn reglages(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
@@ -231,7 +271,7 @@ pub(super) async fn reglages(
 ) -> AppResult<Response> {
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
-    for (cle, min, max) in [("planning_gain_kg_jour", 0.3, 1.2), ("planning_ecart_kg", 3.0, 20.0), ("planning_conso_kg_jour", 1.0, 5.0)] {
+    for (cle, min, max) in [("planning_gain_kg_jour", 0.3, 1.2), ("planning_ecart_kg", 3.0, 20.0), ("planning_tri_kg", 1.0, 20.0), ("planning_ic", 2.0, 4.5)] {
         let Some(texte) = form_text(&form, cle) else { continue };
         let v = texte
             .replace(',', ".")
@@ -265,15 +305,24 @@ mod tests {
     }
 
     #[test]
-    fn loi_normale_et_grille() {
+    fn loi_normale_grille_et_poids_a_viser() {
         assert!((repartition(0.0) - 0.5).abs() < 1e-6);
         assert!((repartition(1.96) - 0.975).abs() < 1e-3);
         assert!((quantile(0.975) - 1.96).abs() < 1e-2);
         assert_eq!(penalite(90.0), 0.0);
         assert_eq!(penalite(80.0), -0.06);
         assert_eq!(penalite(107.0), -0.12);
-        // Une bande centrée à 94 kg vaut plus qu'une bande à 78 kg.
-        assert!(valeur(94.0, 9.0, 1.6).0 > valeur(78.0, 9.0, 1.6).0 * 1.15);
+        // Porc à 1,61 €, aliment à 0,30 € : l'optimum est juste sous 103 kg,
+        // où la grille commence à pénaliser.
+        let (optimum, bas, haut) = poids_a_viser(1.61, 0.30, 2.9);
+        assert!((99.0..103.0).contains(&optimum), "{optimum}");
+        assert!(bas < optimum && haut >= optimum && haut <= 103.0, "{bas} {haut}");
+        // Aliment très cher : on vise plus léger.
+        let (cher, _, _) = poids_a_viser(1.61, 0.60, 2.9);
+        assert!(cher < optimum, "{cher} < {optimum}");
+        // L'erreur de tri est centrée.
+        let moyenne: f64 = (0..200).map(|i| erreur_tri(i, 200, 6.5)).sum::<f64>() / 200.0;
+        assert!(moyenne.abs() < 0.3);
     }
 
     #[tokio::test]
@@ -292,7 +341,6 @@ mod tests {
         .await
         .unwrap();
         let p = calculer(pool, chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap()).await.unwrap();
-        // Repère : 89 kg à 195 jours (bande terminée B-OLD).
         assert_eq!(p["repere"]["poids"], 89.0);
         assert_eq!(p["repere"]["age"], 195);
         assert_eq!(p["prix"], 1.61, "cours 1,32 + plus-value 0,29");
@@ -301,11 +349,17 @@ mod tests {
         assert_eq!(bandes.len(), 1, "la bande jeune n'est pas encore en finition : {bandes:?}");
         let b = &bandes[0];
         assert_eq!(b["code"], "B-FIN");
-        assert_eq!(b["presents"], 250);
-        // 196 jours : environ 89,6 kg, la plupart dans la gamme.
         assert!((b["poids"].as_f64().unwrap() - 89.6).abs() < 0.3, "{b}");
-        assert!(b["prets"].as_i64().unwrap() > 180);
-        assert_eq!(b["semaines"].as_array().unwrap().len(), 9);
+        // Tous les porcs partent une fois et une seule sur les semaines simulées.
+        let semaines = b["semaines"].as_array().unwrap();
+        let envoyes: i64 = semaines.iter().map(|s| s["envoyer"].as_i64().unwrap()).sum();
+        assert_eq!(envoyes + b["restent_fin"].as_i64().unwrap(), 250);
+        // Les porcs envoyés pèsent autour de la plage à viser.
+        let bas = p["bas"].as_f64().unwrap();
+        for s in semaines.iter().filter(|s| s["envoyer"].as_i64().unwrap() > 20) {
+            let w = s["poids_envoyes"].as_f64().unwrap();
+            assert!(w > bas - 2.0 && w < 110.0, "{s}");
+        }
         // Après un départ (90 kg le 25/11 à 189 jours), on repart de ce poids.
         sqlx::query("INSERT INTO venteapport(id,date,bande_id,nb_porcs,poids_moyen,plus_value) VALUES(3,'2026-11-25',51,60,90.0,0.29)").execute(pool).await.unwrap();
         let p = calculer(pool, chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap()).await.unwrap();
