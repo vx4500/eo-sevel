@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.97.0** — Ventilation des factures : site de livraison, jours de consommation, stade des produits véto, affectation automatique conservée.
+Version actuelle : **2.98.0** — Couper une alarme de 24 h à 1 semaine, depuis le plan ou la page Ambiance.
 
+
+Version Rust 2.98.0 : alarmes coupées — migration 0036_alerte_sourdine (table alerte_sourdine(salle_id 0 = sans salle, type, libelle, jusqu_a UTC, par), déclencheur AFTER INSERT sur ambiance_alerte : alarme née acquittée tant qu’une coupure active vise sa salle et son type, pour tous les programmes). Routes POST /ambiance/alerte/{id}/couper (heures 24/48/72/168, acquitte aussi les ouvertes ; json=1 → réponse JSON) et /ambiance/sourdine/reactiver. Page Ambiance : bouton Couper, cadre « Alarmes coupées ». Plan : alertes de salle avec id/salle_id/coupee_jusqu_a, une alarme coupée ne clignote plus, panneau salle et capteur Zigbee avec Couper / Réactiver.
 
 Version Rust 2.97.0 : affectation — bandes_pour_facture (règles communes import et refresh : aliment sans site ou stade inconnu → aucune ; cycle_present ; repli nearest_band), cycle_present vérifie le stade à date + JOURS_CONSOMMATION (3 j), stade « truies » (-gestation..sevrage), veto_stage(produit) (truies / sous_mere / ps / tous). achatveto.stade (TEXT NOT NULL DEFAULT 'tous', créée par economic_import::classer_rubriques_veto ; refresh l’utilise si la colonne existe). Aperçu d’import : propositions sur le site suggéré (ou l’unique site), menu « Pour qui » (stade_veto_N), champ caché propositions_ligne_N ; à la confirmation, bandes cochées identiques aux propositions → pas de verrou manuel, l’affectation reste automatique.
 

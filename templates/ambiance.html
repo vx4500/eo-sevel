@@ -55,8 +55,13 @@
 
 {% if alertes %}
 <section class="card"><h2>Alertes en cours</h2><div class="rust-scroll"><table><tr><th>Salle</th><th>Depuis</th><th>Message</th><th></th></tr>
-{% for a in alertes %}<tr><td>{{ a.salle or '—' }}</td><td>{{ a.debut }}</td><td>{% if a.gravite == 'critique' %}<b class="danger">{{ a.message }}</b>{% else %}{{ a.message }}{% endif %}</td><td>{% if session.peut_modifier %}<form method="post" action="/ambiance/alerte/{{ a.id }}/acquitter"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Vu</button></form>{% endif %}</td></tr>{% endfor %}
-</table></div><p class="muted">Acquitter une alerte ne la corrige pas : elle reste ouverte tant que la cause dure, et se referme d'elle-même au retour à la normale.</p></section>
+{% for a in alertes %}<tr><td>{{ a.salle or '—' }}</td><td>{{ a.debut }}</td><td>{% if a.coupee_jusqu_a %}<span class="muted">{{ a.message }}</span>{% elif a.gravite == 'critique' %}<b class="danger">{{ a.message }}</b>{% else %}{{ a.message }}{% endif %}</td><td>{% if a.coupee_jusqu_a %}<span class="muted">Coupée jusqu'au {{ a.coupee_jusqu_a }}</span>{% elif session.peut_modifier %}<div class="alerte-actions">{% if not a.acquittee %}<form method="post" action="/ambiance/alerte/{{ a.id }}/acquitter"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Vu</button></form>{% endif %}<form method="post" action="/ambiance/alerte/{{ a.id }}/couper"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><select name="heures" aria-label="Durée de la coupure"><option value="24">24 h</option><option value="48">2 jours</option><option value="72">3 jours</option><option value="168">1 semaine</option></select> <button class="ghost">Couper</button></form></div>{% endif %}</td></tr>{% endfor %}
+</table></div><p class="muted">« Vu » acquitte l'alerte sans la corriger : elle reste ouverte tant que la cause dure, et se referme d'elle-même au retour à la normale. « Couper » fait taire cette alarme pendant la durée choisie : plus de SMS ni de ligne au rapport, même si elle revient.</p></section>
+{% endif %}
+{% if sourdines %}
+<section class="card"><h2>Alarmes coupées</h2><div class="rust-scroll"><table><tr><th>Salle</th><th>Alarme</th><th>Coupée jusqu'au</th><th></th></tr>
+{% for z in sourdines %}<tr><td>{{ z.salle or '—' }}</td><td>{{ z.libelle }}</td><td>{{ z.jusqu_a }}</td><td>{% if session.peut_modifier %}<form method="post" action="/ambiance/sourdine/reactiver"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="salle_id" value="{{ z.salle_id }}"><input type="hidden" name="type" value="{{ z.type }}"><button class="ghost">Réactiver</button></form>{% endif %}</td></tr>{% endfor %}
+</table></div></section>
 {% endif %}
 
 <section class="card"><h2>Éclairage</h2>

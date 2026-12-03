@@ -295,6 +295,8 @@ pub fn router(state: AppState) -> Router {
             get(ambiance::historique_page),
         )
         .route("/ambiance/alerte/{id}/acquitter", post(ambiance::acquitter))
+        .route("/ambiance/alerte/{id}/couper", post(ambiance::couper_alerte))
+        .route("/ambiance/sourdine/reactiver", post(ambiance::reactiver_alerte))
         .route(
             "/ambiance/comportement",
             get(ambiance::comportement_rapport),

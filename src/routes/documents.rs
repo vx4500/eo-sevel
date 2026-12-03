@@ -207,7 +207,7 @@ pub(crate) mod tests {
         // Ambiance et plan du site : le tableau de bord affiche désormais un
         // aperçu du plan, donc ces tables doivent exister même dans ce
         // fixture minimal.
-        sqlx::raw_sql(include_str!("../../migrations/0005_ambiance.sql"))
+        sqlx::raw_sql(concat!(include_str!("../../migrations/0005_ambiance.sql"), include_str!("../../migrations/0036_alerte_sourdine.sql")))
             .execute(&pool)
             .await
             .unwrap();

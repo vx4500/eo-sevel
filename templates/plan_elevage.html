@@ -218,6 +218,22 @@
   function programme(id){ return etat.programmes.find(function(p){ return p.id == id; }); }
   function mode(s){ return MODES[s && s.mode] || ['·', s && s.mode ? s.mode : 'Non régulée']; }
   // « critique » → rouge clignotant, sinon orange clignotant.
+  // Une alarme coupée (24 h à 1 semaine, voir /ambiance) ne clignote plus.
+  function actives(alertes){ return (alertes || []).filter(function(a){ return !a.coupee_jusqu_a; }); }
+  // Alarmes d'un panneau, chacune avec « Couper » (ou « Réactiver » si coupée).
+  function blocAlertes(alertes){
+    var h = '';
+    (alertes || []).forEach(function(a){
+      if (a.coupee_jusqu_a) {
+        h += '<p class="plan-message muted">🔕 ' + esc(a.message) + ' — coupée jusqu\'au ' + esc(a.coupee_jusqu_a) +
+          (modifier ? ' <button type="button" class="ghost" data-reactiver="' + a.salle_id + '" data-type="' + esc(a.type) + '">Réactiver</button>' : '') + '</p>';
+      } else {
+        h += '<p class="plan-message erreur">⚠️ ' + esc(a.message) + '</p>';
+        if (modifier && a.id) h += '<div class="boutons plan-couper"><select data-duree="' + a.id + '" aria-label="Durée de la coupure"><option value="24">24 h</option><option value="48">2 jours</option><option value="72">3 jours</option><option value="168">1 semaine</option></select><button type="button" data-couper="' + a.id + '">🔕 Couper l\'alarme</button></div>';
+      }
+    });
+    return h;
+  }
   function niveauAlerte(alertes){
     return alertes.some(function(a){ return a.gravite == 'critique'; }) ? 'alerte alerte-rouge' : 'alerte alerte-orange';
   }
@@ -229,7 +245,7 @@
   }
   function classe(s){
     if (!s) return 'neutre';
-    if (s.alertes && s.alertes.length) return niveauAlerte(s.alertes);
+    if (actives(s.alertes).length) return niveauAlerte(actives(s.alertes));
     if (s.t == null && s.ventil == null) return 'neutre';
     return s.mesure_agee ? 'agee' : '';
   }
@@ -346,7 +362,7 @@
       else if (r.type == 'case' || r.type == 'camera' || r.type == 'note') {}
       else if (r.type == 'compteur') { var k = compteur(r.libelle); cl += !k || k.age_s == null || k.age_s > 900 ? ' agee' : ''; }
       else if (r.type == 'zigbee') {
-        var z = zig(r.libelle), az = alertesZigbee(r.libelle);
+        var z = zig(r.libelle), az = actives(alertesZigbee(r.libelle));
         cl += az.length ? ' ' + niveauAlerte(az) : (!z || z.age_s > 3600 ? ' agee' : '');
       }
       else if (r.type == 'relais') { var q = relais(r.ref_id); cl += q && q.valeur > 0 ? ' lampe-on' : ' neutre'; }
@@ -501,7 +517,7 @@
     }
     if (r.type == 'zigbee') {
       var z = zig(r.libelle); if (!z) { fermer(); return; }
-      h = '<h2>📡 ' + esc(z.nom) + '</h2><p>' + zigTexte(z) + '</p><p class="muted">Dernière valeur il y a ' + Math.round((z.age_s || 0) / 60) + ' min</p><p><a href="/ambiance/zigbee">Réseau Zigbee</a></p>';
+      h = '<h2>📡 ' + esc(z.nom) + '</h2><p>' + zigTexte(z) + '</p><p class="muted">Dernière valeur il y a ' + Math.round((z.age_s || 0) / 60) + ' min</p>' + blocAlertes(alertesZigbee(r.libelle)) + '<p id="plan-message" class="plan-message"></p><p><a href="/ambiance/zigbee">Réseau Zigbee</a></p>';
       corps.innerHTML = h; panneau.classList.add('ouvert'); ouvert = r; histo(r, ancienHisto); return;
     }
     if (r.type == 'relais') {
@@ -524,7 +540,7 @@
       h += '<p>' + m[0] + ' ' + esc(m[1]) + (s.consigne != null ? ' — consigne appliquée ' + nb(s.consigne, 1) + ' °C' : '') +
         (s.mesure_age_texte ? ' <span class="muted">(mesure ' + esc(s.mesure_age_texte) + ')</span>' : '') + '</p>';
       if (s.message) h += '<p class="muted">' + esc(s.message) + '</p>';
-      (s.alertes || []).forEach(function(a){ h += '<p class="plan-message erreur">⚠️ ' + esc(a.message) + '</p>'; });
+      h += blocAlertes(s.alertes);
       if (!s.configuree) {
         h += '<p class="muted">Salle pas encore raccordée à la régulation.</p>';
       } else if (modifier) {
@@ -679,6 +695,17 @@
       b.disabled = true;
       poster('/ambiance/eclairage/' + ouvert.ref_id + '/forcer', {etat: b.dataset.ecl, duree_min: 60})
         .then(function(){ message('Envoyé — appliqué dans les 30 secondes'); setTimeout(charger, 1500); })
+        .catch(function(e){ message(e.message, true); }).finally(function(){ b.disabled = false; });
+    } else if (b.dataset.couper) {
+      var choix = panneau.querySelector('select[data-duree="' + b.dataset.couper + '"]');
+      b.disabled = true;
+      poster('/ambiance/alerte/' + b.dataset.couper + '/couper', {heures: choix ? choix.value : 24, json: 1})
+        .then(function(j){ message('Alarme coupée pour ' + (j.duree || '24 h') + ' : plus de SMS'); return charger(); })
+        .catch(function(e){ message(e.message, true); }).finally(function(){ b.disabled = false; });
+    } else if (b.dataset.reactiver != null) {
+      b.disabled = true;
+      poster('/ambiance/sourdine/reactiver', {salle_id: b.dataset.reactiver, type: b.dataset.type, json: 1})
+        .then(function(){ message('Alarme réactivée'); return charger(); })
         .catch(function(e){ message(e.message, true); }).finally(function(){ b.disabled = false; });
     } else if (b.id == 'plan-enregistrer') {
       var f = document.getElementById('plan-reglage'), d = {};

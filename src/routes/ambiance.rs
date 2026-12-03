@@ -158,9 +158,13 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
             ligne.try_get::<Option<String>, _>("forcage_fin").ok().flatten().as_deref(),
             instant,
         );
-        let alertes = sqlx::query_as::<_, (String, String, String, String)>(
-            "SELECT type,gravite,debut,message FROM ambiance_alerte \
-             WHERE salle_id=? AND fin IS NULL ORDER BY debut",
+        let alertes = sqlx::query_as::<_, (i64, String, String, String, String, Option<String>)>(
+            "SELECT a.id,a.type,a.gravite,a.debut,a.message, \
+                    strftime('%d/%m à %Hh%M', z.jusqu_a, 'localtime') \
+             FROM ambiance_alerte a \
+             LEFT JOIN alerte_sourdine z ON z.salle_id=a.salle_id AND z.type=a.type \
+                  AND z.jusqu_a>datetime('now') \
+             WHERE a.salle_id=? AND a.fin IS NULL ORDER BY a.debut",
         )
         .bind(salle_id)
         .fetch_all(pool)
@@ -222,7 +226,10 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
             "message": ligne.try_get::<String, _>("message").ok(),
             "mesure_agee": age.map(|age| age > SEUIL_ETAT_S).unwrap_or(true),
             "mesure_age_texte": age.map(duree_lisible),
-            "alertes": alertes.into_iter().map(|(type_alerte, gravite, debut, message)| json!({
+            "alertes": alertes.into_iter().map(|(id, type_alerte, gravite, debut, message, coupee)| json!({
+                "id": id,
+                "salle_id": salle_id,
+                "coupee_jusqu_a": coupee,
                 "type": type_alerte,
                 "gravite": gravite,
                 "debut": debut,
@@ -253,9 +260,20 @@ pub(super) async fn page(
     .await?;
     let alertes = generic_rows(
         &state.pool,
-        "SELECT a.id, a.type, a.gravite, a.debut, a.message, s.nom AS salle \
+        "SELECT a.id, a.type, a.gravite, a.debut, a.message, a.acquittee, s.nom AS salle, \
+                strftime('%d/%m à %Hh%M', z.jusqu_a, 'localtime') AS coupee_jusqu_a \
          FROM ambiance_alerte a LEFT JOIN salle s ON s.id=a.salle_id \
+         LEFT JOIN alerte_sourdine z ON z.salle_id=COALESCE(a.salle_id,0) AND z.type=a.type \
+              AND z.jusqu_a>datetime('now') \
          WHERE a.fin IS NULL ORDER BY a.gravite='critique' DESC, a.debut DESC LIMIT 50",
+    )
+    .await?;
+    let sourdines = generic_rows(
+        &state.pool,
+        "SELECT z.salle_id, z.type, z.libelle, s.nom AS salle, \
+                strftime('%d/%m à %Hh%M', z.jusqu_a, 'localtime') AS jusqu_a \
+         FROM alerte_sourdine z LEFT JOIN salle s ON s.id=z.salle_id \
+         WHERE z.jusqu_a>datetime('now') ORDER BY z.jusqu_a",
     )
     .await?;
 
@@ -307,6 +325,7 @@ pub(super) async fn page(
     contexte.insert("salles".into(), Value::Array(salles));
     contexte.insert("courbes".into(), Value::Array(courbes));
     contexte.insert("alertes".into(), Value::Array(alertes));
+    contexte.insert("sourdines".into(), Value::Array(sourdines));
     contexte.insert("eclairages".into(), Value::Array(eclairages));
     contexte.insert("bandes_actives".into(), Value::Array(bandes_actives));
     contexte.insert(
@@ -501,6 +520,103 @@ pub(super) async fn acquitter(
         .bind(alerte_id)
         .execute(&state.pool)
         .await?;
+    Ok(Redirect::to("/ambiance").into_response())
+}
+
+/// Durées proposées pour couper une alarme, en heures : 24 h à 1 semaine.
+const SOURDINE_HEURES: [i64; 4] = [24, 48, 72, 168];
+
+/// Coupe une alarme pour un temps : celle-ci et toutes celles du même type
+/// dans la même salle (même capteur pour le Zigbee) naissent acquittées
+/// jusqu'à la fin de la coupure, donc sans SMS ni ligne au rapport du matin
+/// (déclencheur de 0036_alerte_sourdine.sql). Une nouvelle coupure de la
+/// même alarme remplace la précédente.
+pub(super) async fn couper_alerte(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(alerte_id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let heures: i64 = form
+        .get("heures")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
+    if !SOURDINE_HEURES.contains(&heures) {
+        return Err(AppError::Invalid(
+            "Durée de coupure : 24 h, 2 jours, 3 jours ou 1 semaine".into(),
+        ));
+    }
+    let (salle_id, type_alerte, message): (Option<i64>, String, String) =
+        sqlx::query_as("SELECT salle_id,type,message FROM ambiance_alerte WHERE id=?")
+            .bind(alerte_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let salle_id = salle_id.unwrap_or(0);
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO alerte_sourdine(salle_id,type,libelle,jusqu_a,par) \
+         VALUES(?,?,?,datetime('now',printf('+%d hours',?)),?) \
+         ON CONFLICT(salle_id,type) DO UPDATE SET libelle=excluded.libelle, \
+           jusqu_a=excluded.jusqu_a, par=excluded.par",
+    )
+    .bind(salle_id)
+    .bind(&type_alerte)
+    .bind(&message)
+    .bind(heures)
+    .bind(&session.nom)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE ambiance_alerte SET acquittee=1 \
+         WHERE COALESCE(salle_id,0)=? AND type=? AND fin IS NULL",
+    )
+    .bind(salle_id)
+    .bind(&type_alerte)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let duree = if heures == 168 { "1 semaine".to_string() } else if heures == 24 { "24 h".to_string() } else { format!("{} jours", heures / 24) };
+    db::journal(
+        &state.pool,
+        &session.nom,
+        "alarme coupée",
+        &type_alerte,
+        &format!("{message} : coupée pour {duree}"),
+        "/ambiance",
+    )
+    .await;
+    if form.get("json").is_some() {
+        return Ok(axum::Json(json!({ "ok": true, "duree": duree })).into_response());
+    }
+    Ok(Redirect::to("/ambiance").into_response())
+}
+
+/// Remet une alarme coupée en service avant la fin prévue.
+pub(super) async fn reactiver_alerte(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let salle_id = form_i64(&form, "salle_id").unwrap_or(0);
+    let type_alerte = form.get("type").map(|t| t.trim().to_string()).unwrap_or_default();
+    let libelle: Option<String> = sqlx::query_scalar(
+        "DELETE FROM alerte_sourdine WHERE salle_id=? AND type=? RETURNING libelle",
+    )
+    .bind(salle_id)
+    .bind(&type_alerte)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(libelle) = libelle {
+        db::journal(&state.pool, &session.nom, "alarme réactivée", &type_alerte, &libelle, "/ambiance").await;
+    }
+    if form.get("json").is_some() {
+        return Ok(axum::Json(json!({ "ok": true })).into_response());
+    }
     Ok(Redirect::to("/ambiance").into_response())
 }
 
@@ -2349,7 +2465,7 @@ mod historique_plage_dates_tests {
         sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql"))
             .execute(&pool)
             .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0005_ambiance.sql"))
+        sqlx::raw_sql(concat!(include_str!("../../migrations/0005_ambiance.sql"), include_str!("../../migrations/0036_alerte_sourdine.sql")))
             .execute(&pool)
             .await?;
         sqlx::raw_sql(include_str!("../../migrations/0034_forcage_ventilation.sql"))
@@ -2452,7 +2568,7 @@ mod enregistrer_validation_tests {
         sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql"))
             .execute(&pool)
             .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0005_ambiance.sql"))
+        sqlx::raw_sql(concat!(include_str!("../../migrations/0005_ambiance.sql"), include_str!("../../migrations/0036_alerte_sourdine.sql")))
             .execute(&pool)
             .await?;
         sqlx::raw_sql(include_str!("../../migrations/0034_forcage_ventilation.sql"))
@@ -2569,6 +2685,68 @@ mod enregistrer_validation_tests {
         assert_eq!(hotes, vec!["192.168.1.250".to_string(), "zigbee".to_string()]);
         Ok(())
     }
+
+    /// Couper une alarme 2 jours : l'alarme ouverte est acquittée, la
+    /// suivante du même type naît acquittée (donc sans SMS), celle d'un autre
+    /// type non ; réactiver rend les suivantes à nouveau visibles.
+    #[tokio::test]
+    async fn alarme_coupee_puis_reactivee() -> anyhow::Result<()> {
+        let (state, room) = etat().await?;
+        sqlx::raw_sql(include_str!("../../migrations/0036_alerte_sourdine.sql"))
+            .execute(&state.pool)
+            .await?;
+        let ouvrir = |type_alerte: &'static str| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query("INSERT INTO ambiance_alerte(salle_id,type,gravite,debut,message) VALUES(?,?,'alerte',datetime('now'),'PS-3 ne répond plus')")
+                    .bind(room)
+                    .bind(type_alerte)
+                    .execute(&pool)
+                    .await
+                    .map(|r| r.last_insert_rowid())
+            }
+        };
+        let acquittee = |id: i64| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT acquittee FROM ambiance_alerte WHERE id=?")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        let premiere = ouvrir("zigbee_muet:0xabc").await?;
+        let mut form = champs(false, "");
+        form.insert("heures".into(), "12".into());
+        let err = couper_alerte(State(state.clone()), Extension(session()), Path(premiere), Form(form.clone()))
+            .await
+            .expect_err("12 h n'est pas proposé");
+        assert!(matches!(err, AppError::Invalid(_)));
+        form.insert("heures".into(), "48".into());
+        couper_alerte(State(state.clone()), Extension(session()), Path(premiere), Form(form)).await?;
+        assert_eq!(acquittee(premiere).await?, 1);
+        let reste: f64 = sqlx::query_scalar(
+            "SELECT (julianday(jusqu_a)-julianday('now'))*24 FROM alerte_sourdine WHERE salle_id=? AND type='zigbee_muet:0xabc'",
+        )
+        .bind(room)
+        .fetch_one(&state.pool)
+        .await?;
+        assert!((reste - 48.0).abs() < 0.1, "{reste}");
+        sqlx::query("UPDATE ambiance_alerte SET fin=datetime('now') WHERE id=?").bind(premiere).execute(&state.pool).await?;
+        let suivante = ouvrir("zigbee_muet:0xabc").await?;
+        assert_eq!(acquittee(suivante).await?, 1, "même alarme : née acquittée");
+        let autre = ouvrir("zigbee_muet:0xdef").await?;
+        assert_eq!(acquittee(autre).await?, 0, "autre capteur : pas coupé");
+
+        let mut form = champs(false, "");
+        form.insert("salle_id".into(), room.to_string());
+        form.insert("type".into(), "zigbee_muet:0xabc".into());
+        reactiver_alerte(State(state.clone()), Extension(session()), Form(form)).await?;
+        sqlx::query("UPDATE ambiance_alerte SET fin=datetime('now') WHERE id=?").bind(suivante).execute(&state.pool).await?;
+        let apres = ouvrir("zigbee_muet:0xabc").await?;
+        assert_eq!(acquittee(apres).await?, 0, "réactivée : de nouveau signalée");
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2608,7 +2786,7 @@ mod page_points_disponibles_tests {
         sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql"))
             .execute(&pool)
             .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0005_ambiance.sql"))
+        sqlx::raw_sql(concat!(include_str!("../../migrations/0005_ambiance.sql"), include_str!("../../migrations/0036_alerte_sourdine.sql")))
             .execute(&pool)
             .await?;
         sqlx::raw_sql(include_str!("../../migrations/0034_forcage_ventilation.sql"))
@@ -2678,7 +2856,7 @@ mod ipx_point_commander_tests {
         sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql"))
             .execute(&pool)
             .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0005_ambiance.sql"))
+        sqlx::raw_sql(concat!(include_str!("../../migrations/0005_ambiance.sql"), include_str!("../../migrations/0036_alerte_sourdine.sql")))
             .execute(&pool)
             .await?;
         sqlx::raw_sql(include_str!("../../migrations/0034_forcage_ventilation.sql"))

@@ -679,3 +679,7 @@ body.theme-console .ambiance-tile{background:#0c2434;border-color:#194660;color:
 @media(max-width:800px){.cam-chiffres{grid-template-columns:1fr 1fr}.cam-champs{grid-template-columns:1fr}.cam-page .equipment-head{align-items:flex-start}}
 
 .eo-truie-recherche{display:block;width:100%;max-width:420px;margin:0 0 6px}.eo-truie-recherche.vide{border-color:#c0392b;box-shadow:0 0 0 1px #c0392b}
+
+/* Alertes : Vu et Couper côte à côte (/ambiance). */
+.alerte-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.alerte-actions form { display: flex; gap: 4px; align-items: center; margin: 0; }

@@ -455,6 +455,10 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
             .execute(pool)
             .await?;
     }
+    // (2.98.0) Alarmes coupées pour un temps, de 24 h à 1 semaine (/ambiance).
+    sqlx::raw_sql(include_str!("../migrations/0036_alerte_sourdine.sql"))
+        .execute(pool)
+        .await?;
     // Plan de l'élevage pivoté par quarts de tour (voir routes::plan_elevage).
     ensure_column(pool, "plan_reglage", "rotation", "INTEGER NOT NULL DEFAULT 0").await?;
     // Taille d'un encart du plan, en % du plan (NULL = taille du contenu).
