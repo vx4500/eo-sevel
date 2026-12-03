@@ -556,6 +556,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/economique/aliment", post(economique_aliment))
         .route("/economique/veto", post(economique_veto))
+        .route("/economique/veto/{id}/rubrique", post(economique_veto_rubrique))
         .route("/economique/vente", post(economique_vente))
         .route("/economique/semence", post(economique_semence))
         .route("/economique/genetique", post(economique_genetique))
@@ -10041,9 +10042,19 @@ async fn economique(
     let achats = generic_rows(&state.pool,"SELECT id,date,'aliment' AS categorie,produit AS libelle,tonnage AS quantite,montant_ht FROM livraisonaliment UNION ALL SELECT id,date,'vétérinaire',produit,quantite,montant_ht FROM achatveto UNION ALL SELECT id,date,'semence',designation,nb_doses,montant_ht FROM achatsemence UNION ALL SELECT id,date,'génétique',designation,nb_animaux,montant_ht FROM achatgenetique ORDER BY date DESC,id DESC LIMIT 50").await?;
     let genetiques = generic_rows(&state.pool,"SELECT a.id,a.date,a.toutes_bandes,a.num_facture,a.fournisseur,a.designation,a.nb_animaux,a.poids_total,a.montant_ht,CASE WHEN a.montant_ht IS NULL THEN 1 ELSE 0 END AS ht_manquant,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='genetique' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatgenetique a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     let mut aliments = generic_rows(&state.pool,"SELECT a.id,a.date,a.stade_aliment,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.tonnage,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM livraisonaliment a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
-    let mut veterinaires = generic_rows(&state.pool,"SELECT a.id,a.date,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.quantite,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='veto' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatveto a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
+    let mut veterinaires = generic_rows(&state.pool,"SELECT a.id,a.rubrique,a.date,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.quantite,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='veto' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatveto a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     crate::affectation::explain_unassigned(&state.pool, "aliment", &mut aliments).await?;
     crate::affectation::explain_unassigned(&state.pool, "veto", &mut veterinaires).await?;
+    let rubriques_veto: Vec<(String, f64)> = sqlx::query_as("SELECT COALESCE(rubrique,'veto'), CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achatveto GROUP BY 1")
+        .fetch_all(&state.pool)
+        .await?;
+    let rubriques_veto: Vec<Value> = crate::economic_import::RUBRIQUES_VETO
+        .iter()
+        .map(|(code, nom)| {
+            let total = rubriques_veto.iter().find(|(r, _)| r == code).map_or(0.0, |(_, t)| *t);
+            json!({"code": code, "nom": nom, "total": (total * 100.0).round() / 100.0})
+        })
+        .collect();
     let semences = generic_rows(&state.pool,"SELECT a.id,a.date,a.num_facture,a.fournisseur,a.designation,a.nb_doses,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='semence' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='semence' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='semence' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatsemence a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     let valuations = generic_rows(&state.pool,"SELECT id,num_apport,date,libelle,montant,categorie,CASE WHEN lower(COALESCE(categorie,''))='retenue' THEN 1 ELSE 0 END AS est_retenue FROM valorisationapport ORDER BY date DESC,id DESC LIMIT 200").await?;
     let monthly = generic_rows(&state.pool,"WITH RECURSIVE mois(m) AS (SELECT date('now','localtime','start of month',CASE WHEN EXISTS(SELECT 1 FROM parametre WHERE cle='demo_portal' AND valeur='1') THEN '-60 months' ELSE '-11 months' END) UNION ALL SELECT date(m,'+1 month') FROM mois WHERE m<date('now','localtime','start of month')),depenses AS (SELECT substr(date,1,7) AS m,SUM(COALESCE(montant_ht,0)) AS montant FROM livraisonaliment GROUP BY m UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatveto GROUP BY substr(date,1,7) UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatsemence GROUP BY substr(date,1,7) UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatgenetique GROUP BY substr(date,1,7)),revenus AS (SELECT substr(date,1,7) AS m,SUM(COALESCE(montant_ht,0)) AS montant,SUM(COALESCE(poids_total,0)) AS poids FROM venteapport GROUP BY m) SELECT substr(m.m,1,7) AS mois,ROUND(COALESCE((SELECT SUM(d.montant) FROM depenses d WHERE d.m=substr(m.m,1,7)),0),2) AS depenses,ROUND(COALESCE(r.montant,0),2) AS revenus,ROUND(r.montant/NULLIF(r.poids,0),3) AS prix_ht_kg FROM mois m LEFT JOIN revenus r ON r.m=substr(m.m,1,7) ORDER BY m.m").await?;
@@ -10091,6 +10102,7 @@ async fn economique(
     ctx.insert("genetiques".into(), Value::Array(genetiques));
     ctx.insert("aliments".into(), Value::Array(aliments));
     ctx.insert("veterinaires".into(), Value::Array(veterinaires));
+    ctx.insert("rubriques_veto".into(), Value::Array(rubriques_veto));
     ctx.insert("semences".into(), Value::Array(semences));
     ctx.insert(
         "secteur".into(),
@@ -10771,6 +10783,8 @@ async fn economique_import_apercu(
         let detected_stage = (line.kind == "aliment").then(|| {
             crate::affectation::feed_stage(import_detail_str(&line, "produit").unwrap_or_default())
         });
+        let rubrique = (line.kind == "veto")
+            .then(|| crate::economic_import::rubrique_veto(import_detail_str(&line, "produit").unwrap_or(&line.label)));
         // Bandes présentes à la date de livraison (ou de la facture), au
         // stade de l'aliment quand il est reconnu : proposées pré-cochées.
         let date_ref = import_detail_str(&line, "date_livraison")
@@ -10786,7 +10800,7 @@ async fn economique_import_apercu(
             }
             _ => Vec::new(),
         };
-        rows.push(json!({"propositions":propositions,"date_proposition":date_ref,"stade_detecte":detected_stage,"sites_suggeres":factures::suggest_sites(import_detail_str(&line,"destination"),&sites),"details":line.details.clone(),"suggested_band":suggested_band,"suggestion_note":suggestion_note,"lot_ref":import_detail_str(&line,"frappe"),"ligne":number,"action":action,"anomalie":anomaly,"type":line.kind,"date":line.date,"reference":line.reference,"libelle":line.label,"quantite":line.quantity,"prix_unitaire":line.unit_price,"montant":line.amount}));
+        rows.push(json!({"propositions":propositions,"date_proposition":date_ref,"stade_detecte":detected_stage,"rubrique":rubrique,"sites_suggeres":factures::suggest_sites(import_detail_str(&line,"destination"),&sites),"details":line.details.clone(),"suggested_band":suggested_band,"suggestion_note":suggestion_note,"lot_ref":import_detail_str(&line,"frappe"),"ligne":number,"action":action,"anomalie":anomaly,"type":line.kind,"date":line.date,"reference":line.reference,"libelle":line.label,"quantite":line.quantity,"prix_unitaire":line.unit_price,"montant":line.amount}));
     }
     let summary = journal
         .2
@@ -11132,8 +11146,12 @@ async fn economique_import_confirmer(
                     sqlx::query("INSERT INTO livraisonaliment(date,fournisseur,produit,silo,tonnage,pu_ht,montant_ht,num_facture,bande_id,date_reference,sites_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
                         .bind(line.date.as_deref()).bind(import_detail_str(line,"fournisseur")).bind(import_detail_str(line,"produit")).bind(import_detail_str(line,"silo")).bind(import_detail_f64(line,"tonnage")).bind(import_detail_f64(line,"pu_ht")).bind(line.amount).bind(reference).bind(band_id).bind(reference_date).bind(json!(sites).to_string()).execute(&mut *transaction).await?.last_insert_rowid()
                 } else {
-                    sqlx::query("INSERT INTO achatveto(date,produit,quantite,pu_ht,montant_ht,num_facture,fournisseur,bande_id,date_reference,sites_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
-                        .bind(line.date.as_deref()).bind(import_detail_str(line,"produit")).bind(import_detail_f64(line,"quantite")).bind(import_detail_f64(line,"pu_ht")).bind(line.amount).bind(reference).bind(import_detail_str(line,"fournisseur")).bind(band_id).bind(reference_date).bind(json!(sites).to_string()).execute(&mut *transaction).await?.last_insert_rowid()
+                    let rubrique = form
+                        .get(&format!("rubrique_ligne_{number}"))
+                        .and_then(|r| crate::economic_import::rubrique_valide(r))
+                        .unwrap_or_else(|| crate::economic_import::rubrique_veto(import_detail_str(line, "produit").unwrap_or(&line.label)));
+                    sqlx::query("INSERT INTO achatveto(date,produit,quantite,pu_ht,montant_ht,num_facture,fournisseur,bande_id,date_reference,sites_json,rubrique) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+                        .bind(line.date.as_deref()).bind(import_detail_str(line,"produit")).bind(import_detail_f64(line,"quantite")).bind(import_detail_f64(line,"pu_ht")).bind(line.amount).bind(reference).bind(import_detail_str(line,"fournisseur")).bind(band_id).bind(reference_date).bind(json!(sites).to_string()).bind(rubrique).execute(&mut *transaction).await?.last_insert_rowid()
                 };
                 if line.kind == "aliment" {
                     let stage = form
@@ -11389,9 +11407,33 @@ async fn economique_veto(
     verify_csrf(&session, &form)?;
     let amount = economic_amount(&form, "montant_ht")
         .ok_or_else(|| AppError::Invalid("Montant HT obligatoire".into()))?;
-    sqlx::query("INSERT INTO achatveto(date,produit,quantite,pu_ht,montant_ht,num_facture,delai_attente,fournisseur,site,bande_id) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(form_date(&form,"date")?).bind(form_text(&form,"produit")).bind(form_f64(&form,"quantite")).bind(form_f64(&form,"pu_ht")).bind(amount).bind(form_text(&form,"num_facture")).bind(form_i64(&form,"delai_attente")).bind(form_text(&form,"fournisseur")).bind(form_text(&form,"site")).bind(form_i64(&form,"bande_id")).execute(&state.pool).await?;
+    let rubrique = form
+        .get("rubrique")
+        .and_then(|r| crate::economic_import::rubrique_valide(r))
+        .unwrap_or_else(|| crate::economic_import::rubrique_veto(form.get("produit").map(String::as_str).unwrap_or("")));
+    sqlx::query("INSERT INTO achatveto(date,produit,quantite,pu_ht,montant_ht,num_facture,delai_attente,fournisseur,site,bande_id,rubrique) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(form_date(&form,"date")?).bind(form_text(&form,"produit")).bind(form_f64(&form,"quantite")).bind(form_f64(&form,"pu_ht")).bind(amount).bind(form_text(&form,"num_facture")).bind(form_i64(&form,"delai_attente")).bind(form_text(&form,"fournisseur")).bind(form_text(&form,"site")).bind(form_i64(&form,"bande_id")).bind(rubrique).execute(&state.pool).await?;
     db::auto_assign_economic_invoices(&state.pool).await?;
     Ok(Redirect::to("/economique").into_response())
+}
+/// Change la rubrique d'une ligne de facture vétérinaire (vétérinaire,
+/// laboratoire ou matériel).
+async fn economique_veto_rubrique(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let rubrique = form
+        .get("rubrique")
+        .and_then(|r| crate::economic_import::rubrique_valide(r))
+        .ok_or_else(|| AppError::Invalid("Rubrique inconnue.".into()))?;
+    let fait = sqlx::query("UPDATE achatveto SET rubrique=? WHERE id=?").bind(rubrique).bind(id).execute(&state.pool).await?;
+    if fait.rows_affected() != 1 {
+        return Err(AppError::NotFound);
+    }
+    Ok(Redirect::to(&format!("/economique?secteur=veterinaire#veto-{id}")).into_response())
 }
 async fn economique_vente(
     State(state): State<AppState>,

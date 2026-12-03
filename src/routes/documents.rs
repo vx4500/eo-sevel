@@ -202,6 +202,8 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        // (2.95.0) Rubrique des achats vétérinaires (laboratoire, matériel).
+        crate::economic_import::classer_rubriques_veto(&pool).await.unwrap();
         // Ambiance et plan du site : le tableau de bord affiche désormais un
         // aperçu du plan, donc ces tables doivent exister même dans ce
         // fixture minimal.

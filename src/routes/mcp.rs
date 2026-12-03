@@ -879,8 +879,9 @@ async fn appeler(state: &AppState, nom: &str, a: &Value) -> Result<String, Strin
             let requete = match categorie {
                 "semence" => sqlx::query("INSERT INTO achatsemence(date,num_facture,fournisseur,designation,nb_doses,montant_ht,bande_id,note) VALUES(?,?,?,?,?,?,?,?)")
                     .bind(&date).bind(&num).bind(&fournisseur).bind(&designation).bind(quantite.map(|q| q.round() as i64)).bind(montant).bind(bande_id).bind(&note),
-                "veto" => sqlx::query("INSERT INTO achatveto(date,produit,quantite,montant_ht,num_facture,fournisseur,bande_id) VALUES(?,?,?,?,?,?,?)")
-                    .bind(&date).bind(&designation).bind(quantite).bind(montant).bind(&num).bind(&fournisseur).bind(bande_id),
+                "veto" => sqlx::query("INSERT INTO achatveto(date,produit,quantite,montant_ht,num_facture,fournisseur,bande_id,rubrique) VALUES(?,?,?,?,?,?,?,?)")
+                    .bind(&date).bind(&designation).bind(quantite).bind(montant).bind(&num).bind(&fournisseur).bind(bande_id)
+                    .bind(crate::economic_import::rubrique_veto(designation.as_deref().unwrap_or_default())),
                 "genetique" => sqlx::query("INSERT INTO achatgenetique(date,num_facture,fournisseur,designation,nb_animaux,montant_ht,bande_code,note) VALUES(?,?,?,?,?,?,?,?)")
                     .bind(&date).bind(&num).bind(&fournisseur).bind(&designation).bind(quantite.map(|q| q.round() as i64)).bind(montant).bind(bande.as_ref().map(|b| b.1.clone())).bind(&note),
                 _ => sqlx::query("INSERT INTO livraisonaliment(date,fournisseur,produit,tonnage,montant_ht,num_facture,bande_id) VALUES(?,?,?,?,?,?,?)")

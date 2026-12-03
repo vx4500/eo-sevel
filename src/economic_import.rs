@@ -859,6 +859,59 @@ fn parse_genetique(text: &str) -> Result<ImportDocument, String> {
     finish_document("génétique", vec![line], reference, date)
 }
 
+/// Rubriques d'une facture vétérinaire : la pharmacie, les analyses de
+/// laboratoire, et le matériel (aiguilles, boucles, asséchants…), qui ne
+/// sont pas des médicaments.
+pub const RUBRIQUES_VETO: [(&str, &str); 3] = [("veto", "Vétérinaire"), ("laboratoire", "Laboratoire"), ("materiel", "Matériel")];
+
+const MOTS_LABORATOIRE: [&str; 16] = [
+    "ELISA", "PCR", "SEROLOG", "SÉROLOG", "BACTERIO", "BACTÉRIO", "EAU-CHIMIE", "ANALYSE", "AUTOPSIE", "ANTIBIOGRAM",
+    "LABORATOIRE", "COPROLOG", "VIROLOG", "HISTOLOG", "BANDELETTE", "MEDITEST",
+];
+const MOTS_MATERIEL: [&str; 24] = [
+    "AIG.", "AIGUILLE", "SERINGUE", "BOUCLE", "PINCE", "GANT", "TRACEUR", "COLORANT", "MARQUEUR", "CRAYON",
+    "ASSECHANT", "ASSÉCHANT", "FARMASEC", "SANIBLANC", "ABSORB", "CATHETER", "CATHÉTER", "SONDE", "THERMOMETRE",
+    "THERMOMÈTRE", "TUBULURE", "INJECTEUR", "BISTOURI", "SURCHAUSSURE",
+];
+
+/// Rubrique proposée d'après le nom du produit ; « veto » par défaut.
+pub fn rubrique_veto(produit: &str) -> &'static str {
+    let p = produit.to_uppercase();
+    if MOTS_LABORATOIRE.iter().any(|m| p.contains(m)) {
+        "laboratoire"
+    } else if MOTS_MATERIEL.iter().any(|m| p.contains(m)) {
+        "materiel"
+    } else {
+        "veto"
+    }
+}
+
+/// Rubrique choisie dans un formulaire, si elle existe.
+pub fn rubrique_valide(texte: &str) -> Option<&'static str> {
+    RUBRIQUES_VETO.iter().map(|(code, _)| *code).find(|code| *code == texte)
+}
+
+/// (2.95.0) Colonne `rubrique` des achats vétérinaires ; à sa création, les
+/// lignes déjà importées sont classées d'après le nom du produit.
+pub async fn classer_rubriques_veto(pool: &sqlx::SqlitePool) -> Result<u64, sqlx::Error> {
+    let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('achatveto') WHERE name='rubrique'")
+        .fetch_one(pool)
+        .await?;
+    if existe > 0 {
+        return Ok(0);
+    }
+    sqlx::query("ALTER TABLE achatveto ADD COLUMN rubrique TEXT NOT NULL DEFAULT 'veto'").execute(pool).await?;
+    let lignes: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT id, produit FROM achatveto").fetch_all(pool).await?;
+    let mut classees = 0;
+    for (id, produit) in lignes {
+        let rubrique = rubrique_veto(produit.as_deref().unwrap_or(""));
+        if rubrique != "veto" {
+            classees += sqlx::query("UPDATE achatveto SET rubrique=? WHERE id=?").bind(rubrique).bind(id).execute(pool).await?.rows_affected();
+        }
+    }
+    Ok(classees)
+}
+
 /// Apport de réformes : Cooperl l'indique par « Hors taxes réformes », ou à
 /// défaut il ne contient que des lignes TRUIE / VERRAT et aucun porc.
 fn is_apport_reforme(text: &str) -> bool {
@@ -1918,6 +1971,36 @@ mod tests {
         assert!(!lots_reforme(&lots[0]), "{}", lots[0]);
         assert!(lots_reforme(&lots[1]), "les vraies réformes restent");
         assert_eq!(corriger_reformes_charcutiers(&pool).await.unwrap(), 0, "rien à refaire");
+    }
+
+    #[tokio::test]
+    async fn lignes_veto_rangees_en_laboratoire_ou_materiel() {
+        for (produit, rubrique) in [
+            ("AIG.GENIA PLAST-DETC 16/0.8 X100", "materiel"),
+            ("ENLEVE/COUPE BOUCLE SECURISE", "materiel"),
+            ("FARMASEC PORCELET 25 KG", "materiel"),
+            ("AVOIR — PROCOLOR (TRACEUR COLORANT) 1L", "materiel"),
+            ("EAU-BACTERIOLOGIE SIMPLE", "laboratoire"),
+            ("EAU-CHIMIE SIMPLE", "laboratoire"),
+            ("ELISA SDRP X3 MELANGE SERUM", "laboratoire"),
+            ("PCR-CIRCOVIRUS TYPE II", "laboratoire"),
+            ("PREVIRON 200MG/ML FL 100ML", "veto"),
+            ("SUIGEN ENTERO 3 FL 50ML/25D", "veto"),
+            ("PORCILIS GLASSER FL 50 ML/25D", "veto"),
+        ] {
+            assert_eq!(rubrique_veto(produit), rubrique, "{produit}");
+        }
+        assert_eq!(rubrique_valide("materiel"), Some("materiel"));
+        assert_eq!(rubrique_valide("autre"), None);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE achatveto(id INTEGER PRIMARY KEY, produit TEXT); \
+            INSERT INTO achatveto VALUES(1,'PREVIRON 200MG/ML FL 100ML'),(2,'PCR-CIRCOVIRUS TYPE II'),(3,'AIG.GENIA PLAST-DETC 40/1.2 X100'),(4,NULL);")
+            .execute(&pool).await.unwrap();
+        assert_eq!(classer_rubriques_veto(&pool).await.unwrap(), 2);
+        let rubriques: Vec<String> = sqlx::query_scalar("SELECT rubrique FROM achatveto ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(rubriques, ["veto", "laboratoire", "materiel", "veto"]);
+        sqlx::query("UPDATE achatveto SET rubrique='veto' WHERE id=3").execute(&pool).await.unwrap();
+        assert_eq!(classer_rubriques_veto(&pool).await.unwrap(), 0, "un choix fait à la main n'est plus touché");
     }
 
     #[test]

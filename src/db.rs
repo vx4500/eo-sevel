@@ -405,6 +405,11 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     if corriges > 0 {
         tracing::info!(corriges, "apports de charcutiers remis hors réforme");
     }
+    // (2.95.0) Rubriques des factures vétérinaires : laboratoire et matériel.
+    let classees = crate::economic_import::classer_rubriques_veto(pool).await?;
+    if classees > 0 {
+        tracing::info!(classees, "achats vétérinaires classés en laboratoire ou matériel");
+    }
     // Départs de porcs prévus (voir /departs).
     sqlx::raw_sql(include_str!("../migrations/0025_depart_prevu.sql"))
         .execute(pool)
@@ -824,6 +829,20 @@ pub async fn colonnes_detection_camera(pool: &SqlitePool) -> Result<(), sqlx::Er
         if existe == 0 {
             sqlx::query(&format!("ALTER TABLE camera ADD COLUMN {colonne} TEXT")).execute(pool).await?;
         }
+    }
+    // (2.95.0) Plages de coupure par jour de la semaine : « 12345 08:30-20:00;67 10:00-12:00 ».
+    // L'ancienne plage unique devient une plage de tous les jours.
+    let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('camera') WHERE name='coupure_plages'")
+        .fetch_one(pool)
+        .await?;
+    if existe == 0 {
+        sqlx::query("ALTER TABLE camera ADD COLUMN coupure_plages TEXT").execute(pool).await?;
+        sqlx::query(
+            "UPDATE camera SET coupure_plages = '1234567 ' || coupure_debut || '-' || coupure_fin \
+             WHERE coupure_debut IS NOT NULL AND coupure_fin IS NOT NULL AND coupure_debut <> coupure_fin",
+        )
+        .execute(pool)
+        .await?;
     }
     Ok(())
 }

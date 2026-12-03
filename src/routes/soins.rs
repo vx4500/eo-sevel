@@ -44,7 +44,7 @@ pub(super) const PRODUITS: &str = "WITH noms AS (\
     UNION ALL SELECT produit FROM evenement WHERE type='traitement' AND produit IS NOT NULL \
     UNION ALL SELECT produit FROM traitementcharcutier WHERE produit IS NOT NULL \
     UNION ALL SELECT produit FROM acteprotocole WHERE actif=1 AND produit IS NOT NULL \
-    UNION ALL SELECT produit FROM achatveto WHERE produit IS NOT NULL AND upper(produit) NOT LIKE 'ECO-CONTRIBUTION%' AND upper(produit) NOT LIKE 'TRANSPORT%' AND upper(produit) NOT LIKE 'AVOIR%'), \
+    UNION ALL SELECT produit FROM achatveto WHERE produit IS NOT NULL AND COALESCE(rubrique,'veto')='veto' AND upper(produit) NOT LIKE 'ECO-CONTRIBUTION%' AND upper(produit) NOT LIKE 'TRANSPORT%' AND upper(produit) NOT LIKE 'AVOIR%'), \
   propres AS (SELECT replace(replace(replace(trim(produit),'    ',' '),'   ',' '),'  ',' ') AS produit FROM noms), \
   n AS (SELECT MIN(produit) AS produit FROM propres WHERE produit<>'' GROUP BY lower(produit)) \
   SELECT n.produit,p.id,CASE WHEN COALESCE(p.stock_actuel,0)=CAST(COALESCE(p.stock_actuel,0) AS INTEGER) THEN CAST(COALESCE(p.stock_actuel,0) AS INTEGER) ELSE ROUND(p.stock_actuel,2) END AS stock,COALESCE(p.unite,'doses') AS unite,p.seuil_alerte,p.note, \
