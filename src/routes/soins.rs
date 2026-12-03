@@ -166,7 +166,7 @@ pub(super) async fn page(
     let mut ctx = context(&session);
     ctx.insert("a_faire".into(), Value::Array(conduite::soins_a_faire(pool, 7, 30).await?));
     ctx.insert("produits".into(), Value::Array(generic_rows(pool, PRODUITS).await?));
-    ctx.insert("truies".into(), Value::Array(generic_rows(pool, "SELECT id,num_travail AS code FROM truie WHERE reformee=0 ORDER BY CAST(num_travail AS INTEGER),num_travail").await?));
+    ctx.insert("truies".into(), Value::Array(generic_rows(pool, "SELECT t.id,t.num_travail AS code,CAST(c.num_vanne AS TEXT) AS vanne,t.rfid FROM truie t LEFT JOIN casesalle c ON c.id=t.case_id WHERE t.reformee=0 ORDER BY CAST(t.num_travail AS INTEGER),t.num_travail").await?));
     ctx.insert("bandes".into(), Value::Array(generic_rows(pool, "SELECT id,code FROM bande WHERE active=1 ORDER BY date_mb DESC,code").await?));
     ctx.insert("verrats".into(), Value::Array(generic_rows(pool, "SELECT id,code FROM verrat WHERE actif=1 ORDER BY code").await?));
     let historique = regrouper(generic_rows(pool, HISTORIQUE).await?);
@@ -274,8 +274,12 @@ pub(super) async fn enregistrer(
         "truie" => {
             let id: i64 = match form_i64(&form, "truie_id") {
                 Some(id) => sqlx::query_scalar("SELECT id FROM truie WHERE id=?").bind(id).fetch_optional(&mut *tx).await?,
-                None => sqlx::query_scalar("SELECT id FROM truie WHERE num_travail=? ORDER BY reformee,id DESC LIMIT 1")
-                    .bind(&numero).fetch_optional(&mut *tx).await?,
+                None => Some(
+                    super::truie_recherche::truie_par_saisie(&mut *tx, numero.as_deref().unwrap_or(""), true)
+                        .await
+                        .map_err(AppError::Invalid)?
+                        .0,
+                ),
             }
             .ok_or_else(|| introuvable("Truie"))?;
             let bande: Option<i64> = sqlx::query_scalar("SELECT b.id FROM truie t JOIN bande b ON b.code=t.bande_code WHERE t.id=? ORDER BY b.active DESC,b.id DESC LIMIT 1")

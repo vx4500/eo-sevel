@@ -43,14 +43,15 @@
 </section>
 
 <section class="cd-section">
+<input type="search" class="eo-truie-recherche" data-filtre-truies="#sv-truies" placeholder="N° de vanne, numéro (ou un bout), RFID ou bande" autocomplete="off" aria-label="Rechercher une truie">
 <div class="cd-scroll"><table class="sv-table">
 <thead><tr><th><input type="checkbox" id="sv-tout" checked title="Tout cocher"></th><th>Truie</th><th>Case</th><th class="n">Âge</th><th class="n">Nés vifs</th><th class="n">Adoptions</th><th class="n">Pertes déclarées</th><th class="n">Présents</th><th class="n">Sevrés</th><th class="n">Poids moyen (kg)</th><th>Case post-sevrage</th></tr></thead>
-<tbody>
+<tbody id="sv-truies">
 {% for p in portees %}
 {% set a_completer = not p.nv and not p.presents %}
 {% set cle_nb = 'nb_' ~ p.truie_id %}{% set cle_sel = 'sel_' ~ p.truie_id %}
 {% if reprise_selection %}{% set coche = reprise[cle_nb] is defined or reprise[cle_sel] is defined %}{% else %}{% set coche = not a_completer %}{% endif %}
-<tr data-presents="{{ p.presents }}"{% if not coche %} class="off"{% endif %}>
+<tr data-truie-id="{{ p.truie_id }}" data-presents="{{ p.presents }}"{% if not coche %} class="off"{% endif %}>
   <td><input type="checkbox" class="sv-sel" name="sel_{{ p.truie_id }}" value="1"{% if coche %} checked{% endif %}></td>
   <td><a href="/truie/{{ p.truie_id }}"><b>{{ p.num_travail }}</b></a> <small class="note">rg {{ p.rang or '?' }}</small>{% if a_completer %}<br><span class="cd-badge orange">mise-bas à compléter</span><br><button type="submit" form="vide-{{ p.mise_bas_id }}" class="ghost danger" style="margin-top:4px;font-size:.8rem" onclick="return confirm('Truie {{ p.num_travail }} vide : annuler sa mise-bas à 0 né et la sortir de la bande ?')">Truie vide : annuler la mise-bas</button>{% endif %}</td>
   <td>{{ p.salle or '—' }} {{ p.case_nom or '' }}</td>

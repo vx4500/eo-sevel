@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.95.0** — Coupure des caméras par jour de la semaine ; factures vétérinaires en rubriques Vétérinaire, Laboratoire, Matériel.
+Version actuelle : **2.96.0** — Recherche de truie par n° de vanne, RFID ou un bout du numéro dans toutes les fenêtres.
 
+
+Version Rust 2.96.0 : routes/truie_recherche.rs — truie_par_saisie (numéro, n° national ou RFID entiers ; puis n° de vanne de la case, « v22 » accepté ; puis un bout du numéro, du n° national ou du RFID s’il ne désigne qu’une truie ; réformées après les présentes), utilisée par soins::enregistrer (qui = truie) et mcp::truie_par_numero(_toute). base.html — window.eoTruies (index /api/truies, désormais avec num_national ; filtrer : vanne exacte prioritaire) ; select[data-truie] reçoit un champ de recherche (options data-truie-id) ; input[data-filtre-truies] filtre les tr[data-truie-id] ; saisie rapide : recherche pour tous les types avec truie. Branché sur maternité (adoptions donneuse/receveuse, recherche de la liste avec RFID), transferts (déplacer des truies), IA par groupe, sevrage de bande, page Soins.
 
 Version Rust 2.95.0 : caméras — colonne camera.coupure_plages (« 12345 08:30-20:00;67 10:00-12:00 », 1 = lundi), reprise de l’ancienne plage coupure_debut/coupure_fin pour tous les jours à la création ; Plage, plages_de, coupure_en_cours (une plage qui passe minuit appartient au jour où elle commence), jusqu’à 4 lignes dans le formulaire (coupure_N_debut/fin, coupure_N_jour_K). Factures vétérinaires — colonne achatveto.rubrique (veto, laboratoire, materiel), economic_import::rubrique_veto (mots-clés), classer_rubriques_veto à la création de la colonne ; choix par ligne à l’import (rubrique_ligne_N), en saisie manuelle et POST /economique/veto/{id}/rubrique ; la pharmacie (soins::PRODUITS) ne reprend que la rubrique veto ; Pilotage économique → Vétérinaire : totaux et tableaux par rubrique.
 

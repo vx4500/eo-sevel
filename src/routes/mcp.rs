@@ -200,35 +200,18 @@ async fn journaliser(pool: &SqlitePool, action: &str, objet: &str, detail: &str)
         .execute(pool).await;
 }
 
+/// Truie présente désignée par son numéro (ou un bout), son RFID ou le n°
+/// de vanne de sa case : voir `truie_recherche::truie_par_saisie`.
 async fn truie_par_numero(pool: &SqlitePool, numero: &str) -> Result<(i64, String), String> {
-    let n = numero.replace([' ', '.'], "");
-    let lignes: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id,num_travail FROM truie WHERE reformee=0 AND (num_travail=?1 OR replace(num_travail,' ','')=?1 OR num_national=?1 OR num_travail LIKE '%'||?1) ORDER BY num_travail=?1 DESC LIMIT 5",
-    )
-    .bind(&n)
-    .fetch_all(pool).await.map_err(|e| e.to_string())?;
-    match lignes.as_slice() {
-        [] => Err(format!("Aucune truie présente ne porte le numéro {numero}.")),
-        [une] => Ok(une.clone()),
-        [une, ..] if une.1 == n => Ok(une.clone()),
-        plusieurs => Err(format!("Plusieurs truies correspondent : {}. Lequel ?", plusieurs.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))),
-    }
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    super::truie_recherche::truie_par_saisie(&mut conn, numero, false).await
 }
 
 /// Comme `truie_par_numero`, mais les truies réformées comptent aussi : une
 /// portée ouverte peut rester sur une truie partie.
 async fn truie_par_numero_toute(pool: &SqlitePool, numero: &str) -> Result<(i64, String), String> {
-    let n = numero.replace([' ', '.'], "");
-    if n.is_empty() { return Err("Quel numéro de truie ?".into()); }
-    let lignes: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id,num_travail FROM truie WHERE num_travail=?1 OR replace(num_travail,' ','')=?1 OR num_national=?1 OR num_travail LIKE '%'||?1 ORDER BY num_travail=?1 DESC, reformee, id DESC LIMIT 5",
-    ).bind(&n).fetch_all(pool).await.map_err(|e| e.to_string())?;
-    match lignes.as_slice() {
-        [] => Err(format!("Aucune truie ne porte le numéro {numero}.")),
-        [une] => Ok(une.clone()),
-        [une, ..] if une.1 == n => Ok(une.clone()),
-        plusieurs => Err(format!("Plusieurs truies correspondent : {}. Laquelle ?", plusieurs.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))),
-    }
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    super::truie_recherche::truie_par_saisie(&mut conn, numero, true).await
 }
 
 async fn case_par_vanne(pool: &SqlitePool, salle: &str, vanne: &str) -> Result<(i64, i64, String, String, Option<i64>), String> {

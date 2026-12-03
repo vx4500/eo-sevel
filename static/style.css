@@ -677,3 +677,5 @@ body.theme-console .ambiance-tile{background:#0c2434;border-color:#194660;color:
 .cam-page img.camera-grande{position:fixed;inset:0;z-index:1000;width:100vw;height:100vh;object-fit:contain;background:#000;cursor:zoom-out}
 @keyframes cam-clignote{50%{opacity:.25}}
 @media(max-width:800px){.cam-chiffres{grid-template-columns:1fr 1fr}.cam-champs{grid-template-columns:1fr}.cam-page .equipment-head{align-items:flex-start}}
+
+.eo-truie-recherche{display:block;width:100%;max-width:420px;margin:0 0 6px}.eo-truie-recherche.vide{border-color:#c0392b;box-shadow:0 0 0 1px #c0392b}

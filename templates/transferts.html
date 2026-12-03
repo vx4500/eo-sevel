@@ -99,8 +99,9 @@
     <h2>Déplacer des truies</h2>
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <label>Destination<select name="case_dest_id" required><option value="">Choisir…</option>{% for c in cases %}<option value="{{ c.case_id }}">{{ c.site }} · {{ c.salle }} · {{ c.case_nom }}</option>{% endfor %}</select></label>
-    <div class="rust-scroll" style="max-height:260px"><table><thead><tr><th></th><th>Truie</th><th>Bande</th><th>Emplacement actuel</th></tr></thead><tbody>
-    {% for t in truies %}<tr><td><input type="checkbox" name="truie_{{ t.id }}" value="1"></td><td>{{ t.num_travail }}</td><td>{{ t.bande_code or '—' }}</td><td>{{ t.site or '—' }} · {{ t.salle or '—' }} · {{ t.case_nom or '—' }}</td></tr>{% endfor %}
+    <input type="search" class="eo-truie-recherche" data-filtre-truies="#transfert-truies" placeholder="N° de vanne, numéro (ou un bout), RFID ou bande" autocomplete="off" aria-label="Rechercher une truie">
+    <div class="rust-scroll" style="max-height:260px"><table><thead><tr><th></th><th>Truie</th><th>Bande</th><th>Emplacement actuel</th></tr></thead><tbody id="transfert-truies">
+    {% for t in truies %}<tr data-truie-id="{{ t.id }}"><td><input type="checkbox" name="truie_{{ t.id }}" value="1"></td><td>{{ t.num_travail }}</td><td>{{ t.bande_code or '—' }}</td><td>{{ t.site or '—' }} · {{ t.salle or '—' }} · {{ t.case_nom or '—' }}</td></tr>{% endfor %}
     </tbody></table></div>
     <div class="rust-actions"><label>Date<input type="date" name="date" value="{{ today }}" required></label><label>Note<input name="note"></label></div><button>Déplacer les truies cochées</button>
   </form>

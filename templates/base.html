@@ -383,7 +383,7 @@
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <input type="hidden" name="type" id="fab-type" value="ia">
     <label id="fab-truie-wrap"><span id="fab-truie-label">Truie</span>
-      <input type="search" id="fab-truie-recherche" placeholder="N° de vanne, numéro de truie, RFID ou bande" inputmode="search" hidden>
+      <input type="search" id="fab-truie-recherche" placeholder="N° de vanne, numéro (ou un bout), RFID ou bande" inputmode="search" hidden>
       <select name="truie_id" id="fab-truie" required><option value="">Chargement…</option></select>
     </label>
     <p id="fab-groupe" hidden><a href="/inseminations?verraterie=1">Saisie par groupe (IA et chaleurs) →</a></p>
@@ -795,20 +795,21 @@
     }).catch(function(){});
   }).catch(function(){sow.replaceChildren(new Option('Liste indisponible',''));});
   function refreshMiseBasSows(){
+    if(typeInput.value==='mouvement') return;
     var verraterie=typeInput.value==='ia'||typeInput.value==='chaleur';
-    if(typeInput.value!=='mise_bas'&&typeInput.value!=='perte'&&!verraterie) return;
+    var miseBas=typeInput.value==='mise_bas';
     var query=(sowSearch.value||'').trim().toLowerCase();
     var perte=typeInput.value==='perte';
     // Perte porcelet : seulement les truies en maternité.
     var base=perte?_truieRows.filter(function(row){return Number(row.en_maternite)===1;}):_truieRows;
-    var rows=base.filter(function(row){
-      if(!query&&verraterie) return String(row.salle||'').indexOf('verrat')===0;
-      if(!query) return perte||Number(row.dans_periode_mise_bas)===1;
-      return [row.num_travail,row.rfid,row.bande_code,row.num_vanne].some(function(v){return String(v||'').toLowerCase().includes(query);});
+    var rows=query?base:base.filter(function(row){
+      if(verraterie) return String(row.salle||'').indexOf('verrat')===0;
+      if(miseBas) return Number(row.dans_periode_mise_bas)===1;
+      return true;
     });
-    // Un numéro de vanne tapé en entier l'emporte : « 22 » donne la vanne 22, pas 122 ni la truie 500220.
-    var exactes=query?rows.filter(function(row){return String(row.num_vanne||'').toLowerCase()===query;}):[];
-    if(exactes.length) rows=exactes;
+    // Numéro (ou un bout), RFID, bande ou vanne ; un n° de vanne tapé en
+    // entier l'emporte : « 22 » donne la vanne 22, pas 122 ni la truie 500220.
+    if(query) rows=window.eoTruies.filtrer(rows,query);
     if(perte) rows=rows.slice().sort(function(a,b){return (parseInt(a.num_vanne,10)||9999)-(parseInt(b.num_vanne,10)||9999);});
     var previous=sow.value;
     fillSelect(sow,rows,function(row){
@@ -818,7 +819,7 @@
     if(rows.some(function(row){return String(row.id)===previous;})) sow.value=previous;
     // Une seule truie correspond : elle est choisie d'office.
     if(query&&rows.length===1) { sow.value=String(rows[0].id); sow.dispatchEvent(new Event('change')); }
-    if(!rows.length) sow.options[0].text=query?'Aucune truie trouvée':(verraterie?'Aucune truie en verraterie':'Aucune truie dans la période de mise-bas');
+    if(!rows.length) sow.options[0].text=query?'Aucune truie trouvée':(verraterie?'Aucune truie en verraterie':(miseBas?'Aucune truie dans la période de mise-bas':(perte?'Aucune truie en maternité':'Aucune truie')));
   }
   sowSearch.addEventListener('input',function(){
     if(typeInput.value==='mouvement') refreshMovementSources(); else refreshMiseBasSows();
@@ -1046,14 +1047,14 @@
     sow.disabled=sansTruie; sow.required=!sansTruie;
     document.getElementById('fab-truie-wrap').hidden=sansTruie;
     sowLabel.textContent=loss?'Numéro de la truie':'Truie';
-    sowSearch.hidden=type!=='mise_bas'&&!loss&&!movement;
+    // La recherche est proposée partout où l'on choisit une truie.
+    sowSearch.hidden=sansTruie&&!movement;
     if(cochette) sowSearch.hidden=true;
-    sowSearch.placeholder=loss?'Écrire le numéro de la truie, son RFID ou sa bande'
-      :(movement?'Rechercher une bande, une truie ou une case':'Rechercher par numéro, RFID ou bande');
+    sowSearch.placeholder=movement?'Rechercher une bande, une truie ou une case':'N° de vanne, numéro (ou un bout), RFID ou bande';
     var verraterie=type==='ia'||type==='chaleur';
     document.getElementById('fab-groupe').hidden=!verraterie;
     if(verraterie) sowSearch.hidden=false;
-    if(type==='mise_bas'||loss||verraterie) refreshMiseBasSows(); else if(_truieRows.length) fillSelect(sow,_truieRows,function(row){return text(row.num_travail)+(row.bande_code?' · '+text(row.bande_code):'');});
+    if(!movement&&!sansTruie) refreshMiseBasSows();
     if(loss) casesDeLaBande();
     if(movement){refreshMovementSources();ajusterMouvement();}
     band.disabled=!loss; band.required=false;
@@ -1851,5 +1852,96 @@ table.eo-plie>tbody>tr:nth-child(n+11){display:none}
 </script>
 {% include "demo_feedback.html" %}
 <footer class="rust-footer">EO_Sevel · Version {{ app_version }} · © Emmanuel ORY · <a href="/contact">Contact et propriété</a></footer>
+<script>
+/* Recherche de truie commune à toutes les pages : numéro (en entier ou un
+   bout), n° national, RFID, bande ou n° de vanne de la case. Un n° de vanne
+   tapé en entier l'emporte : « 22 » donne la vanne 22, pas 122 ni 500220.
+   - <select data-truie> : un champ de recherche est ajouté au-dessus, les
+     options portent data-truie-id (id de la truie) ;
+   - <input type="search" data-filtre-truies="#id-du-tbody"> : filtre les
+     lignes <tr data-truie-id> d'un tableau. */
+window.eoTruies=(function(){
+  var index=null, attente=[];
+  function charger(fin){
+    if(index){ fin(index); return; }
+    attente.push(fin); if(attente.length>1) return;
+    function finir(rows){ index={}; (rows||[]).forEach(function(r){ index[String(r.id)]=r; }); attente.splice(0).forEach(function(f){ f(index); }); }
+    fetch('/api/truies',{credentials:'same-origin'}).then(function(r){ return r.ok?r.json():[]; }).then(finir).catch(function(){ finir([]); });
+  }
+  function norm(v){ return String(v==null?'':v).toLowerCase().replace(/[\s.]+/g,''); }
+  function vanneTapee(q){ q=norm(q); return /^v\d+$/.test(q)?q.slice(1):q; }
+  function correspond(r,q){
+    q=norm(q); if(!q) return true;
+    var v=vanneTapee(q);
+    return [r.num_travail,r.num_national,r.rfid,r.bande_code].some(function(x){ return norm(x).indexOf(q)>=0; })
+      || (r.num_vanne!=null && norm(r.num_vanne).indexOf(v)>=0);
+  }
+  function vanneExacte(r,q){ var v=vanneTapee(q); return v!=='' && r.num_vanne!=null && norm(r.num_vanne)===v; }
+  /* Lignes retenues : si un n° de vanne correspond exactement, seulement celles-là. */
+  function filtrer(rows,q){
+    var m=rows.filter(function(r){ return correspond(r,q); });
+    var ex=norm(q)?m.filter(function(r){ return vanneExacte(r,q); }):[];
+    return ex.length?ex:m;
+  }
+  function ligneDe(el,idx){
+    var id=el.getAttribute('data-truie-id'), r=id&&idx[id];
+    return r||{num_travail:el.getAttribute('data-truie-texte')||el.textContent};
+  }
+  function champ(placeholder){
+    var s=document.createElement('input');
+    s.type='search'; s.autocomplete='off'; s.className='eo-truie-recherche';
+    s.placeholder=placeholder||'N° de vanne, numéro (ou un bout), RFID ou bande';
+    s.setAttribute('aria-label','Rechercher une truie');
+    return s;
+  }
+  function brancherSelect(sel){
+    if(sel.dataset.truiePret) return; sel.dataset.truiePret='1';
+    var s=champ(sel.getAttribute('data-truie-placeholder'));
+    sel.parentNode.insertBefore(s,sel);
+    /* Structure d'origine : options et groupes, pour reconstruire la liste. */
+    var morceaux=Array.prototype.map.call(sel.children,function(n){
+      return n.tagName==='OPTGROUP'?{groupe:n,options:Array.prototype.slice.call(n.children)}:{option:n};
+    });
+    s.addEventListener('input',function(){
+      charger(function(idx){
+        var q=s.value, avant=sel.value, toutes=[];
+        morceaux.forEach(function(m){ (m.options||[m.option]).forEach(function(o){ if(o.value) toutes.push(o); }); });
+        var rows=toutes.map(function(o){ var r=ligneDe(o,idx); return {o:o,num_travail:r.num_travail,num_national:r.num_national,rfid:r.rfid,bande_code:r.bande_code,num_vanne:r.num_vanne}; });
+        var gardees=filtrer(rows,q).map(function(r){ return r.o; });
+        sel.replaceChildren();
+        morceaux.forEach(function(m){
+          if(m.option){ if(!m.option.value||gardees.indexOf(m.option)>=0) sel.appendChild(m.option); return; }
+          var opts=m.options.filter(function(o){ return gardees.indexOf(o)>=0; });
+          if(!opts.length) return;
+          m.groupe.replaceChildren.apply(m.groupe,opts); sel.appendChild(m.groupe);
+        });
+        if(gardees.indexOf(sel.querySelector('option[value="'+CSS.escape(avant)+'"]'))>=0) sel.value=avant;
+        if(norm(q)&&gardees.length===1){ sel.value=gardees[0].value; sel.dispatchEvent(new Event('change',{bubbles:true})); }
+        else if(norm(q)&&!gardees.length){ sel.value=''; }
+        s.classList.toggle('vide',!!norm(q)&&!gardees.length);
+      });
+    });
+  }
+  function brancherTableau(s){
+    if(s.dataset.truiePret) return; s.dataset.truiePret='1';
+    s.addEventListener('input',function(){
+      var corps=document.querySelector(s.getAttribute('data-filtre-truies')); if(!corps) return;
+      charger(function(idx){
+        var lignes=Array.prototype.slice.call(corps.querySelectorAll('tr[data-truie-id]'));
+        var rows=lignes.map(function(tr){ var r=ligneDe(tr,idx); return {tr:tr,num_travail:r.num_travail,num_national:r.num_national,rfid:r.rfid,bande_code:r.bande_code,num_vanne:r.num_vanne}; });
+        var gardees=filtrer(rows,s.value).map(function(r){ return r.tr; });
+        lignes.forEach(function(tr){ tr.hidden=gardees.indexOf(tr)<0; });
+        s.classList.toggle('vide',!!norm(s.value)&&!gardees.length);
+      });
+    });
+  }
+  function brancher(racine){
+    (racine||document).querySelectorAll('select[data-truie]').forEach(brancherSelect);
+    (racine||document).querySelectorAll('input[data-filtre-truies]').forEach(brancherTableau);
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ brancher(); }); else brancher();
+  return {charger:charger,correspond:correspond,filtrer:filtrer,brancher:brancher};
+})();
+</script>
 </body>
 </html>
