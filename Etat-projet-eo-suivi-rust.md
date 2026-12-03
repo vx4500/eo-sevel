@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.94.1** — Poids à viser au tri, départs par vagues, réformes corrigées.
+Version actuelle : **2.94.2** — Planning des départs dans le menu Ma gestion et dans Mes salles.
 
+
+Version Rust 2.94.2 : base.html — entrée « Planning des départs » (/departs/planning) dans le menu Ma gestion, section charcutiers, sous Retours d’abattoir ; salles.html — bouton « 📈 Planning des départs » dans l’en-tête du cadre Départs prévus.
 
 Version Rust 2.94.1 : départs — planning_departs : poids_a_viser (marge = poids × (prix + pénalité grille) − aliment cumulé, indice de consommation planning_ic 2,9 à 90 kg +1 %/kg, rendement 0,765 ; plage = marge à moins de 2 € de l’optimum) ; simulation porc par porc des chargements hebdomadaires (porcs ≥ bas de plage, erreur de tri planning_tri_kg ±6,5 kg) ; réglage planning_conso_kg_jour abandonné. Import économique : is_apport_reforme répond non dès qu’il y a des lignes de porcs (une ligne « Hors taxes réformes » classait à tort l’apport du 25/11) ; db::etablir_schema appelle economic_import::corriger_reformes_charcutiers (lots avec muscle ou plus-value technique remis hors réforme).
 

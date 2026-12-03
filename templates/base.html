@@ -247,7 +247,8 @@
       {% if 'ifip' in session.pages %}<a href="/ifip"><b>Références IFIP</b><small>Comparaison à la moyenne nationale</small></a>{% endif %}
     </div>{% endif %}
     {% if 'charcutiers' in session.pages or 'engraissement' in session.pages %}<div class="rust-sub-groupe"><h3>Abattoir et engraissement</h3>
-      {% if 'charcutiers' in session.pages %}<a href="/abattoir"><b>Retours d’abattoir</b><small>TMP, poids, plus-value, saisies</small></a>{% endif %}
+      {% if 'charcutiers' in session.pages %}<a href="/abattoir"><b>Retours d’abattoir</b><small>TMP, poids, plus-value, saisies</small></a>
+      <a href="/departs/planning"><b>Planning des départs</b><small>Poids à viser, porcs à charger par semaine</small></a>{% endif %}
       {% if session.engraisse and session.module_charcutiers_rfid and 'charcutiers' in session.pages %}<a href="/charcutiers"><b>Charcutiers RFID</b><small>Suivi individuel des porcs bagués</small></a>{% endif %}
       {% if session.engraisse and session.module_prestataires and 'engraissement' in session.pages %}<a href="/engraissement"><b>Prestataire</b><small>Engraissement confié à un tiers</small></a>{% endif %}
     </div>{% endif %}
