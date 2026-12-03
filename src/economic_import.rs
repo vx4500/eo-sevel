@@ -897,6 +897,14 @@ pub async fn classer_rubriques_veto(pool: &sqlx::SqlitePool) -> Result<u64, sqlx
     let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('achatveto') WHERE name='rubrique'")
         .fetch_one(pool)
         .await?;
+    // (2.97.0) Stade visé par le produit (truies, sous_mere, ps, tous) : les
+    // achats déjà enregistrés gardent « tous » (toutes les bandes du site).
+    let stade: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('achatveto') WHERE name='stade'")
+        .fetch_one(pool)
+        .await?;
+    if stade == 0 {
+        sqlx::query("ALTER TABLE achatveto ADD COLUMN stade TEXT NOT NULL DEFAULT 'tous'").execute(pool).await?;
+    }
     if existe > 0 {
         return Ok(0);
     }

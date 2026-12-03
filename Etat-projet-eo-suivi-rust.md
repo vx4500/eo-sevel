@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.96.0** — Recherche de truie par n° de vanne, RFID ou un bout du numéro dans toutes les fenêtres.
+Version actuelle : **2.97.0** — Ventilation des factures : site de livraison, jours de consommation, stade des produits véto, affectation automatique conservée.
 
+
+Version Rust 2.97.0 : affectation — bandes_pour_facture (règles communes import et refresh : aliment sans site ou stade inconnu → aucune ; cycle_present ; repli nearest_band), cycle_present vérifie le stade à date + JOURS_CONSOMMATION (3 j), stade « truies » (-gestation..sevrage), veto_stage(produit) (truies / sous_mere / ps / tous). achatveto.stade (TEXT NOT NULL DEFAULT 'tous', créée par economic_import::classer_rubriques_veto ; refresh l’utilise si la colonne existe). Aperçu d’import : propositions sur le site suggéré (ou l’unique site), menu « Pour qui » (stade_veto_N), champ caché propositions_ligne_N ; à la confirmation, bandes cochées identiques aux propositions → pas de verrou manuel, l’affectation reste automatique.
 
 Version Rust 2.96.0 : routes/truie_recherche.rs — truie_par_saisie (numéro, n° national ou RFID entiers ; puis n° de vanne de la case, « v22 » accepté ; puis un bout du numéro, du n° national ou du RFID s’il ne désigne qu’une truie ; réformées après les présentes), utilisée par soins::enregistrer (qui = truie) et mcp::truie_par_numero(_toute). base.html — window.eoTruies (index /api/truies, désormais avec num_national ; filtrer : vanne exacte prioritaire) ; select[data-truie] reçoit un champ de recherche (options data-truie-id) ; input[data-filtre-truies] filtre les tr[data-truie-id] ; saisie rapide : recherche pour tous les types avec truie. Branché sur maternité (adoptions donneuse/receveuse, recherche de la liste avec RFID), transferts (déplacer des truies), IA par groupe, sevrage de bande, page Soins.
 

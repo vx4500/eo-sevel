@@ -10795,13 +10795,32 @@ async fn economique_import_apercu(
             Some(s) if !matches!(s, "inconnu" | "auto") => s,
             _ => "tous",
         };
+        // Aliment et véto : mêmes règles que l'affectation automatique, sur
+        // le site de livraison (repéré sur le PDF, ou l'unique site).
+        let sites_suggeres = factures::suggest_sites(import_detail_str(&line, "destination"), &sites);
+        let mut sites_ligne: Vec<i64> = sites_suggeres.split(',').filter_map(|s| s.parse().ok()).collect();
+        if sites_ligne.is_empty() && sites.len() == 1 {
+            sites_ligne = sites.iter().filter_map(|s| s["id"].as_i64()).collect();
+        }
+        let stade_veto = (line.kind == "veto").then(|| {
+            if rubrique == Some("veto") {
+                crate::affectation::veto_stage(import_detail_str(&line, "produit").unwrap_or(&line.label))
+            } else {
+                "tous"
+            }
+        });
         let propositions: Vec<i64> = match (date_ref.as_deref(), line.kind.as_str()) {
+            (Some(d), "aliment" | "veto") if !sites_ligne.is_empty() => {
+                let stage = detected_stage.or(stade_veto).unwrap_or("tous");
+                crate::affectation::bandes_pour_facture(&state.pool, &line.kind, d, &sites_ligne, stage).await.unwrap_or_default()
+            }
             (Some(d), "aliment" | "veto" | "semence" | "genetique" | "vente") => {
                 crate::affectation::cycle_present(&state.pool, d, &[], stade).await.unwrap_or_default()
             }
             _ => Vec::new(),
         };
-        rows.push(json!({"propositions":propositions,"date_proposition":date_ref,"stade_detecte":detected_stage,"rubrique":rubrique,"sites_suggeres":factures::suggest_sites(import_detail_str(&line,"destination"),&sites),"details":line.details.clone(),"suggested_band":suggested_band,"suggestion_note":suggestion_note,"lot_ref":import_detail_str(&line,"frappe"),"ligne":number,"action":action,"anomalie":anomaly,"type":line.kind,"date":line.date,"reference":line.reference,"libelle":line.label,"quantite":line.quantity,"prix_unitaire":line.unit_price,"montant":line.amount}));
+        let propositions_texte = propositions.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        rows.push(json!({"propositions":propositions,"propositions_texte":propositions_texte,"stade_veto":stade_veto,"date_proposition":date_ref,"stade_detecte":detected_stage,"rubrique":rubrique,"sites_suggeres":sites_ligne.iter().map(i64::to_string).collect::<Vec<_>>().join(","),"details":line.details.clone(),"suggested_band":suggested_band,"suggestion_note":suggestion_note,"lot_ref":import_detail_str(&line,"frappe"),"ligne":number,"action":action,"anomalie":anomaly,"type":line.kind,"date":line.date,"reference":line.reference,"libelle":line.label,"quantite":line.quantity,"prix_unitaire":line.unit_price,"montant":line.amount}));
     }
     let summary = journal
         .2
@@ -11151,8 +11170,13 @@ async fn economique_import_confirmer(
                         .get(&format!("rubrique_ligne_{number}"))
                         .and_then(|r| crate::economic_import::rubrique_valide(r))
                         .unwrap_or_else(|| crate::economic_import::rubrique_veto(import_detail_str(line, "produit").unwrap_or(&line.label)));
-                    sqlx::query("INSERT INTO achatveto(date,produit,quantite,pu_ht,montant_ht,num_facture,fournisseur,bande_id,date_reference,sites_json,rubrique) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-                        .bind(line.date.as_deref()).bind(import_detail_str(line,"produit")).bind(import_detail_f64(line,"quantite")).bind(import_detail_f64(line,"pu_ht")).bind(line.amount).bind(reference).bind(import_detail_str(line,"fournisseur")).bind(band_id).bind(reference_date).bind(json!(sites).to_string()).bind(rubrique).execute(&mut *transaction).await?.last_insert_rowid()
+                    let stade = form
+                        .get(&format!("stade_veto_{number}"))
+                        .map(String::as_str)
+                        .filter(|s| matches!(*s, "truies" | "sous_mere" | "ps" | "tous"))
+                        .unwrap_or_else(|| if rubrique == "veto" { crate::affectation::veto_stage(import_detail_str(line, "produit").unwrap_or(&line.label)) } else { "tous" });
+                    sqlx::query("INSERT INTO achatveto(date,produit,quantite,pu_ht,montant_ht,num_facture,fournisseur,bande_id,date_reference,sites_json,rubrique,stade) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+                        .bind(line.date.as_deref()).bind(import_detail_str(line,"produit")).bind(import_detail_f64(line,"quantite")).bind(import_detail_f64(line,"pu_ht")).bind(line.amount).bind(reference).bind(import_detail_str(line,"fournisseur")).bind(band_id).bind(reference_date).bind(json!(sites).to_string()).bind(rubrique).bind(stade).execute(&mut *transaction).await?.last_insert_rowid()
                 };
                 if line.kind == "aliment" {
                     let stage = form
@@ -11194,7 +11218,16 @@ async fn economique_import_confirmer(
                     .filter_map(|k| k.strip_prefix(&prefixe).and_then(|id| id.parse::<i64>().ok()))
                     .collect();
                 multi.sort_unstable();
-                if !multi.is_empty() && !explicitly_without_band {
+                // Bandes cochées laissées telles que proposées : l'affectation
+                // reste automatique (parts selon les animaux présents, recalcul
+                // si les mouvements changent) au lieu d'être figée à la main.
+                let mut proposees: Vec<i64> = form
+                    .get(&format!("propositions_ligne_{number}"))
+                    .map(|t| t.split(',').filter_map(|s| s.parse().ok()).collect())
+                    .unwrap_or_default();
+                proposees.sort_unstable();
+                let inchangees = form.contains_key(&format!("propositions_ligne_{number}")) && proposees == multi;
+                if !multi.is_empty() && !explicitly_without_band && !inchangees {
                     let mut valides = Vec::new();
                     for id in &multi {
                         let ok = sqlx::query("INSERT INTO affectationfacturebande(categorie,facture_id,bande_id,automatique) SELECT ?,?,?,0 WHERE EXISTS(SELECT 1 FROM bande WHERE id=?)")

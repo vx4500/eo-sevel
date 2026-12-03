@@ -76,6 +76,9 @@ fn stage_matches(stage: &str, age: i64, s: crate::routes::BandSchedule) -> bool 
         "ps" => (s.weaning..s.transfer_finishing).contains(&age),
         "croissance" => (s.transfer_finishing..s.finishing_feed).contains(&age),
         "finition" => (s.finishing_feed..s.departure).contains(&age),
+        // Produits vétérinaires des truies (vaccins, synchronisation) : de la
+        // saillie au sevrage.
+        "truies" => (-s.gestation..s.weaning).contains(&age),
         "tous" => true,
         _ => false,
     }
@@ -91,6 +94,7 @@ fn stage_bounds(stage: &str, s: crate::routes::BandSchedule) -> Option<(i64, i64
         "ps" => Some((s.weaning, s.transfer_finishing)),
         "croissance" => Some((s.transfer_finishing, s.finishing_feed)),
         "finition" => Some((s.finishing_feed, s.departure)),
+        "truies" => Some((-s.gestation, s.weaning)),
         _ => None,
     }
 }
@@ -144,6 +148,26 @@ pub async fn nearest_band(
     Ok(meilleur.map(|(id, _)| id))
 }
 
+/// Jours après la livraison où la bande doit encore être au stade du produit.
+const JOURS_CONSOMMATION: i64 = 3;
+
+/// Stade visé par un produit vétérinaire, d'après son nom : truies (vaccins
+/// et synchronisation), porcelets sous la mère (fer, anticoccidien), post-
+/// sevrage (vaccins des porcelets sevrés) ; sinon toutes les bandes du site.
+pub fn veto_stage(produit: &str) -> &'static str {
+    let p = produit.to_uppercase();
+    let contient = |mots: &[&str]| mots.iter().any(|m| p.contains(m));
+    if contient(&["ERYSENG", "PARVO", "SUIGEN", "VIRBAGEST", "REGUMATE", "ALTRENOGEST", "REPROGEL", "OXYTOCIN", "LITTERGUARD", "GRIPORK", "RESPIPORC FLU"]) {
+        "truies"
+    } else if contient(&["PREVIRON", "GLEPTOSIL", "FERRO", "FER DEXTRAN", "BAYCOX", "TOLTRAZURIL", "BAYPROCOX", "FARMASEC", "PORCELET"]) {
+        "sous_mere"
+    } else if contient(&["GLASSER", "CIRCOVAC", "INGELVAC", "MYCOFLEX", "PORCILIS PCV", "M HYO", "M+PAC", "COLIPROTEC"]) {
+        "ps"
+    } else {
+        "tous"
+    }
+}
+
 /// Les mouvements priment ; à défaut, le cycle daté et le site de la bande
 /// donnent une présence prévisionnelle. Aucun rapprochement entre sites par similarité.
 pub async fn cycle_present(
@@ -166,13 +190,37 @@ pub async fn cycle_present(
         {
             result.push(id);
         }
-        if stage != "tous" && !age.is_some_and(|a| stage_matches(stage, a, schedule)) {
+        // L'aliment livré se mange les jours suivants : la bande doit encore
+        // être à ce stade quelques jours après la livraison (des truies qui
+        // passent en maternité le lendemain ne mangent plus l'aliment gestante).
+        if stage != "tous" && !age.is_some_and(|a| stage_matches(stage, a + JOURS_CONSOMMATION, schedule)) {
             result.retain(|x| *x != id);
         }
     }
     result.sort_unstable();
     result.dedup();
     Ok(result)
+}
+/// Bandes retenues pour une ligne de facture : celles présentes ce jour-là
+/// sur les sites livrés et au stade de l'aliment ; pour l'aliment, sans
+/// site ou stade connu, aucune ; sans bande pile au stade, la plus proche en
+/// âge sur le même site. Mêmes règles à l'import (bandes cochées d'office) et
+/// dans l'affectation automatique.
+pub async fn bandes_pour_facture(
+    pool: &SqlitePool,
+    category: &str,
+    date: &str,
+    sites: &[i64],
+    stage: &str,
+) -> anyhow::Result<Vec<i64>> {
+    if category == "aliment" && (sites.is_empty() || stage == "inconnu") {
+        return Ok(vec![]);
+    }
+    let trouvees = cycle_present(pool, date, sites, stage).await?;
+    if trouvees.is_empty() && category == "aliment" {
+        return Ok(nearest_band(pool, date, sites, stage).await?.into_iter().collect());
+    }
+    Ok(trouvees)
 }
 pub async fn boars(pool: &SqlitePool) -> anyhow::Result<u64> {
     let mut tx = pool.begin().await?;
@@ -199,7 +247,7 @@ async fn parts_presence(
         };
         poids.push(match stage {
             // Sous la mère : au prorata des portées (truies en maternité).
-            "gestation" | "lactation" | "sous_mere" => truies,
+            "gestation" | "lactation" | "sous_mere" | "truies" => truies,
             "ps" | "croissance" | "finition" => porcs,
             _ => truies + porcs,
         } as f64);
@@ -213,8 +261,12 @@ async fn parts_presence(
 }
 
 pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::Result<u64> {
+    // Achats véto : stade enregistré à l'import (colonne absente des bases
+    // antérieures à 2.97.0 tant qu'elles n'ont pas été migrées).
     let extra = if category == "aliment" {
         "stade_aliment"
+    } else if crate::db::colonne_presente(pool, table, "stade").await? {
+        "COALESCE(stade,'tous')"
     } else {
         "'tous'"
     };
@@ -239,23 +291,7 @@ pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::
         let bands = if let Some(date) =
             date.filter(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())
         {
-            if category == "aliment" && (sites.is_empty() || stage == "inconnu") {
-                vec![]
-            } else {
-                let trouvees = cycle_present(pool, &date, &sites, stage).await?;
-                // Aucune bande pile dans la fenêtre d'âge du stade : plutôt que
-                // de laisser la facture en attente indéfiniment, on l'attribue
-                // à la bande la plus proche en âge (avant ou après) sur le même
-                // site — l'éleveur peut toujours corriger la main.
-                if trouvees.is_empty() && category == "aliment" {
-                    match nearest_band(pool, &date, &sites, stage).await? {
-                        Some(id) => vec![id],
-                        None => vec![],
-                    }
-                } else {
-                    trouvees
-                }
-            }
+            bandes_pour_facture(pool, category, &date, &sites, stage).await?
         } else {
             vec![]
         };
@@ -529,6 +565,52 @@ mod tests {
         assert_eq!(count, 0);
         sqlx::raw_sql("INSERT INTO casesalle(id,salle_id,nom) VALUES(1,1,'C1'); INSERT INTO declarationmort(bande_code,date,case_id,nombre) VALUES('B2','2026-04-01',1,20);").execute(&p).await?;
         assert_eq!(present(&p, "2026-04-02", &[]).await?, vec![3]);
+        Ok(())
+    }
+
+    #[test]
+    fn stade_des_produits_veto() {
+        assert_eq!(veto_stage("ERYSENG PARVO FL 25D"), "truies");
+        assert_eq!(veto_stage("SUIGEN ENTERO 3 FL 50ML/25D"), "truies");
+        assert_eq!(veto_stage("VIRBAGEST FL 900ML"), "truies");
+        assert_eq!(veto_stage("PREVIRON 200MG/ML FL 100ML"), "sous_mere");
+        assert_eq!(veto_stage("PORCILIS GLASSER FL 50 ML/25D"), "ps");
+        assert_eq!(veto_stage("TAIL GUARD FLACON DE 500ML"), "tous");
+    }
+
+    /// Simulation en lecture seule sur une copie de la base (variable
+    /// EO_AFFECTATION_BASE) : bandes proposées à l'import avant et après.
+    #[tokio::test]
+    #[ignore]
+    async fn propositions_sur_une_copie() -> anyhow::Result<()> {
+        let Ok(chemin) = std::env::var("EO_AFFECTATION_BASE") else { return Ok(()) };
+        let p = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&chemin).read_only(true))
+            .await?;
+        let code = |ids: &[i64]| -> String { ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",") };
+        for (table, cat) in [("livraisonaliment", "aliment"), ("achatveto", "veto")] {
+            let extra = if cat == "aliment" { "stade_aliment" } else { "'tous'" };
+            let lignes: Vec<(i64, String, String, Option<String>, String)> = sqlx::query_as(&format!(
+                "SELECT id,COALESCE(NULLIF(trim(date_reference),''),trim(date)),sites_json,produit,{extra} FROM {table} ORDER BY date DESC,id DESC LIMIT 30"
+            ))
+            .fetch_all(&p)
+            .await?;
+            for (id, date, sites_json, produit, stade) in lignes {
+                let sites: Vec<i64> = serde_json::from_str(&sites_json).unwrap_or_default();
+                let stade = if stade == "auto" { feed_stage(produit.as_deref().unwrap_or_default()) } else { stade.as_str() };
+                let stade_import = if matches!(stade, "inconnu" | "auto") { "tous" } else { stade };
+                let avant = cycle_present(&p, &date, &[], stade_import).await?;
+                let stade = if cat == "veto" { veto_stage(produit.as_deref().unwrap_or_default()) } else { stade };
+                let apres = bandes_pour_facture(&p, cat, &date, &sites, stade).await?;
+                let actuelles: Vec<String> = sqlx::query_scalar("SELECT bande_id||CASE WHEN automatique=1 THEN 'a' ELSE '' END FROM affectationfacturebande WHERE categorie=? AND facture_id=? ORDER BY bande_id")
+                    .bind(cat).bind(id).fetch_all(&p).await?;
+                println!("{cat} {id} {date} {stade} sites={sites_json} {:?} | import avant=[{}] apres=[{}] enregistrees=[{}]",
+                    produit.unwrap_or_default(), code(&avant), code(&apres), actuelles.join(","));
+            }
+        }
+        let bandes: Vec<(i64, String)> = sqlx::query_as("SELECT id,code FROM bande ORDER BY id").fetch_all(&p).await?;
+        println!("BANDES {}", bandes.iter().map(|(i, c)| format!("{i}={c}")).collect::<Vec<_>>().join(" "));
         Ok(())
     }
 }
