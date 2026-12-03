@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.100.0** — Encart EDF Tempo sur le plan, bouton Caméras dans la barre du haut.
+Version actuelle : **2.100.1** — Motif de sortie « Morte à la mise-bas ».
 
+
+Version Rust 2.100.1 : SOW_EXIT_REASONS et la saisie rapide (base.html) — motif « Morte à la mise-bas » après « Complication de mise-bas / hémorragie » (compté en mort par diagramme_resultat, qui cherche « mort »).
 
 Version Rust 2.100.0 : src/tempo.rs — couleurs Tempo lues sur api-couleur-tempo.fr (today/tomorrow, codeJour 1/2/3), gardées en table tempo_jour, redemandées au plus tous les quarts d’heure tant qu’il en manque ; jour Tempo de 6 h à 6 h (jour_tempo). Plan : repère « tempo » (encart, calculé seulement s’il est posé), cadre gris les jours blancs, rouge les jours rouges. base.html : bouton Caméras entre Rapport et Imprimer si module_equipements.
 

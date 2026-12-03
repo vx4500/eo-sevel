@@ -4452,6 +4452,7 @@ const SOW_EXIT_REASONS: &[&str] = &[
     "Avortement / problème de gestation",
     "Prolapsus",
     "Complication de mise-bas / hémorragie",
+    "Morte à la mise-bas",
     "Boiterie / appareil locomoteur",
     "Mamelle / allaitement",
     "État corporel insuffisant",
