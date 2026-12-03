@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.99.0** — Véhicules reconnus sur les caméras (équarrissage, aliment…) d’après les exemples de l’éleveur, sur place.
+Version actuelle : **2.100.0** — Encart EDF Tempo sur le plan, bouton Caméras dans la barre du haut.
 
+
+Version Rust 2.100.0 : src/tempo.rs — couleurs Tempo lues sur api-couleur-tempo.fr (today/tomorrow, codeJour 1/2/3), gardées en table tempo_jour, redemandées au plus tous les quarts d’heure tant qu’il en manque ; jour Tempo de 6 h à 6 h (jour_tempo). Plan : repère « tempo » (encart, calculé seulement s’il est posé), cadre gris les jours blancs, rouge les jours rouges. base.html : bouton Caméras entre Rapport et Imprimer si module_equipements.
 
 Version Rust 2.99.0 : src/vehicules.rs — empreinte d’un véhicule (imagette 32×32 découpée par ffmpeg : 12 bacs de teinte décalés d’un demi-bac + 4 de gris, couleurs moyennes 4×4, centre et taille du cadre), distance (couleurs + disposition×2 + place), proposer = exemple le plus proche sous SEUIL 0,6 (+0,5 si autre caméra), visites (même type à moins de 20 min, « ignorer » exclu). Migration 0037_vehicule_vu (passage_id, indice, camera_id, empreinte, type, par ; déclencheur : la purge garde les exemples nommés). camera_passage.importee (photos déposées : hors passages et hors purge). Empreintes calculées à l’enregistrement d’un passage, sinon à l’affichage (60 par page). Page Passages : cadre « Véhicules du jour », menu de type par véhicule (POST /equipements/cameras/passage/{id}/vehicule/{indice}). Page /equipements/cameras/exemples : dépôt de 10 photos (ffmpeg → JPEG, détection, toute la photo si aucun véhicule), type d’un coup, compte des exemples. Essai #[ignore] essai_sur_les_vraies_photos (EO_VEHICULES_BASE, EO_VEHICULES_PHOTOS).
 

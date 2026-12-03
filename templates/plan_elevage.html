@@ -51,6 +51,10 @@
 .rep.journal b.titre{display:block;border-bottom:1px solid #bae6fd;margin-bottom:2px}
 .rep.journal .op{display:block}
 .rep.journal .op i{font-style:normal;color:#0369a1;font-weight:600}
+.rep.tempo{max-width:16em}.rep.tempo .op{margin-top:2px}.rep.tempo .op i{font-weight:400;color:#334155}
+.rep.tempo .tp{display:inline-block;min-width:4.2em;text-align:center;padding:0 6px;border-radius:4px;font-weight:700;border:1px solid #94a3b8}
+.rep.tempo .tp.bleu{background:#1d4ed8;color:#fff;border-color:#1d4ed8}.rep.tempo .tp.blanc{background:#fff;color:#0f172a}.rep.tempo .tp.rouge{background:#dc2626;color:#fff;border-color:#dc2626}.rep.tempo .tp.inconnu{background:#e2e8f0;color:#475569}
+.rep.tempo-blanc{border-color:#64748b;border-width:2px}.rep.tempo-rouge{border-color:#dc2626;border-width:3px;background:#fef2f2}
 .plan-journal ul{list-style:none;padding:0;margin:0}
 .plan-journal li{padding:5px 0;border-bottom:1px solid #e5e7eb}
 .plan-journal li i{font-style:normal;color:#0369a1;font-weight:600;margin-right:6px}
@@ -156,6 +160,7 @@
     <option value="note">📝 Note (à écrire ou dicter)</option>
     <option value="operations">📋 Dernières opérations (déplacements, mises-bas, départs…)</option>
     <option value="a_venir">📅 À venir (mises-bas, sevrages, vaccins… sur 14 jours)</option>
+    <option value="tempo">⚡ EDF Tempo (couleur du jour et de demain)</option>
   </select></label>
   <label id="plan-choix-salle">Salle<select id="plan-salle">{% for s in salles %}<option value="{{ s.id }}">{{ s.nom }}</option>{% endfor %}</select></label>
   <label id="plan-choix-programme" hidden>Programme<select id="plan-programme">{% for p in programmes %}<option value="{{ p.id }}">{{ p.nom }}</option>{% else %}<option value="">Aucun programme d'éclairage</option>{% endfor %}</select></label>
@@ -340,6 +345,11 @@
         return p ? (p.allume ? '💡' : '⚫') + ' ' + esc(p.nom) : 'Programme supprimé';
       case 'note':
         return r.libelle ? esc(r.libelle).replace(/\n/g, '<br>') : '📝 <i>Note vide</i>';
+      case 'tempo':
+        var tp = etat.tempo || {};
+        function pastille(c){ return '<span class="tp ' + (c || 'inconnu') + '">' + (c ? c.toUpperCase() : '?') + '</span>'; }
+        return '<b class="titre">⚡ EDF Tempo</b><span class="op">' + pastille(tp.actuelle) + ' <i>' + esc(tp.actuelle_jusqua || '') + '</i></span>' +
+          '<span class="op">' + pastille(tp.prochaine) + ' <i>' + esc(tp.prochaine_texte || 'demain') + '</i></span>';
       case 'operations': case 'a_venir':
         var ops = lignesJournal(r).slice(0, 8).map(function(o){
           return '<span class="op"><i>' + esc(o.quand) + '</i> ' + esc(o.texte) + '</span>';
@@ -359,6 +369,7 @@
       if (r.type == 'texte') cl += ' texte';
       if (r.type == 'note') cl += ' note';
       if (r.type == 'operations' || r.type == 'a_venir') cl += ' journal';
+      if (r.type == 'tempo') { var tc = (etat.tempo || {}).actuelle; cl += ' journal tempo' + (tc == 'rouge' ? ' tempo-rouge' : tc == 'blanc' ? ' tempo-blanc' : ''); }
       else if (r.type == 'case' || r.type == 'camera' || r.type == 'note') {}
       else if (r.type == 'compteur') { var k = compteur(r.libelle); cl += !k || k.age_s == null || k.age_s > 900 ? ' agee' : ''; }
       else if (r.type == 'zigbee') {
@@ -476,7 +487,7 @@
     var actif = document.activeElement;
     if (rafraichir && panneau.contains(actif) && actif.tagName == 'INPUT') return;
     ouvert = r; var h = '';
-    if (r.type == 'texte') { fermer(); return; }
+    if (r.type == 'texte' || r.type == 'tempo') { fermer(); return; }
     if (r.type == 'note') { if (!rafraichir) ouvrirNote(r); return; }
     if (r.type == 'operations' || r.type == 'a_venir') {
       h = '<div class="plan-journal"><h2>' + titreJournal(r) + '</h2><ul>' + (lignesJournal(r).map(function(o){
@@ -807,7 +818,7 @@
       document.getElementById('plan-choix-compteur').hidden = type.value != 'compteur';
       document.getElementById('plan-choix-camera').hidden = type.value != 'camera';
       document.getElementById('plan-choix-case').hidden = type.value != 'case';
-      document.getElementById('plan-choix-salle').hidden = ['eclairage','texte','note','operations','a_venir','relais','zigbee','case','compteur','camera'].indexOf(type.value) >= 0;
+      document.getElementById('plan-choix-salle').hidden = ['eclairage','texte','note','operations','a_venir','tempo','relais','zigbee','case','compteur','camera'].indexOf(type.value) >= 0;
       document.getElementById('plan-choix-relais').hidden = type.value != 'relais';
       document.getElementById('plan-choix-programme').hidden = type.value != 'eclairage';
       document.getElementById('plan-choix-texte').hidden = type.value != 'texte';
@@ -829,7 +840,7 @@
       else if (type.value == 'relais') d.ref_id = document.getElementById('plan-relais').value;
       else if (type.value == 'eclairage') d.ref_id = document.getElementById('plan-programme').value;
       else if (type.value == 'texte') d.libelle = document.getElementById('plan-texte').value;
-      else if (['note','operations','a_venir'].indexOf(type.value) >= 0) {}
+      else if (['note','operations','a_venir','tempo'].indexOf(type.value) >= 0) {}
       else d.ref_id = document.getElementById('plan-salle').value;
       poster('/ambiance/plan/repere', d).then(charger).catch(function(x){ alert(x.message); });
     });

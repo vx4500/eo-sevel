@@ -24,6 +24,7 @@ mod sms_free;
 mod soupe;
 mod tunnel;
 mod vehicules;
+mod tempo;
 mod templates;
 
 use axum::middleware;

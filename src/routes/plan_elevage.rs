@@ -11,7 +11,7 @@
 
 use super::*;
 
-const TYPES: [&str; 15] = [
+const TYPES: [&str; 16] = [
     "camera",
     "compteur",
     "case",
@@ -27,6 +27,7 @@ const TYPES: [&str; 15] = [
     "note",
     "operations",
     "a_venir",
+    "tempo",
 ];
 
 /// Encart « Dernières opérations » : les saisies récentes, regroupées par
@@ -331,15 +332,17 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
     // Encarts « Dernières opérations » et « À venir » : calculés seulement
     // s'ils sont posés sur le plan (la page se relit toutes les 30 s).
     let encarts: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT type FROM plan_repere WHERE type IN ('operations','a_venir')",
+        "SELECT DISTINCT type FROM plan_repere WHERE type IN ('operations','a_venir','tempo')",
     )
     .fetch_all(&state.pool)
     .await?;
     let operations = if encarts.iter().any(|t| t == "operations") { operations(&state.pool).await? } else { vec![] };
     let a_venir = if encarts.iter().any(|t| t == "a_venir") { super::conduite::a_venir(&state.pool, 14).await? } else { vec![] };
+    let tempo = if encarts.iter().any(|t| t == "tempo") { crate::tempo::encart(&state.pool).await } else { Value::Null };
     Ok(axum::Json(json!({
         "operations": operations,
         "a_venir": a_venir,
+        "tempo": tempo,
         "cameras": cameras,
         "compteurs": compteurs,
         "cases": cases,
@@ -627,7 +630,7 @@ pub(super) async fn repere(
         if type_repere == "texte" && libelle.is_none() {
             return Err(AppError::Invalid("Écrivez le texte du repère".into()));
         }
-        if !matches!(type_repere.as_str(), "texte" | "note" | "zigbee" | "compteur" | "operations" | "a_venir")
+        if !matches!(type_repere.as_str(), "texte" | "note" | "zigbee" | "compteur" | "operations" | "a_venir" | "tempo")
             && ref_id.is_none()
         {
             return Err(AppError::Invalid(
