@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Exemples de véhicules — Caméras — EO_Sevel{% endblock %}
+{% block content %}<div class="equipment-console">
+<section class="equipment-head">
+  <div><p class="equipment-eyebrow">MES ÉQUIPEMENTS · CAMÉRAS</p><h1>🚚 Exemples de véhicules</h1><p>Déposez des photos d’un véhicule (prises par la caméra de préférence) et dites ce que c’est : les passages qui lui ressemblent seront reconnus d’eux-mêmes. Tout reste sur ce serveur.</p></div>
+  <span class="equipment-state {% if appris %}actif{% else %}attente{% endif %}">{% if appris %}{% for a in appris %}{{ a.nom }} : {{ a.nombre }}{% if not loop.last %} · {% endif %}{% endfor %}{% else %}Aucun exemple{% endif %}</span>
+</section>
+
+{% if session.peut_modifier %}<section class="card"><h2>Déposer des photos</h2>
+<form method="post" action="/equipements/cameras/exemples" enctype="multipart/form-data" class="cp-depot">
+<input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+<label>Photos (10 au plus)<input type="file" name="photos" accept="image/*" multiple required></label>
+<label>Prises par la caméra<select name="camera_id" required>{% for c in cameras %}<option value="{{ c.id }}">{{ c.nom }} (n° {{ c.id }})</option>{% endfor %}</select></label>
+<label>Ce que c’est<select name="type"><option value="">— je nommerai après —</option>{% for t in types_vehicules %}<option value="{{ t.code }}">{{ t.nom }}</option>{% endfor %}</select></label>
+<button>Déposer</button>
+</form>
+<p class="muted">Le véhicule est cherché sur la photo ; s’il n’est pas trouvé, toute la photo sert d’exemple. Une capture de la caméra vaut mieux qu’une photo de téléphone : le véhicule y a la même taille et la même place qu’à ses vrais passages. Vous pouvez aussi nommer directement un véhicule sous ses photos dans <a href="/equipements/cameras/passages?genre=vehicule">Passages</a>.</p>
+</section>{% endif %}
+
+{% if photos %}<div class="cp-grille">
+{% for p in photos %}<figure class="card cp-passage" id="passage-{{ p.id }}">
+<a class="cp-photo" href="/equipements/cameras/passage/{{ p.id }}/photo" target="_blank" rel="noopener"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Photo d’exemple du {{ p.jour_texte }}" loading="lazy">
+{% for b in p.boites %}<span class="cp-boite {{ b.genre }}" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"><em>{% if b.numero %}{{ b.numero }} · {% endif %}{% if b.type_nom %}{{ b.type_nom }}{% if b.propose %} ?{% endif %}{% else %}{{ b.nom }}{% endif %}</em></span>{% endfor %}</a>
+<figcaption><b>Déposée le {{ p.jour_texte }} à {{ p.heure }}</b> · {{ p.camera or 'caméra supprimée' }}
+{% if session.peut_modifier %}{% for b in p.boites %}{% if b.numero %}<form method="post" action="/equipements/cameras/passage/{{ p.id }}/vehicule/{{ b.indice }}" class="cp-vehicule"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><label>🚚 {{ b.numero }}{% if b.propose %} <small class="muted">reconnu{% if b.ressemblance is not none %} à {{ b.ressemblance|int }} %{% endif %}</small>{% endif %} <select name="type"><option value="">— pas nommé —</option>{% for t in types_vehicules %}<option value="{{ t.code }}"{% if t.code == b.type %} selected{% endif %}>{{ t.nom }}</option>{% endfor %}</select></label> <button class="ghost">{% if b.propose %}Confirmer{% else %}Enregistrer{% endif %}</button></form>{% endif %}{% endfor %}<form method="post" action="/equipements/cameras/passage/{{ p.id }}/supprimer"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer la photo</button></form>{% endif %}</figcaption>
+</figure>{% endfor %}
+</div>{% endif %}
+<p><a href="/equipements/cameras">← Retour aux caméras</a> · <a href="/equipements/cameras/passages">📸 Passages</a></p>
+</div>{% endblock %}

@@ -22,14 +22,18 @@
 {% for j in jours %}<a href="/equipements/cameras/passages?jour={{ j.jour }}{% if camera %}&camera={{ camera }}{% endif %}{% if genre %}&genre={{ genre }}{% endif %}" class="{% if j.jour == jour %}actif{% endif %}">{{ j.texte }} <small>({{ j.nb }})</small></a>{% endfor %}
 </section>{% endif %}
 
+{% if visites %}<section class="card cp-visites"><h2>🚚 Véhicules du jour</h2><ul>
+{% for v in visites %}<li><b>{{ v.debut }}{% if v.fin != v.debut %} → {{ v.fin }}{% endif %}</b> · {% if v.type_nom %}{{ v.type_nom }}{% if not v.confirmee %} <span class="muted">(reconnu)</span>{% endif %}{% else %}<span class="muted">véhicule pas encore reconnu</span>{% endif %} · {{ v.photos }} photo{% if v.photos > 1 %}s{% endif %}</li>{% endfor %}
+</ul><p class="muted">Nommez un véhicule sous sa photo (équarrissage, aliment, ramassage…) : il sert d’exemple et les suivants qui lui ressemblent sont reconnus d’eux-mêmes. Tout se fait sur ce serveur, aucune image ne sort de l’élevage. « À ignorer » pour un véhicule garé qu’on voit tout le temps.</p></section>{% endif %}
+
 {% if photos %}<div class="cp-grille">
 {% for p in photos %}<figure class="card cp-passage" id="passage-{{ p.id }}">
 <a class="cp-photo" href="/equipements/cameras/passage/{{ p.id }}/photo" target="_blank" rel="noopener"><img src="/equipements/cameras/passage/{{ p.id }}/photo" alt="Passage du {{ p.jour_texte }} à {{ p.heure }}" loading="lazy"><span class="cp-horodatage">{{ p.jour_texte }} · {{ p.heure }}</span>
-{% for b in p.boites %}<span class="cp-boite {{ b.genre }}" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"><em>{{ b.nom }}</em></span>{% endfor %}</a>
+{% for b in p.boites %}<span class="cp-boite {{ b.genre }}" style="left:{{ (b.x * 100)|round(1) }}%;top:{{ (b.y * 100)|round(1) }}%;width:{{ (b.l * 100)|round(1) }}%;height:{{ (b.h * 100)|round(1) }}%"><em>{% if b.numero %}{{ b.numero }} · {% endif %}{% if b.type_nom %}{{ b.type_nom }}{% if b.propose %} ?{% endif %}{% else %}{{ b.nom }}{% endif %}</em></span>{% endfor %}</a>
 <figcaption><b>{{ p.jour_texte }} à {{ p.heure }}</b> · {{ p.camera or 'caméra supprimée' }} · {{ p.resume }} <small class="muted">(sûr à {{ (p.score * 100)|round|int }} %)</small>
-{% if session.peut_modifier %}<form method="post" action="/equipements/cameras/passage/{{ p.id }}/supprimer" class="no-print"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer</button></form>{% endif %}</figcaption>
+{% if session.peut_modifier %}{% for b in p.boites %}{% if b.numero %}<form method="post" action="/equipements/cameras/passage/{{ p.id }}/vehicule/{{ b.indice }}" class="cp-vehicule no-print"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">{% if camera %}<input type="hidden" name="camera" value="{{ camera }}">{% endif %}{% if genre %}<input type="hidden" name="genre" value="{{ genre }}">{% endif %}<label>🚚 {{ b.numero }}{% if b.propose %} <small class="muted">reconnu{% if b.ressemblance is not none %} à {{ b.ressemblance|int }} %{% endif %}</small>{% endif %} <select name="type"><option value="">— pas nommé —</option>{% for t in types_vehicules %}<option value="{{ t.code }}"{% if t.code == b.type %} selected{% endif %}>{{ t.nom }}</option>{% endfor %}</select></label> <button class="ghost">{% if b.propose %}Confirmer{% else %}Enregistrer{% endif %}</button></form>{% endif %}{% endfor %}<form method="post" action="/equipements/cameras/passage/{{ p.id }}/supprimer" class="no-print"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Supprimer</button></form>{% endif %}</figcaption>
 </figure>{% endfor %}
 </div>
 {% else %}<section class="card"><p>Aucune photo pour l’instant. Cochez « Détecter les personnes », « les véhicules » ou « les animaux » sur une caméra dans <a href="/equipements/cameras">Caméras</a> : une photo sera gardée à chaque passage.</p></section>{% endif %}
-<p><a href="/equipements/cameras">← Retour aux caméras</a></p>
+<p><a href="/equipements/cameras">← Retour aux caméras</a> · <a href="/equipements/cameras/exemples">🚚 Déposer des photos d’exemple</a></p>
 </div>{% endblock %}

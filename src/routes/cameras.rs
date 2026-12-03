@@ -401,8 +401,8 @@ pub(super) async fn page(
         "SELECT c.id, c.nom, c.url, c.identifiant, \
          (c.mot_de_passe IS NOT NULL AND c.mot_de_passe<>'') AS mdp, c.salle_id, c.actif, s.nom AS salle, \
          c.detection, c.detection_sms, c.detection_vehicules, c.detection_animaux, c.coupure_plages, \
-         (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.quand >= date('now','localtime')) AS passages_jour, \
-         (SELECT MAX(p.quand) FROM camera_passage p WHERE p.camera_id=c.id) AS dernier_passage \
+         (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.importee=0 AND p.quand >= date('now','localtime')) AS passages_jour, \
+         (SELECT MAX(p.quand) FROM camera_passage p WHERE p.camera_id=c.id AND p.importee=0) AS dernier_passage \
          FROM camera c LEFT JOIN salle s ON s.id=c.salle_id ORDER BY s.ordre, s.nom, c.nom",
     )
     .await?;
@@ -427,7 +427,7 @@ pub(super) async fn page(
     let mut recents = generic_rows(
         pool,
         "SELECT p.id, p.quand, p.personnes, p.boites, c.nom AS camera FROM camera_passage p \
-         LEFT JOIN camera c ON c.id=p.camera_id ORDER BY p.quand DESC LIMIT 6",
+         LEFT JOIN camera c ON c.id=p.camera_id WHERE p.importee=0 ORDER BY p.quand DESC LIMIT 6",
     )
     .await?;
     for passage in &mut recents {
@@ -931,17 +931,23 @@ async fn enregistrer_passage(
     let mut genres: Vec<&str> = objets.iter().map(|b| b.genre.code()).collect();
     genres.sort();
     genres.dedup();
-    sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites, genres) VALUES (?,?,?,?,?,?,?)")
+    let boites = Value::Array(boites).to_string();
+    let passage_id = sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites, genres) VALUES (?,?,?,?,?,?,?)")
         .bind(camera_id)
         .bind(quand.format("%Y-%m-%d %H:%M:%S").to_string())
         .bind(&relatif)
         .bind(personnes as i64)
         .bind(f64::from(arrondi(score)))
-        .bind(Value::Array(boites).to_string())
+        .bind(&boites)
         .bind(genres.join(","))
         .execute(pool)
         .await
-        .map_err(|e| format!("passage non enregistré : {e}"))?;
+        .map_err(|e| format!("passage non enregistré : {e}"))?
+        .last_insert_rowid();
+    // Empreinte des véhicules pour les reconnaître (équarrissage, aliment…).
+    if let Err(e) = crate::vehicules::completer_passage(pool, passage_id, camera_id, &photo, &boites).await {
+        tracing::debug!(erreur=%e, "empreinte des véhicules non calculée");
+    }
     Ok(())
 }
 
@@ -958,7 +964,7 @@ fn chemin_photo(dossier: &std::path::Path, relatif: &str) -> Option<std::path::P
 /// Retire les passages de plus de 30 jours et leurs photos.
 async fn purger(pool: &SqlitePool, dossier: &std::path::Path) -> Result<(), String> {
     let limite = (Local::now() - Duration::days(JOURS_GARDES)).format("%Y-%m-%d").to_string();
-    let anciens: Vec<(i64, String)> = sqlx::query_as("SELECT id, fichier FROM camera_passage WHERE quand < ?")
+    let anciens: Vec<(i64, String)> = sqlx::query_as("SELECT id, fichier FROM camera_passage WHERE quand < ? AND importee=0")
         .bind(&limite)
         .fetch_all(pool)
         .await
@@ -992,6 +998,7 @@ pub(super) async fn passages(
     let camera = query.get("camera").and_then(|v| v.parse::<i64>().ok());
     let genre = query.get("genre").map(String::as_str).filter(|g| ["personne", "vehicule", "animal"].contains(g));
     let mut filtre = camera.map(|c| format!(" AND p.camera_id={c}")).unwrap_or_default();
+    filtre.push_str(" AND p.importee=0");
     match genre {
         // Les premiers passages, sans colonne genres, n'avaient que des personnes.
         Some("personne") => filtre.push_str(" AND (p.genres IS NULL OR p.genres LIKE '%personne%')"),
@@ -1012,7 +1019,7 @@ pub(super) async fn passages(
         Some(j) => generic_rows(
             pool,
             &format!(
-                "SELECT p.id, p.quand, p.personnes, p.score, p.boites, c.nom AS camera \
+                "SELECT p.id, p.camera_id, p.fichier, p.quand, p.personnes, p.score, p.boites, c.nom AS camera \
                  FROM camera_passage p LEFT JOIN camera c ON c.id=p.camera_id \
                  WHERE substr(p.quand,1,10)='{j}'{filtre} ORDER BY p.quand DESC"
             ),
@@ -1020,14 +1027,31 @@ pub(super) async fn passages(
         .await?,
         None => vec![],
     };
+    let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
+    let visites = reconnaitre_vehicules(pool, &dossier, &mut photos).await;
     for photo in &mut photos {
         let (jour, heure) = jour_et_heure(photo["quand"].as_str().unwrap_or(""));
         photo["jour_texte"] = json!(jour);
         photo["heure"] = json!(heure);
-        let (boites, resume) = boites_et_resume(photo["boites"].as_str());
+        let types = photo["types_vehicules"].take();
+        let (mut boites, resume) = boites_et_resume(photo["boites"].as_str());
+        if let (Some(boites), Some(types)) = (boites.as_array_mut(), types.as_object()) {
+            for (indice, t) in types {
+                if let Some(b) = indice.parse::<usize>().ok().and_then(|i| boites.get_mut(i)) {
+                    for (k, v) in t.as_object().into_iter().flatten() {
+                        b[k] = v.clone();
+                    }
+                }
+            }
+        }
         photo["boites"] = boites;
         photo["resume"] = json!(resume);
     }
+    ctx.insert("visites".into(), Value::Array(visites));
+    ctx.insert(
+        "types_vehicules".into(),
+        Value::Array(crate::vehicules::TYPES.iter().map(|(code, nom)| json!({"code": code, "nom": nom})).collect()),
+    );
     let jours: Vec<Value> = jours
         .into_iter()
         .map(|mut j| {
@@ -1053,6 +1077,289 @@ pub(super) async fn passages(
     render(&state, "camera_passages.html", Value::Object(ctx))
 }
 
+/// Empreintes encore à calculer à l'affichage d'une page (anciens passages).
+const EMPREINTES_PAR_PAGE: usize = 60;
+
+/// Type de chaque véhicule des photos (nommé par l'éleveur, ou proposé
+/// d'après ses exemples) rangé dans photo["types_vehicules"][indice], et
+/// visites de la journée, de la plus récente à la plus ancienne.
+async fn reconnaitre_vehicules(pool: &SqlitePool, dossier: &std::path::Path, photos: &mut [Value]) -> Vec<Value> {
+    let mut a_calculer = EMPREINTES_PAR_PAGE;
+    for photo in photos.iter() {
+        let (Some(id), Some(camera), Some(boites)) = (photo["id"].as_i64(), photo["camera_id"].as_i64(), photo["boites"].as_str()) else { continue };
+        if a_calculer == 0 || crate::vehicules::vehicules_des_boites(boites).is_empty() {
+            continue;
+        }
+        let faits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vehicule_vu WHERE passage_id=?").bind(id).fetch_one(pool).await.unwrap_or(0);
+        if faits as usize >= crate::vehicules::vehicules_des_boites(boites).len() {
+            continue;
+        }
+        let Some(jpeg) = photo["fichier"].as_str().and_then(|f| chemin_photo(dossier, f)).and_then(|c| std::fs::read(c).ok()) else { continue };
+        a_calculer -= 1;
+        if let Err(e) = crate::vehicules::completer_passage(pool, id, camera, &jpeg, boites).await {
+            tracing::debug!(erreur=%e, passage=id, "empreinte des véhicules non calculée");
+        }
+    }
+    let exemples = crate::vehicules::exemples(pool).await;
+    let mut vus: Vec<(String, Option<String>, bool)> = Vec::new();
+    for photo in photos.iter_mut() {
+        let (Some(id), Some(camera)) = (photo["id"].as_i64(), photo["camera_id"].as_i64()) else { continue };
+        let lignes: Vec<(i64, String, Option<String>)> =
+            sqlx::query_as("SELECT indice, empreinte, type FROM vehicule_vu WHERE passage_id=? ORDER BY indice")
+                .bind(id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+        let mut types = serde_json::Map::new();
+        for (numero, (indice, empreinte, nomme)) in lignes.into_iter().enumerate() {
+            let (type_code, propose, ecart) = match nomme {
+                Some(t) => (Some(t), false, None),
+                None => {
+                    let e: Vec<f32> = serde_json::from_str(&empreinte).unwrap_or_default();
+                    match crate::vehicules::proposer(&exemples, camera, &e) {
+                        Some((t, d)) => (Some(t), true, Some(d)),
+                        None => (None, false, None),
+                    }
+                }
+            };
+            vus.push((photo["quand"].as_str().unwrap_or("").to_string(), type_code.clone(), !propose && type_code.is_some()));
+            types.insert(
+                indice.to_string(),
+                json!({
+                    "indice": indice,
+                    "numero": numero + 1,
+                    "type": type_code,
+                    "type_nom": type_code.as_deref().and_then(crate::vehicules::nom_type),
+                    "propose": propose,
+                    "ressemblance": ecart.map(|d| ((1.0 - d / crate::vehicules::SEUIL) * 100.0).round().max(0.0)),
+                }),
+            );
+        }
+        photo["types_vehicules"] = Value::Object(types);
+    }
+    vus.sort_by(|a, b| a.0.cmp(&b.0));
+    let heure = |q: &str| q.get(11..16).unwrap_or("").replace(':', "h");
+    crate::vehicules::visites(&vus)
+        .into_iter()
+        .rev()
+        .map(|v| {
+            json!({
+                "debut": heure(&v.debut),
+                "fin": heure(&v.fin),
+                "type_nom": v.type_code.as_deref().and_then(crate::vehicules::nom_type),
+                "photos": v.photos,
+                "confirmee": v.confirmee,
+            })
+        })
+        .collect()
+}
+
+/// Nomme un véhicule d'une photo (ou retire son nom) : il devient un exemple
+/// pour reconnaître les suivants.
+pub(super) async fn nommer_vehicule(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path((id, indice)): Path<(i64, i64)>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let type_code = form.get("type").map(|t| t.trim()).filter(|t| !t.is_empty());
+    if let Some(t) = type_code {
+        if crate::vehicules::nom_type(t).is_none() {
+            return Err(AppError::Invalid(format!("type de véhicule inconnu : {t}")));
+        }
+    }
+    let (camera_id, fichier, boites, jour, importee): (i64, String, String, String, i64) =
+        sqlx::query_as("SELECT camera_id, fichier, COALESCE(boites,'[]'), substr(quand,1,10), importee FROM camera_passage WHERE id=?")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
+    let deja: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vehicule_vu WHERE passage_id=? AND indice=?")
+        .bind(id)
+        .bind(indice)
+        .fetch_one(&state.pool)
+        .await?;
+    if deja == 0 {
+        let jpeg = chemin_photo(&dossier, &fichier).and_then(|c| std::fs::read(c).ok()).ok_or(AppError::NotFound)?;
+        crate::vehicules::completer_passage(&state.pool, id, camera_id, &jpeg, &boites)
+            .await
+            .map_err(AppError::Invalid)?;
+    }
+    let fait = sqlx::query("UPDATE vehicule_vu SET type=?, par=? WHERE passage_id=? AND indice=?")
+        .bind(type_code)
+        .bind(type_code.map(|_| session.nom.clone()))
+        .bind(id)
+        .bind(indice)
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+    if fait == 0 {
+        return Err(AppError::NotFound);
+    }
+    if importee == 1 {
+        return Ok(Redirect::to(&format!("/equipements/cameras/exemples#passage-{id}")).into_response());
+    }
+    let mut retour = format!("/equipements/cameras/passages?jour={jour}");
+    for cle in ["camera", "genre"] {
+        if let Some(v) = form.get(cle).filter(|v| v.chars().all(|c| c.is_ascii_alphanumeric())  && !v.is_empty()) {
+            retour.push_str(&format!("&{cle}={v}"));
+        }
+    }
+    retour.push_str(&format!("#passage-{id}"));
+    Ok(Redirect::to(&retour).into_response())
+}
+
+/// Photos déposées à la main pour apprendre les véhicules : 10 au plus par envoi.
+const EXEMPLES_PAR_ENVOI: usize = 10;
+
+/// Page « Exemples » : photos déposées par l'éleveur, véhicules à nommer, et
+/// nombre d'exemples appris par type.
+pub(super) async fn exemples(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+) -> AppResult<Html<String>> {
+    let pool = &state.pool;
+    let mut ctx = context(&session);
+    let mut photos = generic_rows(
+        pool,
+        "SELECT p.id, p.camera_id, p.fichier, p.quand, p.personnes, p.score, p.boites, c.nom AS camera \
+         FROM camera_passage p LEFT JOIN camera c ON c.id=p.camera_id \
+         WHERE p.importee=1 ORDER BY p.quand DESC, p.id DESC LIMIT 60",
+    )
+    .await?;
+    let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
+    reconnaitre_vehicules(pool, &dossier, &mut photos).await;
+    for photo in &mut photos {
+        let (jour, heure) = jour_et_heure(photo["quand"].as_str().unwrap_or(""));
+        photo["jour_texte"] = json!(jour);
+        photo["heure"] = json!(heure);
+        let types = photo["types_vehicules"].take();
+        let (mut boites, resume) = boites_et_resume(photo["boites"].as_str());
+        if let (Some(boites), Some(types)) = (boites.as_array_mut(), types.as_object()) {
+            for (indice, t) in types {
+                if let Some(b) = indice.parse::<usize>().ok().and_then(|i| boites.get_mut(i)) {
+                    for (k, v) in t.as_object().into_iter().flatten() {
+                        b[k] = v.clone();
+                    }
+                }
+            }
+        }
+        photo["boites"] = boites;
+        photo["resume"] = json!(resume);
+    }
+    let comptes: Vec<(String, i64)> =
+        sqlx::query_as("SELECT type, COUNT(*) FROM vehicule_vu WHERE type IS NOT NULL GROUP BY type")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+    let appris: Vec<Value> = crate::vehicules::TYPES
+        .iter()
+        .filter_map(|(code, nom)| {
+            comptes.iter().find(|(t, _)| t == code).map(|(_, n)| json!({"nom": nom, "nombre": n}))
+        })
+        .collect();
+    ctx.insert("photos".into(), Value::Array(photos));
+    ctx.insert("appris".into(), Value::Array(appris));
+    ctx.insert(
+        "types_vehicules".into(),
+        Value::Array(crate::vehicules::TYPES.iter().map(|(code, nom)| json!({"code": code, "nom": nom})).collect()),
+    );
+    ctx.insert("cameras".into(), Value::Array(generic_rows(pool, "SELECT id, nom FROM camera ORDER BY nom").await?));
+    ctx.insert("ok".into(), json!(false));
+    render(&state, "camera_exemples.html", Value::Object(ctx))
+}
+
+/// Dépôt de photos d'exemple : chaque photo est mise au format des passages,
+/// ses véhicules sont cherchés (toute la photo si aucun n'est trouvé) et,
+/// si un type est choisi, ils sont nommés d'un coup.
+pub(super) async fn deposer_exemples(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    mut multipart: Multipart,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    let mut form: HashMap<String, String> = HashMap::new();
+    let mut fichiers: Vec<Vec<u8>> = Vec::new();
+    while let Some(champ) = multipart.next_field().await.map_err(|e| AppError::Invalid(format!("Formulaire invalide : {e}")))? {
+        let nom = champ.name().unwrap_or_default().to_string();
+        let octets = champ.bytes().await.map_err(|e| AppError::Invalid(format!("Envoi interrompu : {e}")))?;
+        if nom == "photos" {
+            if !octets.is_empty() && fichiers.len() < EXEMPLES_PAR_ENVOI {
+                fichiers.push(octets.to_vec());
+            }
+        } else if let Ok(v) = String::from_utf8(octets.to_vec()) {
+            form.insert(nom, v);
+        }
+    }
+    verify_csrf(&session, &form)?;
+    if fichiers.is_empty() {
+        return Err(AppError::Invalid("Choisissez au moins une photo".into()));
+    }
+    let camera_id = form_i64(&form, "camera_id").ok_or_else(|| AppError::Invalid("Choisissez la caméra qui a pris la photo".into()))?;
+    let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM camera WHERE id=?").bind(camera_id).fetch_one(&state.pool).await?;
+    if existe == 0 {
+        return Err(AppError::Invalid("Caméra inconnue".into()));
+    }
+    let type_code = form.get("type").map(|t| t.trim()).filter(|t| !t.is_empty());
+    if let Some(t) = type_code {
+        if crate::vehicules::nom_type(t).is_none() {
+            return Err(AppError::Invalid(format!("type de véhicule inconnu : {t}")));
+        }
+    }
+    let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
+    tokio::fs::create_dir_all(dossier.join("exemples")).await.map_err(|e| AppError::Invalid(format!("dossier des photos : {e}")))?;
+    let maintenant = Local::now();
+    let filtre = format!("scale='min({LARGEUR_PHOTO},iw)':-2");
+    let mut refusees = 0;
+    for (n, brut) in fichiers.into_iter().enumerate() {
+        // JPEG, PNG ou photo de téléphone : tout est remis en JPEG par ffmpeg.
+        let jpeg = match crate::detection::ffmpeg(&["-i", "pipe:0", "-vf", &filtre, "-frames:v", "1", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"], brut).await {
+            Ok(j) if crate::detection::taille_jpeg(&j).is_some() => j,
+            _ => {
+                refusees += 1;
+                continue;
+            }
+        };
+        let mut objets = crate::detection::objets(&jpeg).await.unwrap_or_default();
+        objets.retain(|o| o.genre == crate::detection::Genre::Vehicule);
+        let mut boites: Vec<Value> = objets
+            .iter()
+            .map(|b| json!({"x": arrondi(b.x), "y": arrondi(b.y), "l": arrondi(b.l), "h": arrondi(b.h), "score": arrondi(b.score), "genre": "vehicule", "nom": b.nom}))
+            .collect();
+        if boites.is_empty() {
+            boites.push(json!({"x": 0.02, "y": 0.02, "l": 0.96, "h": 0.96, "score": 1.0, "genre": "vehicule", "nom": "photo entière"}));
+        }
+        let boites = Value::Array(boites).to_string();
+        let relatif = format!("exemples/{}-{}.jpg", maintenant.format("%Y%m%d-%H%M%S"), n + 1);
+        let chemin = chemin_photo(&dossier, &relatif).ok_or(AppError::NotFound)?;
+        tokio::fs::write(&chemin, &jpeg).await.map_err(|e| AppError::Invalid(format!("photo non enregistrée : {e}")))?;
+        let id = sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites, genres, importee) VALUES (?,?,?,0,1.0,?,'vehicule',1)")
+            .bind(camera_id)
+            .bind(maintenant.format("%Y-%m-%d %H:%M:%S").to_string())
+            .bind(&relatif)
+            .bind(&boites)
+            .execute(&state.pool)
+            .await?
+            .last_insert_rowid();
+        crate::vehicules::completer_passage(&state.pool, id, camera_id, &jpeg, &boites).await.map_err(AppError::Invalid)?;
+        if let Some(t) = type_code {
+            sqlx::query("UPDATE vehicule_vu SET type=?, par=? WHERE passage_id=?")
+                .bind(t)
+                .bind(&session.nom)
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+        }
+    }
+    if refusees > 0 {
+        return Err(AppError::Invalid(format!("{refusees} photo(s) illisible(s) : envoyez des photos JPEG ou PNG")));
+    }
+    Ok(Redirect::to("/equipements/cameras/exemples").into_response())
+}
+
 /// Photo d'un passage.
 pub(super) async fn photo_passage(State(state): State<AppState>, Path(id): Path<i64>) -> AppResult<Response> {
     let fichier: Option<String> = sqlx::query_scalar("SELECT fichier FROM camera_passage WHERE id=?").bind(id).fetch_optional(&state.pool).await?;
@@ -1071,16 +1378,21 @@ pub(super) async fn supprimer_passage(
 ) -> AppResult<Response> {
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
-    let ligne: Option<(String, String)> = sqlx::query_as("SELECT fichier, substr(quand,1,10) FROM camera_passage WHERE id=?")
+    let ligne: Option<(String, String, i64)> = sqlx::query_as("SELECT fichier, substr(quand,1,10), importee FROM camera_passage WHERE id=?")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?;
-    let (fichier, jour) = ligne.ok_or(AppError::NotFound)?;
+    let (fichier, jour, importee) = ligne.ok_or(AppError::NotFound)?;
     let dossier = dossier_passages(state.config.db_path.parent().unwrap_or(std::path::Path::new(".")));
     if let Some(chemin) = chemin_photo(&dossier, &fichier) {
         let _ = tokio::fs::remove_file(chemin).await;
     }
     sqlx::query("DELETE FROM camera_passage WHERE id=?").bind(id).execute(&state.pool).await?;
+    // Supprimée à la main : ses véhicules nommés ne servent plus d'exemples.
+    sqlx::query("DELETE FROM vehicule_vu WHERE passage_id=?").bind(id).execute(&state.pool).await?;
+    if importee == 1 {
+        return Ok(Redirect::to("/equipements/cameras/exemples").into_response());
+    }
     Ok(Redirect::to(&format!("/equipements/cameras/passages?jour={jour}")).into_response())
 }
 
@@ -1156,6 +1468,8 @@ mod tests {
         sqlx::raw_sql(include_str!("../../migrations/0023_camera.sql")).execute(&state.pool).await.unwrap();
         crate::db::colonnes_detection_camera(&state.pool).await.unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0035_camera_passage.sql")).execute(&state.pool).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0037_vehicule_vu.sql")).execute(&state.pool).await.unwrap();
+        sqlx::raw_sql("ALTER TABLE camera_passage ADD COLUMN importee INTEGER NOT NULL DEFAULT 0").execute(&state.pool).await.unwrap();
         crate::db::colonne_genres_passage(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO camera(id, nom, url, detection) VALUES (4, 'Ext Nord', 'rtsp://192.168.1.104/x', 1)").execute(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO camera_passage(camera_id, quand, fichier, personnes, score, boites) VALUES (4, '2026-12-01 14:32:05', '2026-12-01/143205-4.jpg', 1, 0.87, '[{\"x\":0.25,\"y\":0.1,\"l\":0.1,\"h\":0.4,\"score\":0.87}]')")

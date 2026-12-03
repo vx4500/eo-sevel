@@ -23,6 +23,7 @@ mod assistant;
 mod sms_free;
 mod soupe;
 mod tunnel;
+mod vehicules;
 mod templates;
 
 use axum::middleware;

@@ -185,6 +185,13 @@ pub fn router(state: AppState) -> Router {
         .route("/equipements/cameras/pause", post(cameras::pause))
         .route("/equipements/cameras/passage/{id}/photo", get(cameras::photo_passage))
         .route("/equipements/cameras/passage/{id}/supprimer", post(cameras::supprimer_passage))
+        .route("/equipements/cameras/passage/{id}/vehicule/{indice}", post(cameras::nommer_vehicule))
+        .route(
+            "/equipements/cameras/exemples",
+            get(cameras::exemples)
+                .post(cameras::deposer_exemples)
+                .layer(DefaultBodyLimit::max(60 * 1024 * 1024)),
+        )
         .route("/equipements/acces-distance", get(acces::page).post(acces::enregistrer))
         .route("/equipements/acces-distance/relancer", post(acces::relancer))
         .route("/ambiance", get(ambiance::page))

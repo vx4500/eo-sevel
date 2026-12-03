@@ -6,6 +6,7 @@
   {% if cameras %}<div class="cam-actions-tete">
     <button type="button" class="cam-bouton" id="cam-tout-direct">▶ Tout en direct</button>
     <a class="cam-bouton" href="/equipements/cameras/passages">📸 Passages</a>
+    <a class="cam-bouton" href="/equipements/cameras/exemples">🚚 Exemples de véhicules</a>
     {% if session.peut_modifier %}<form method="post" action="/equipements/cameras/pause" class="cam-pause"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
       {% if pause_generale %}<input type="hidden" name="couper" value="0"><button class="cam-bouton">▶ Reprendre les détections</button>
       {% else %}<input type="hidden" name="couper" value="1"><button class="cam-bouton">⏸ Couper les détections</button>{% endif %}

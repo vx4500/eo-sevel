@@ -394,6 +394,13 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     colonne_genres_passage(pool).await?;
+    // (2.99.0) Véhicules reconnus d'après les exemples de l'éleveur.
+    sqlx::raw_sql(include_str!("../migrations/0037_vehicule_vu.sql"))
+        .execute(pool)
+        .await?;
+    // Photos déposées à la main pour apprendre les véhicules (page Exemples) :
+    // ni dans les passages, ni purgées.
+    ensure_column(pool, "camera_passage", "importee", "INTEGER NOT NULL DEFAULT 0").await?;
     // Machine à soupe Asserva suivie en écoute (voir /equipements/soupe).
     sqlx::raw_sql(include_str!("../migrations/0024_soupe.sql"))
         .execute(pool)

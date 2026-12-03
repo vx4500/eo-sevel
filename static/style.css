@@ -683,3 +683,8 @@ body.theme-console .ambiance-tile{background:#0c2434;border-color:#194660;color:
 /* Alertes : Vu et Couper côte à côte (/ambiance). */
 .alerte-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .alerte-actions form { display: flex; gap: 4px; align-items: center; margin: 0; }
+
+/* Véhicules reconnus (page Passages). */
+.cp-visites ul{margin:0 0 6px;padding-left:18px}.cp-visites li{margin:2px 0}
+.cp-vehicule{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}.cp-vehicule select{max-width:100%}
+.cp-depot{display:grid;gap:10px;max-width:560px}.cp-depot label{display:grid;gap:4px}
