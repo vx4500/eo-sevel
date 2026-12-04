@@ -64,7 +64,7 @@
 .mb-ligne{cursor:pointer}.mb-ligne:hover td{background:#f6f9f6}.mb-ligne.sel td{background:#e9f3ec}
 .mb-ligne .n{font-size:16px;font-weight:800;color:#173f32}
 .mb-st{display:inline-block;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700;white-space:nowrap}
-.mb-st.a_mettre_bas{background:#eef1ee;color:#4b5a52}.mb-st.en_cours{background:#fff0d9;color:#8a5413}.mb-st.terminee{background:#e1f0e7;color:#1f6b45}.mb-st.sevree,.mb-st.archivee{background:#e7edf6;color:#314d72}.mb-st.surv{background:#fde3dd;color:#b3261e}
+.mb-st.a_mettre_bas{background:#eef1ee;color:#4b5a52}.mb-st.en_cours{background:#fff0d9;color:#8a5413}.mb-st.terminee{background:#e1f0e7;color:#1f6b45}.mb-st.sevree,.mb-st.archivee{background:#e7edf6;color:#314d72}.mb-st.surv{background:#fde3dd;color:#b3261e}.mb-st.reformee{background:#ececec;color:#555}
 .mb-ko{color:#b3261e;font-weight:700}
 .mb-ligne td:last-child button{min-height:0;padding:6px 11px;font-size:13px}
 .mb-panneau{background:#fff;border:2px solid #2f6b4f;border-radius:14px;padding:14px;position:sticky;top:76px;max-height:calc(100vh - 92px);overflow:auto}
@@ -111,7 +111,7 @@
 <p class="sous">{{ truie.case_nom or 'Case non définie' }}{% if truie.num_vanne %} · vanne {{ truie.num_vanne }}{% endif %}{% if truie.rang %} · rang {{ truie.rang }}{% endif %}{% if truie.date_mise_bas %} · mise-bas du {{ truie.date_mise_bas|date_fr }} · J{{ truie.jour_lactation }}{% endif %} · <a href="/truie/{{ truie.id }}">fiche truie</a></p>
 {% if truie.surveillance %}<span class="mb-st surv">⚑ À surveiller</span>{% else %}<span class="mb-st {{ truie.statut_code }}">{{ truie.statut_icone }} {{ truie.statut_libelle }}</span>{% endif %}{% if truie.delivrance_ok == 0 %} <span class="mb-ko">Délivrance NOK</span>{% endif %}
 {% if truie.mise_bas_id %}<div class="mb-chiffres"><div><b>{{ truie.nes_vifs }}</b><span>nés vivants</span></div><div><b data-indicateur="presents">{{ truie.porcelets_presents }}</b><span>présents</span></div><div><b>{{ (truie.adoptes or 0) }}/{{ (truie.retires or 0) }}</b><span>adoptés / retirés</span></div><div><b>{{ truie.pertes }}</b><span>pertes</span></div></div>{% endif %}
-{% if truie.mise_bas_id and not truie.cloturee and session.peut_modifier %}<div class="mb-etat">
+{% if truie.mise_bas_id and not truie.cloturee and truie.statut_code != 'reformee' and session.peut_modifier %}<div class="mb-etat">
 {% if truie.delivrance_ok != 1 %}<form method="post" action="/maternite/mise-bas/{{ truie.mise_bas_id }}/etat"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button name="action" value="terminer">✓ Délivrance OK</button></form>{% endif %}
 <form method="post" action="/maternite/mise-bas/{{ truie.mise_bas_id }}/etat"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">{% if truie.surveillance %}<button class="ghost" name="action" value="arreter_surveillance"{% if truie.delivrance_ok == 0 %} disabled title="Corrigez d’abord la délivrance NOK"{% endif %}>Lever la surveillance</button>{% else %}<button class="ghost" name="action" value="surveiller">⚑ À surveiller</button>{% endif %}</form></div>{% endif %}
 {% if truie.note %}<p class="mat-note"><b>Observation :</b> {{ truie.note }}</p>{% endif %}

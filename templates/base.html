@@ -361,25 +361,26 @@
 <button id="fab" type="button" title="Saisie rapide" aria-label="Ouvrir la saisie rapide" aria-controls="fab-panel" aria-expanded="false">+</button>
 <aside id="fab-panel" aria-label="Saisie rapide" aria-hidden="true">
   <div class="fab-head">Saisie rapide <button type="button" id="fab-close" class="fab-close" aria-label="Fermer la saisie rapide">✕</button></div>
-  <div class="fab-types" role="tablist" aria-label="Type de saisie">
-    <button type="button" class="fab-t on" data-type="ia">IA / saillie</button>
-    <button type="button" class="fab-t" data-type="mouvement">Mouvement</button>
-    <button type="button" class="fab-t" data-type="perte_bande">Perte porc</button>
-    <button type="button" class="fab-t" data-type="perte">Perte porcelet</button>
-    <button type="button" class="fab-t" data-type="sevrage">Sevrage</button>
-    <button type="button" class="fab-t" data-type="chaleur">Chaleur</button>
-    <button type="button" class="fab-t" data-type="echo">Écho</button>
-    <button type="button" class="fab-t" data-type="mise_bas">Mise-bas</button>
-    {% if 'sanitaire' in session.pages %}<button type="button" class="fab-t" data-type="soin">💉 Soin</button>{% endif %}
-    <button type="button" class="fab-t" data-type="note">📝 Note</button>
-    <details class="fab-autres"><summary>Autres…</summary><div>
-      <button type="button" class="fab-t" data-type="eld">ELD / poids</button>
-      <button type="button" class="fab-t" data-type="sortie">Sortie truie</button>
-      <button type="button" class="fab-t" data-type="quai">Quai abattoir</button>
-      <button type="button" class="fab-t" data-type="cochette">Nouvelle cochette</button>
-      <button type="button" class="fab-t" data-type="comportement">Comportement</button>
-    </div></details>
-  </div>
+  <label class="fab-types">Type de saisie
+    <select id="fab-type-choix" class="fab-type-choix">
+      <option class="fab-t on" data-type="ia" value="ia" selected>IA / saillie</option>
+      <option class="fab-t" data-type="chaleur" value="chaleur">Chaleur</option>
+      <option class="fab-t" data-type="echo" value="echo">Écho</option>
+      <option class="fab-t" data-type="mise_bas" value="mise_bas">Mise-bas</option>
+      <option class="fab-t" data-type="adoption" value="adoption">Adoption</option>
+      <option class="fab-t" data-type="perte" value="perte">Perte porcelet</option>
+      <option class="fab-t" data-type="sevrage" value="sevrage">Sevrage</option>
+      <option class="fab-t" data-type="mouvement" value="mouvement">Mouvement</option>
+      <option class="fab-t" data-type="perte_bande" value="perte_bande">Perte porc</option>
+      {% if 'sanitaire' in session.pages %}<option class="fab-t" data-type="soin" value="soin">Soin</option>{% endif %}
+      <option class="fab-t" data-type="eld" value="eld">ELD / poids</option>
+      <option class="fab-t" data-type="sortie" value="sortie">Sortie truie</option>
+      <option class="fab-t" data-type="quai" value="quai">Quai abattoir</option>
+      <option class="fab-t" data-type="cochette" value="cochette">Nouvelle cochette</option>
+      <option class="fab-t" data-type="comportement" value="comportement">Comportement</option>
+      <option class="fab-t" data-type="note" value="note">Note</option>
+    </select>
+  </label>
   <form method="post" action="/saisie-rapide" id="fab-form">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <input type="hidden" name="type" id="fab-type" value="ia">
@@ -445,6 +446,11 @@
           <small>Pattes écartées. Ils sont vivants : déjà comptés dans les nés vifs, ne les retirez pas.</small>
         </label>
       </div>
+    </div>
+    <div class="fab-f" data-for="adoption" hidden>
+      <label>Truie donneuse<select name="source_id" id="fab-adopt-source" disabled required><option value="">Chargement…</option></select></label>
+      <label>Truie receveuse<select name="destination_id" id="fab-adopt-dest" disabled required><option value="">Chargement…</option></select></label>
+      <label>Nombre de porcelets<input type="number" name="nombre" inputmode="numeric" value="1" min="1" disabled required></label>
     </div>
     <div class="fab-f" data-for="perte" hidden>
       <label>Nombre de porcelets<input name="nombre" inputmode="numeric" value="1" min="1" disabled></label>
@@ -784,6 +790,7 @@
   // fetch generic truies list (used by many places and expected by tests)
   fetch('/api/truies').then(function(response){return response.json();}).then(function(rows){
     _truieRows = rows;
+    if(typeInput.value==='adoption') remplirAdoption();
     fillSelect(sow,rows,function(row){return text(row.num_travail)+(row.bande_code?' · '+text(row.bande_code):'');});
     refreshMiseBasSows();
     // now fetch sevrage-specific extra values (dernier mise-bas, dernier sevrage) and merge
@@ -821,6 +828,16 @@
     // Une seule truie correspond : elle est choisie d'office.
     if(query&&rows.length===1) { sow.value=String(rows[0].id); sow.dispatchEvent(new Event('change')); }
     if(!rows.length) sow.options[0].text=query?'Aucune truie trouvée':(verraterie?'Aucune truie en verraterie':(miseBas?'Aucune truie dans la période de mise-bas':(perte?'Aucune truie en maternité':'Aucune truie')));
+  }
+  // Adoption : donneuse et receveuse parmi les truies en maternité, par n° de vanne.
+  function remplirAdoption(){
+    var rows=_truieRows.filter(function(row){return Number(row.en_maternite)===1;}).slice().sort(function(a,b){return (parseInt(a.num_vanne,10)||9999)-(parseInt(b.num_vanne,10)||9999);});
+    ['fab-adopt-source','fab-adopt-dest'].forEach(function(id){
+      var s=document.getElementById(id); if(!s) return; var v=s.value;
+      fillSelect(s,rows,function(row){return (row.num_vanne?'Vanne '+text(row.num_vanne)+' · ':'')+text(row.num_travail)+(row.bande_code?' · '+text(row.bande_code):'');});
+      if(v&&rows.some(function(row){return String(row.id)===v;})) s.value=v;
+      if(!rows.length) s.options[0].text='Aucune truie en maternité';
+    });
   }
   sowSearch.addEventListener('input',function(){
     if(typeInput.value==='mouvement') refreshMovementSources(); else refreshMiseBasSows();
@@ -1029,22 +1046,24 @@
   function chooseType(type,chosen){
     typeInput.value=type;
     document.querySelectorAll('.fab-t').forEach(function(item){item.classList.toggle('on',item===chosen);});
-    var autres=chosen&&chosen.closest('.fab-autres'); if(autres) autres.open=true;
+    var choix=document.getElementById('fab-type-choix'); if(choix&&choix.value!==type) choix.value=type;
     document.querySelectorAll('#fab-form .fab-f').forEach(function(section){
       var active=section.dataset.for===type; section.hidden=!active;
       section.querySelectorAll('input,select,textarea,button').forEach(function(field){field.disabled=!active;});
     });
     var quai=type==='quai';
     if(quai) chargerCasesQuai();
-    var loss=type==='perte', bandLoss=type==='perte_bande', movement=type==='mouvement', sevrage=type==='sevrage', cochette=type==='cochette', comportement=type==='comportement', noteLibre=type==='note';
+    var loss=type==='perte', bandLoss=type==='perte_bande', movement=type==='mouvement', sevrage=type==='sevrage', cochette=type==='cochette', comportement=type==='comportement', noteLibre=type==='note', adoption=type==='adoption';
+    if(adoption) remplirAdoption();
     if(cochette) chargerCochette();
     if(comportement) initComportement();
     var soin=type==='soin';
     if(soin) chargerSoin();
-    form.action=movement?'/transferts/porcs':(soin?'/soins/enregistrer':'/saisie-rapide');
+    // Adoption : la bande est celle de la donneuse, retrouvée par le serveur (bande 0).
+    form.action=movement?'/transferts/porcs':(soin?'/soins/enregistrer':(adoption?'/maternite/bande/0/adoption':'/saisie-rapide'));
     // Une cochette n'existe pas encore, un comportement n'est pas rattaché à
     // une truie précise : il n'y a pas de truie à choisir dans ces deux cas.
-    var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement||noteLibre;
+    var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement||noteLibre||adoption;
     sow.disabled=sansTruie; sow.required=!sansTruie;
     document.getElementById('fab-truie-wrap').hidden=sansTruie;
     sowLabel.textContent=loss?'Numéro de la truie':'Truie';
@@ -1090,7 +1109,7 @@
       stopCaseCapacityPolling();
     }
   }
-  document.querySelectorAll('.fab-t').forEach(function(item){item.addEventListener('click',function(){chooseType(item.dataset.type,item);});});
+  document.getElementById('fab-type-choix').addEventListener('change',function(){var s=this; chooseType(s.value,s.options[s.selectedIndex]);});
   // L'IA est la saisie la plus fréquente : le panneau s'ouvre dessus.
   chooseType('ia',document.querySelector('.fab-t[data-type="ia"]'));
   document.querySelectorAll('[data-observation]').forEach(function(item){item.addEventListener('click',function(){

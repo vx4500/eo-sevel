@@ -109,7 +109,8 @@ nav .grp .sous a:hover{background:rgba(200,130,63,.3);color:#fff}
   position:sticky;top:-14px;background:#fff;z-index:2}
 .fab-close{float:right;padding:0 3px;background:transparent;color:var(--vert,#1e4d3a);font-size:18px;line-height:1}
 .fab-close:hover{background:transparent;color:#b42318}
-.fab-types{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.fab-types{display:block;margin-bottom:10px;font-weight:600}
+.fab-type-choix{display:block;width:100%;margin-top:4px;min-height:44px;font-size:16px;font-weight:700}
 .fab-t{padding:7px 10px;border-radius:8px;border:1px solid var(--line,#dfe4e0);background:#fff;
   color:#1e4d3a;cursor:pointer;font-size:13px;font-weight:600}
 .fab-t.on{background:var(--vert,#1e4d3a);color:#fff;border-color:var(--vert,#1e4d3a)}

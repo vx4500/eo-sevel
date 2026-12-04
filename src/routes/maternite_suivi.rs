@@ -18,6 +18,18 @@ pub(super) async fn actuelle(pool: &SqlitePool, sow: i64) -> AppResult<Value> {
 pub(super) fn annoter(row: &mut Value, mise_bas: bool) {
     // Mise-bas prévue (reprise de l'ancien logiciel) : rien n'a encore été saisi.
     let prevue = row["mb_prevue"].as_i64() == Some(1);
+    // Truie réformée (ou morte) après sa mise-bas : plus rien à surveiller.
+    if row["reformee"].as_i64() == Some(1) {
+        let label = match row["date_reforme"].as_str().map(|d| d.split('-').collect::<Vec<_>>()) {
+            Some(p) if p.len() == 3 => format!("Réformée le {}/{}/{}", p[2], p[1], p[0]),
+            _ => "Réformée".to_string(),
+        };
+        row["statut_code"] = json!("reformee");
+        row["statut_libelle"] = json!(label);
+        row["statut_icone"] = json!("✕");
+        row["surveillance"] = json!(false);
+        return;
+    }
     let (code, label, icon) = if !mise_bas || prevue {
         ("a_mettre_bas", "À mettre bas", "◷")
     } else if row["date_sevrage"].is_string() {
@@ -146,6 +158,15 @@ pub(super) async fn enregistrer_perte(
 mod tests {
     use super::*;
     use crate::routes::documents::tests::{session, state};
+
+    #[test]
+    fn truie_reformee_apres_mise_bas_n_est_plus_a_surveiller() {
+        let mut row = json!({"suivi_actif":1,"delivrance_ok":0,"reformee":1,"date_reforme":"2026-12-03"});
+        annoter(&mut row, true);
+        assert_eq!(row["statut_code"], "reformee");
+        assert_eq!(row["statut_libelle"], "Réformée le 03/12/2026");
+        assert_eq!(row["surveillance"], false);
+    }
 
     #[test]
     fn delivrance_ok_prime_sur_heure_fin_et_surveillance_reste_visible() {

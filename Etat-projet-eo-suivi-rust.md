@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.102.0** — Options par produit en vente directe (mise sous vide…).
+Version actuelle : **2.103.0** — Saisie rapide en menu déroulant avec Adoption ; truie réformée sortie du suivi de mise-bas.
 
+
+Version Rust 2.103.0 : base.html — types de la saisie rapide dans un menu déroulant #fab-type-choix (options .fab-t data-type, plus de « Autres… ») ; type « adoption » : donneuse et receveuse (truies en maternité) postées sur /maternite/bande/0/adoption ; adoptions::transferer avec bande 0 convertit les numéros de truie en portée en allaitement (portee_courante) et prend la bande de la donneuse. Maternité : maternite_suivi::annoter met statut « reformee » (Réformée le jj/mm/aaaa, sans surveillance) quand truie.reformee=1 ; alerte « Mises-bas nécessitant un suivi » sans les truies réformées (NOT EXISTS, les mises-bas sans truie restent comptées).
 
 Version Rust 2.102.0 : vente directe — table optionproduitventedirecte (migration 0038 : produit_id, nom, prix_kg, ordre), réglée par POST /vente-directe/produit/{id}/options ; prix par unité du produit (kg ou pièce) ajouté selon la quantité. Les lignes de commande gardent options_ids, options (noms) et supplement_options (colonnes ajoutées par db::init), donc retirer une option ne change pas les commandes passées. Supplément affiché dans la commande publique, la modification client, la confirmation, l’impression, la préparation et la modification côté éleveur.
 

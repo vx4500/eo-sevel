@@ -4,17 +4,17 @@ use super::*;
 pub(super) async fn transferer(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
-    Path(band_id): Path<i64>,
+    Path(mut band_id): Path<i64>,
     Form(form): Form<HashMap<String, String>>,
 ) -> AppResult<Response> {
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
-    let source = form_i64(&form, "source_id")
+    let mut source = form_i64(&form, "source_id")
         .ok_or_else(|| AppError::Invalid("Choisissez la truie donneuse".into()))?;
     let destination_raw = form_text(&form, "destination_id").ok_or_else(|| {
         AppError::Invalid("Choisissez une truie ou une case de nourrice artificielle".into())
     })?;
-    let (destination, case_nourrice) = if let Some(id) = destination_raw.strip_prefix("case:") {
+    let (mut destination, case_nourrice) = if let Some(id) = destination_raw.strip_prefix("case:") {
         (
             None,
             Some(
@@ -32,6 +32,20 @@ pub(super) async fn transferer(
             None,
         )
     };
+    // Saisie rapide (bande 0) : on choisit des truies ; on retrouve leur
+    // portée en allaitement et la bande de la donneuse.
+    if band_id == 0 {
+        source = portee_courante(&state.pool, source).await?;
+        if let Some(sow) = destination {
+            destination = Some(portee_courante(&state.pool, sow).await?);
+        }
+        band_id = sqlx::query_scalar::<_, Option<i64>>("SELECT bande_id FROM portee_effectif WHERE id=?")
+            .bind(source)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten()
+            .ok_or_else(|| AppError::Invalid("La truie donneuse n’a pas de bande".into()))?;
+    }
     let nombre = form_i64(&form, "nombre")
         .filter(|n| *n > 0)
         .ok_or_else(|| AppError::Invalid("Nombre entier positif obligatoire".into()))?;
@@ -90,6 +104,15 @@ pub(super) async fn transferer(
         "/maternite?bande_id={band_id}&vue=adoptions#adoptions"
     ))
     .into_response())
+}
+
+/// Portée en allaitement (mise-bas la plus récente, non sevrée) d'une truie.
+async fn portee_courante(pool: &SqlitePool, sow: i64) -> AppResult<i64> {
+    sqlx::query_scalar::<_, i64>("SELECT p.id FROM portee_effectif p WHERE p.truie_id=? AND p.cloturee=0 AND p.date<=date('now','localtime') AND p.id=(SELECT e.id FROM evenement e WHERE e.truie_id=p.truie_id AND e.type='mise_bas' ORDER BY e.date DESC,e.id DESC LIMIT 1)")
+        .bind(sow)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::Invalid("Choisissez deux truies avec une portée en allaitement, non sevrée".into()))
 }
 
 pub(super) async fn effectif(pool: &SqlitePool, sow_id: i64, band_id: i64) -> AppResult<i64> {
@@ -251,6 +274,27 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect()
+    }
+    #[tokio::test]
+    async fn saisie_rapide_adopte_par_numero_de_truie() -> AppResult<()> {
+        let state = setup().await?;
+        // Truie 4 : sa mise-bas porte le numéro 10, différent de celui de la truie.
+        sqlx::raw_sql("INSERT INTO truie(id,num_travail,bande_code) VALUES(4,'104','B2'); INSERT INTO evenement(id,type,date,truie_id,bande_id,nes_vifs) VALUES(10,'mise_bas','2026-08-02',4,2,9);").execute(&state.pool).await?;
+        let mut f = form("1", "2");
+        f.insert("source_id".into(), "4".into());
+        transferer(State(state.clone()), Extension(session()), Path(0), Form(f)).await?;
+        let presents = |sow: i64| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT presents FROM portee_effectif WHERE truie_id=?")
+                    .bind(sow)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        assert_eq!(presents(4).await?, 7);
+        assert_eq!(presents(1).await?, 14);
+        Ok(())
     }
     #[tokio::test]
     async fn adoption_conserve_vivants_entre_truies_et_autre_bande() -> AppResult<()> {

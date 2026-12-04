@@ -82,7 +82,7 @@ fn saisie_rapide_prepare_le_sevrage_avant_lenvoi() {
     // Perte de porcs par bande, mouvement, sevrage, création de cochette et
     // observation comportementale, quai abattoir et note libre ne portent sur aucune
     // truie déjà au cheptel : le sélecteur doit être neutralisé pour les sept.
-    assert!(template.contains("var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement||noteLibre;"));
+    assert!(template.contains("var sansTruie=quai||bandLoss||movement||sevrage||cochette||comportement||noteLibre||adoption;"));
     assert!(template.contains("sow.disabled=sansTruie;"));
     assert!(template.contains("selected=sevrageWholeSelection.slice()"));
     assert!(!template.contains("inp.previousSibling.checked"));
@@ -100,7 +100,9 @@ fn accueil_visualise_le_cycle_et_saisie_rapide_propose_la_mise_bas() {
     assert!(dashboard.contains("{% for e in l.etapes %}"));
     assert!(base.contains("data-type=\"mise_bas\""));
     assert!(base.contains("data-for=\"mise_bas\""));
-    assert!(base.contains(">Perte porcelet</button>"));
+    assert!(base.contains("value=\"perte\">Perte porcelet</option>"));
+    assert!(base.contains("value=\"adoption\">Adoption</option>"));
+    assert!(!base.contains("fab-autres"));
     assert!(routes.contains("\"mise_bas\" =>"));
     assert!(routes.contains("perf_nt=?"));
     assert!(dashboard.contains("Conduite des bandes"));
