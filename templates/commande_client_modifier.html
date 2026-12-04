@@ -8,7 +8,7 @@
 <h2>Morceaux</h2>
 <div class="cl-produits">{% for p in produits %}
   <div class="cl-produit{% if p.quantite_commande %} choisi{% endif %}">
-    <div class="cl-produit-texte"><b>{{ p.nom }}</b><span class="cl-prix">{{ p.prix|euro }} / {{ p.unite }}</span>{% if p.quantite_disponible is not none %}<small class="cl-reste">Maximum {{ (p.quantite_disponible or 0) + (p.quantite_commande or 0) }} {{ p.unite }}</small>{% endif %}</div>
+    <div class="cl-produit-texte"><b>{{ p.nom }}</b><span class="cl-prix">{{ p.prix|euro }} / {{ p.unite }}</span>{% if p.quantite_disponible is not none %}<small class="cl-reste">Maximum {{ (p.quantite_disponible or 0) + (p.quantite_commande or 0) }} {{ p.unite }}</small>{% endif %}{% if p.options %}<span class="cl-options">{% for o in p.options %}<label class="cl-option"><input type="checkbox" name="opt_{{ p.id }}_{{ o.id }}" value="1" data-option-prix="{{ o.prix_kg }}"{% if o.choisie %} checked{% endif %}> {{ o.nom }} <small>+{{ o.prix_kg|euro }} / {{ p.unite }}</small></label>{% endfor %}</span>{% endif %}</div>
     <label class="cl-quantite"><span>{% if p.unite == 'kg' %}kg{% else %}nombre{% endif %}</span><input name="q_{{ p.id }}" type="number" inputmode="decimal" min="0" step="{% if p.unite == 'kg' %}0.1{% else %}1{% endif %}" value="{{ p.quantite_commande }}" data-prix="{{ p.prix }}" aria-label="Quantité de {{ p.nom }}"></label>
   </div>{% endfor %}</div>
 <h2>Coordonnées</h2>
@@ -19,8 +19,8 @@
 (function(){
   var form = document.getElementById('cl-form'), total = document.getElementById('cl-total');
   if(!form || !total) return;
-  function maj(){ var t = 0; form.querySelectorAll('input[data-prix]').forEach(function(i){ var q = parseFloat(String(i.value).replace(',', '.')) || 0; t += q * (parseFloat(i.dataset.prix) || 0); i.closest('.cl-produit').classList.toggle('choisi', q > 0); }); total.textContent = t.toLocaleString('fr-FR', {style:'currency', currency:'EUR'}); }
-  form.addEventListener('input', maj); maj();
+  function maj(){ var t = 0; form.querySelectorAll('input[data-prix]').forEach(function(i){ var q = parseFloat(String(i.value).replace(',', '.')) || 0, bloc = i.closest('.cl-produit'), prix = parseFloat(i.dataset.prix) || 0; bloc.querySelectorAll('input[data-option-prix]:checked').forEach(function(o){ prix += parseFloat(o.dataset.optionPrix) || 0; }); t += q * prix; bloc.classList.toggle('choisi', q > 0); }); total.textContent = t.toLocaleString('fr-FR', {style:'currency', currency:'EUR'}); }
+  form.addEventListener('input', maj); form.addEventListener('change', maj); maj();
 })();
 </script>
 {% endif %}
@@ -34,6 +34,10 @@
 .cl-produit.choisi{border-color:var(--vert2,#2d6a4f);background:rgba(26,127,55,.06)}
 .cl-produit-texte{flex:1;display:flex;flex-direction:column;min-width:0}
 .cl-prix{font-weight:700}.cl-reste{opacity:.75}
+.cl-options{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+.cl-option{display:flex;flex-direction:row;align-items:center;gap:6px;font-weight:400;margin:0}
+.cl-option input{width:20px;height:20px;flex:none;margin:0}
+.cl-option small{opacity:.75}
 .cl-quantite{display:flex;flex-direction:column;align-items:flex-end;gap:2px;margin:0}
 .cl-quantite span{font-size:.8em;opacity:.7}
 .cl-quantite input{width:90px;font-size:1.1em;text-align:right}

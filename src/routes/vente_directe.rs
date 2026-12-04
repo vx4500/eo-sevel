@@ -136,12 +136,18 @@ pub(super) async fn renvoyer_code(
             "Cette commande a été saisie sans code de modification.".into(),
         ));
     };
-    let lines: Vec<(String, f64, String, f64)> = sqlx::query_as(
-        "SELECT nom_produit,quantite,unite,total_ligne FROM lignecommandeventedirecte WHERE commande_id=? ORDER BY id",
+    let lines: Vec<(String, Option<String>, f64, f64, String, f64)> = sqlx::query_as(
+        "SELECT nom_produit,options,COALESCE(supplement_options,0),quantite,unite,total_ligne FROM lignecommandeventedirecte WHERE commande_id=? ORDER BY id",
     )
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
+    let lines: Vec<(String, f64, String, f64)> = lines
+        .into_iter()
+        .map(|(nom, options, supplement, quantite, unite, total)| {
+            (libelle_ligne(&nom, options.as_deref(), supplement), quantite, unite, total)
+        })
+        .collect();
     let base = adresse_publique(&state.pool, Some(&headers), true).await?;
     let recap = parity::RecapCommande {
         order_id: id,
@@ -827,6 +833,216 @@ pub(super) async fn annonce_envoyer(
     Ok(Redirect::to(&format!("/vente-directe/annonce?envoyes={envoyes}&echecs={echecs}")).into_response())
 }
 
+// ---------------------------------------------------------------------------
+// Options par produit (mise sous vide…) : un prix au kg qui s'ajoute
+// ---------------------------------------------------------------------------
+
+/// Option proposée sur un produit : `prix_kg` s'ajoute par kg commandé (par
+/// pièce pour un produit vendu à la pièce).
+#[derive(Clone, Debug)]
+pub(super) struct OptionProduit {
+    pub id: i64,
+    pub nom: String,
+    pub prix_kg: f64,
+}
+
+/// Options choisies sur une ligne de commande, prêtes à enregistrer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct OptionsLigne {
+    /// Identifiants séparés par des virgules (pour recocher à la modification).
+    pub ids: Option<String>,
+    /// Noms lisibles : « Mise sous vide, Tranché ».
+    pub libelle: Option<String>,
+    /// Supplément en euros, déjà arrondi au centime.
+    pub supplement: f64,
+}
+
+pub(super) fn arrondi_centimes(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Toutes les options, rangées par produit.
+pub(super) async fn options_produits<'e, E>(executor: E) -> AppResult<HashMap<i64, Vec<OptionProduit>>>
+where
+    E: sqlx::SqliteExecutor<'e>,
+{
+    let rows: Vec<(i64, i64, String, f64)> = sqlx::query_as(
+        "SELECT id,produit_id,nom,prix_kg FROM optionproduitventedirecte ORDER BY produit_id,ordre,id",
+    )
+    .fetch_all(executor)
+    .await?;
+    let mut map: HashMap<i64, Vec<OptionProduit>> = HashMap::new();
+    for (id, produit_id, nom, prix_kg) in rows {
+        map.entry(produit_id).or_default().push(OptionProduit { id, nom, prix_kg });
+    }
+    Ok(map)
+}
+
+/// Options cochées pour un produit (champ `opt_{produit}_{option}`) et
+/// supplément correspondant : somme des prix au kg × quantité commandée.
+pub(super) fn options_choisies(
+    form: &HashMap<String, String>,
+    produit_id: i64,
+    options: Option<&Vec<OptionProduit>>,
+    quantite: f64,
+) -> OptionsLigne {
+    let choisies: Vec<&OptionProduit> = options
+        .into_iter()
+        .flatten()
+        .filter(|o| {
+            form.get(&format!("opt_{produit_id}_{}", o.id))
+                .is_some_and(|v| !v.trim().is_empty() && v != "0")
+        })
+        .collect();
+    if choisies.is_empty() {
+        return OptionsLigne::default();
+    }
+    let prix: f64 = choisies.iter().map(|o| o.prix_kg).sum();
+    OptionsLigne {
+        ids: Some(choisies.iter().map(|o| o.id.to_string()).collect::<Vec<_>>().join(",")),
+        libelle: Some(choisies.iter().map(|o| o.nom.as_str()).collect::<Vec<_>>().join(", ")),
+        supplement: arrondi_centimes(prix * quantite.max(0.0)),
+    }
+}
+
+/// Total d'une ligne : prix du produit × quantité, plus le supplément des options.
+pub(super) fn total_ligne(prix: f64, quantite: f64, options: &OptionsLigne) -> f64 {
+    arrondi_centimes(arrondi_centimes(quantite * prix) + options.supplement)
+}
+
+/// Nom de ligne pour l'e-mail : « Saucisse — Mise sous vide (+1,00 €) ».
+pub(super) fn libelle_ligne(nom: &str, options: Option<&str>, supplement: f64) -> String {
+    match options.filter(|v| !v.trim().is_empty()) {
+        Some(options) => format!("{nom} — {options} (+{} €)", format!("{supplement:.2}").replace('.', ",")),
+        None => nom.to_string(),
+    }
+}
+
+/// Ajoute à chaque produit (JSON) ses options, cochées d'après `choisies`
+/// (identifiants d'options par produit, pour une commande existante).
+pub(super) async fn joindre_options(
+    pool: &SqlitePool,
+    produits: Vec<Value>,
+    choisies: &HashMap<i64, Vec<i64>>,
+) -> AppResult<Vec<Value>> {
+    let options = options_produits(pool).await?;
+    Ok(produits
+        .into_iter()
+        .map(|mut p| {
+            let id = p.get("id").and_then(Value::as_i64).unwrap_or(0);
+            let cochees = choisies.get(&id);
+            let liste: Vec<Value> = options
+                .get(&id)
+                .map(|v| {
+                    v.iter()
+                        .map(|o| json!({"id": o.id, "nom": o.nom, "prix_kg": o.prix_kg, "choisie": cochees.is_some_and(|c| c.contains(&o.id))}))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(obj) = p.as_object_mut() {
+                obj.insert("options".into(), Value::Array(liste));
+            }
+            p
+        })
+        .collect())
+}
+
+/// Options cochées sur les lignes d'une commande, par produit.
+pub(super) async fn options_de_commande(pool: &SqlitePool, commande_id: i64) -> AppResult<HashMap<i64, Vec<i64>>> {
+    let rows: Vec<(Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT produit_id,options_ids FROM lignecommandeventedirecte WHERE commande_id=?",
+    )
+    .bind(commande_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(produit, ids)| {
+            let ids = ids?
+                .split(',')
+                .filter_map(|v| v.trim().parse().ok())
+                .collect::<Vec<i64>>();
+            Some((produit?, ids))
+        })
+        .collect())
+}
+
+/// Réglage des options d'un produit dans l'admin : les lignes existantes
+/// (`nom_{id}`, `prix_{id}`, `retirer_{id}`) et une nouvelle option
+/// (`nouveau_nom`, `nouveau_prix`).
+pub(super) async fn produit_options(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(produit_id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM produitventedirecte WHERE id=?")
+        .bind(produit_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if existe == 0 {
+        return Err(AppError::NotFound);
+    }
+    let prix_valide = |key: &str, nom: &str| -> AppResult<f64> {
+        form_f64(&form, key)
+            .filter(|v| *v >= 0.0 && *v < 1_000.0)
+            .ok_or_else(|| AppError::Invalid(format!("Prix au kg invalide pour l’option « {nom} »")))
+    };
+    let actuelles: Vec<i64> = sqlx::query_scalar("SELECT id FROM optionproduitventedirecte WHERE produit_id=? ORDER BY ordre,id")
+        .bind(produit_id)
+        .fetch_all(&state.pool)
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    for id in actuelles {
+        if form.contains_key(&format!("retirer_{id}")) {
+            sqlx::query("DELETE FROM optionproduitventedirecte WHERE id=? AND produit_id=?")
+                .bind(id)
+                .bind(produit_id)
+                .execute(&mut *tx)
+                .await?;
+            continue;
+        }
+        let Some(nom) = form_text(&form, &format!("nom_{id}")) else { continue };
+        if nom.chars().count() > 80 {
+            return Err(AppError::Invalid("Nom d’option trop long (80 caractères maximum).".into()));
+        }
+        let prix = prix_valide(&format!("prix_{id}"), &nom)?;
+        sqlx::query("UPDATE optionproduitventedirecte SET nom=?,prix_kg=? WHERE id=? AND produit_id=?")
+            .bind(&nom)
+            .bind(prix)
+            .bind(id)
+            .bind(produit_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(nom) = form_text(&form, "nouveau_nom") {
+        if nom.chars().count() > 80 {
+            return Err(AppError::Invalid("Nom d’option trop long (80 caractères maximum).".into()));
+        }
+        let prix = prix_valide("nouveau_prix", &nom)?;
+        sqlx::query("INSERT INTO optionproduitventedirecte(produit_id,nom,prix_kg,ordre) VALUES(?,?,?,(SELECT COALESCE(MAX(ordre),0)+1 FROM optionproduitventedirecte WHERE produit_id=?))")
+            .bind(produit_id)
+            .bind(&nom)
+            .bind(prix)
+            .bind(produit_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    db::journal(
+        &state.pool,
+        &session.nom,
+        "modifier",
+        "options_produit_vente_directe",
+        &format!("produit {produit_id}"),
+        "/vente-directe#produits",
+    )
+    .await;
+    Ok(Redirect::to("/vente-directe#produits").into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::documents::tests::{session, state};
@@ -848,6 +1064,9 @@ mod tests {
              ALTER TABLE sessionventedirecte ADD COLUMN annonce_message TEXT;
              ALTER TABLE reglageventedirecte ADD COLUMN kg_par_porc REAL;
              ALTER TABLE clientventedirecte ADD COLUMN desinscrit_le TEXT;
+             ALTER TABLE lignecommandeventedirecte ADD COLUMN options_ids TEXT;
+             ALTER TABLE lignecommandeventedirecte ADD COLUMN options TEXT;
+             ALTER TABLE lignecommandeventedirecte ADD COLUMN supplement_options REAL NOT NULL DEFAULT 0;
              INSERT INTO produitventedirecte(id,nom,prix,unite,actif,ordre,quantite_disponible) VALUES
                (1,'Côte échine',12,'kg',1,1,0),(2,'Filet mignon',25,'kg',1,2,0),(3,'Tête',5,'pièce',1,3,2);
              INSERT INTO reglagecommunicationventedirecte(id,brevo_api_key,sender_email,sender_name) VALUES(1,'cle-de-test','ferme@example.fr','Ferme');
@@ -856,6 +1075,10 @@ mod tests {
         .execute(&state.pool)
         .await
         .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0038_options_vente_directe.sql"))
+            .execute(&state.pool)
+            .await
+            .unwrap();
         state
     }
 
@@ -1126,5 +1349,104 @@ mod tests {
         annonce_enregistrer(State(state.clone()), Extension(session()), Form(form(&[("reinitialiser", "1")]))).await.unwrap();
         let page = annonce_page(State(state.clone()), Extension(session()), Query(HashMap::new()), headers_publics()).await.unwrap().0;
         assert!(!page.contains("Mon texte à moi") && page.contains("Les commandes sont ouvertes"));
+    }
+
+    #[test]
+    fn supplement_des_options_au_kg() {
+        let options = HashMap::from([(1, vec![
+            OptionProduit { id: 7, nom: "Mise sous vide".into(), prix_kg: 0.10 },
+            OptionProduit { id: 8, nom: "Tranché".into(), prix_kg: 0.25 },
+        ])]);
+        let f = form(&[("opt_1_7", "1")]);
+        let opts = options_choisies(&f, 1, options.get(&1), 10.0);
+        assert_eq!(opts.supplement, 1.0, "10 kg à 0,10 €/kg = 1,00 €");
+        assert_eq!(opts.libelle.as_deref(), Some("Mise sous vide"));
+        assert_eq!(opts.ids.as_deref(), Some("7"));
+        assert_eq!(total_ligne(8.5, 10.0, &opts), 86.0);
+        // Deux options : les prix au kg s'additionnent.
+        let deux = options_choisies(&form(&[("opt_1_7", "1"), ("opt_1_8", "on")]), 1, options.get(&1), 2.5);
+        assert_eq!(deux.supplement, 0.88);
+        assert_eq!(deux.libelle.as_deref(), Some("Mise sous vide, Tranché"));
+        // Une case d'un autre produit ou rien de coché : pas de supplément.
+        assert_eq!(options_choisies(&form(&[("opt_2_7", "1")]), 1, options.get(&1), 10.0), OptionsLigne::default());
+        assert_eq!(libelle_ligne("Saucisse", Some("Mise sous vide"), 1.0), "Saucisse — Mise sous vide (+1,00 €)");
+        assert_eq!(libelle_ligne("Saucisse", None, 0.0), "Saucisse");
+    }
+
+    #[tokio::test]
+    async fn option_mise_sous_vide_ajoutee_au_total_et_partout() {
+        let state = vente().await;
+        // Réglage dans l'admin : nom et prix au kg.
+        produit_options(State(state.clone()), Extension(session()), Path(1), Form(form(&[("nouveau_nom", "Mise sous vide"), ("nouveau_prix", "0,10")]))).await.unwrap();
+        produit_options(State(state.clone()), Extension(session()), Path(1), Form(form(&[("nouveau_nom", "À retirer"), ("nouveau_prix", "1")]))).await.unwrap();
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM optionproduitventedirecte WHERE produit_id=1 ORDER BY ordre").fetch_all(&state.pool).await.unwrap();
+        assert_eq!(ids.len(), 2);
+        let (vide, autre) = (ids[0], ids[1]);
+        // Prix invalide : refusé.
+        assert!(produit_options(State(state.clone()), Extension(session()), Path(1), Form(form(&[("nouveau_nom", "Fausse"), ("nouveau_prix", "-1")]))).await.is_err());
+        produit_options(
+            State(state.clone()),
+            Extension(session()),
+            Path(1),
+            Form(form(&[(format!("nom_{vide}").as_str(), "Mise sous vide"), (format!("prix_{vide}").as_str(), "0.10"), (format!("nom_{autre}").as_str(), "À retirer"), (format!("prix_{autre}").as_str(), "1"), (format!("retirer_{autre}").as_str(), "on")])),
+        )
+        .await
+        .unwrap();
+        let options: Vec<(String, f64)> = sqlx::query_as("SELECT nom,prix_kg FROM optionproduitventedirecte").fetch_all(&state.pool).await.unwrap();
+        assert_eq!(options, vec![("Mise sous vide".to_string(), 0.10)]);
+        let admin = crate::routes::vente_directe(State(state.clone()), Extension(session()), Query(HashMap::new())).await.unwrap().0;
+        assert!(admin.contains(&format!("name=\"nom_{vide}\"")));
+
+        ouvrir_vente(&state).await;
+        let page = commande_page(State(state.clone()), Query(HashMap::new())).await.unwrap().0;
+        assert!(page.contains(&format!("name=\"opt_1_{vide}\"")) && page.contains("Mise sous vide"), "le client voit l’option");
+
+        // 10 kg de côte échine à 12 €/kg avec la mise sous vide : 120 + 1 = 121 €.
+        parity::vider_envois_de_test();
+        let opt = format!("opt_1_{vide}");
+        let r = commander(&state, &[("nom_client", "Alice"), ("telephone", "06"), ("email", "alice@example.fr"), ("q_1", "10"), (opt.as_str(), "1"), ("q_2", "1")]).await;
+        let token = location(&r).trim_start_matches("/commande/confirmation/").to_string();
+        let (id, total, code): (i64, f64, String) = sqlx::query_as("SELECT id,total,code_modification FROM commandeventedirecte WHERE token_modification=?").bind(&token).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(total, 146.0, "120 + 1 de mise sous vide + 25 de filet");
+        let ligne: (f64, Option<String>, f64) = sqlx::query_as("SELECT total_ligne,options,supplement_options FROM lignecommandeventedirecte WHERE commande_id=? AND produit_id=1").bind(id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(ligne, (121.0, Some("Mise sous vide".into()), 1.0));
+        let sans: (f64, Option<String>, f64) = sqlx::query_as("SELECT total_ligne,options,supplement_options FROM lignecommandeventedirecte WHERE commande_id=? AND produit_id=2").bind(id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(sans, (25.0, None, 0.0));
+
+        // E-mail de confirmation.
+        let envois = parity::envois_de_test();
+        let mail = envois.iter().find(|e| e.0 == "alice@example.fr").expect("e-mail au client");
+        assert!(mail.2.contains("Mise sous vide (+1,00 €)"), "{}", mail.2);
+        assert!(mail.2.contains("146.00"));
+
+        // Récapitulatif, liste des commandes, préparation, bon imprimé.
+        let page = commande_confirmation(State(state.clone()), Path(token.clone())).await.unwrap().0;
+        assert!(page.contains("Mise sous vide") && page.contains("1,00 €"));
+        let page = crate::routes::vente_directe_commandes(State(state.clone()), Extension(session()), Query(HashMap::new())).await.unwrap().0;
+        assert!(page.contains("+ Mise sous vide (+1,00 €)"), "liste des commandes");
+        let page = crate::routes::vente_preparation_imprimer(State(state.clone()), Extension(session()), Query(HashMap::new())).await.unwrap().0;
+        assert!(page.contains("+ Mise sous vide"), "feuille de préparation");
+        let page = crate::routes::vente_commande_imprimer(State(state.clone()), Extension(session()), Path(id)).await.unwrap().0;
+        assert!(page.contains("Mise sous vide"));
+        let page = crate::routes::vente_commande_modifier_page(State(state.clone()), Extension(session()), Path(id)).await.unwrap().0;
+        assert!(page.contains(&format!("name=\"opt_1_{vide}\" value=\"1\" checked")), "l’option reste cochée dans l’admin");
+
+        // Le client modifie : 5 kg, toujours sous vide → 60,50 €.
+        let champs = HashMap::from([
+            ("code_modification".to_string(), code.clone()),
+            ("action".to_string(), "enregistrer".to_string()),
+            ("nom_client".to_string(), "Alice".to_string()),
+            ("telephone".to_string(), "06".to_string()),
+            ("q_1".to_string(), "5".to_string()),
+            (opt.clone(), "1".to_string()),
+        ]);
+        commande_client_modifier(State(state.clone()), Path(token.clone()), headers_publics(), Form(champs)).await.unwrap();
+        let total: f64 = sqlx::query_scalar("SELECT total FROM commandeventedirecte WHERE id=?").bind(id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(total, 60.5);
+
+        // L'éleveur retire l'option dans la modification : 60 €.
+        crate::routes::vente_commande_modifier(State(state.clone()), Extension(session()), Path(id), Form(form(&[("nom_client", "Alice"), ("telephone", "06"), ("statut", "nouvelle"), ("q_1", "5")]))).await.unwrap();
+        let (total, options): (f64, Option<String>) = sqlx::query_as("SELECT c.total,l.options FROM commandeventedirecte c JOIN lignecommandeventedirecte l ON l.commande_id=c.id WHERE c.id=?").bind(id).fetch_one(&state.pool).await.unwrap();
+        assert_eq!((total, options), (60.0, None));
     }
 }

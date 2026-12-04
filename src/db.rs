@@ -331,6 +331,12 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         // Dernier transfert connu à la saisie de l'inventaire : les
         // transferts du même jour enregistrés après lui sont comptés.
         ("inventairecase", "dernier_transfert_id", "INTEGER"),
+        // (2.102) Options choisies sur une ligne de vente directe (mise sous
+        // vide…) : identifiants, noms lisibles et supplément déjà compté
+        // dans total_ligne. Voir migrations/0038_options_vente_directe.sql.
+        ("lignecommandeventedirecte", "options_ids", "TEXT"),
+        ("lignecommandeventedirecte", "options", "TEXT"),
+        ("lignecommandeventedirecte", "supplement_options", "REAL NOT NULL DEFAULT 0"),
     ] {
         ensure_column(pool, table, column, definition).await?;
     }
@@ -396,6 +402,10 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     colonne_genres_passage(pool).await?;
     // (2.99.0) Véhicules reconnus d'après les exemples de l'éleveur.
     sqlx::raw_sql(include_str!("../migrations/0037_vehicule_vu.sql"))
+        .execute(pool)
+        .await?;
+    // (2.102) Options par produit de vente directe (mise sous vide…).
+    sqlx::raw_sql(include_str!("../migrations/0038_options_vente_directe.sql"))
         .execute(pool)
         .await?;
     // (2.100.0) Couleurs EDF Tempo pour l'encart du plan.

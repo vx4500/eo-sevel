@@ -640,6 +640,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/vente-directe/produits/ordre", post(produits_ordonner))
         .route(
+            "/vente-directe/produit/{id}/options",
+            post(vente_directe::produit_options),
+        )
+        .route(
             "/vente-directe/reglage-livraison",
             post(vente_reglage_livraison),
         )
@@ -11636,6 +11640,7 @@ async fn vente_directe(
 ) -> AppResult<Html<String>> {
     require_writer(&session)?;
     let products=generic_rows(&state.pool,"SELECT id,nom,prix,unite,actif,ordre,quantite_disponible,image_mime FROM produitventedirecte ORDER BY ordre,nom").await?;
+    let products = vente_directe::joindre_options(&state.pool, products, &HashMap::new()).await?;
     let sessions = generic_rows(
         &state.pool,
         "SELECT id,nom,date_livraison,active FROM sessionventedirecte ORDER BY active DESC,id DESC",
@@ -11751,7 +11756,7 @@ async fn vente_directe_commandes(
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Html<String>> {
     require_writer(&session)?;
-    let orders = match generic_rows(&state.pool,"SELECT c.id,c.cree_le,c.nom_client,c.telephone,c.email,c.notes,c.statut,c.total,c.session_vente_id,c.recap_envoye_le,c.code_modification,s.nom AS session_nom,(SELECT GROUP_CONCAT(l.nom_produit||' × '||l.quantite||' '||l.unite,', ') FROM lignecommandeventedirecte l WHERE l.commande_id=c.id) AS lignes,ROUND(COALESCE((SELECT SUM(l.quantite) FROM lignecommandeventedirecte l WHERE l.commande_id=c.id AND lower(trim(l.unite)) IN ('kg','kilogramme','kilogrammes','kilo','kilos')),0),2) AS kg_commandes FROM commandeventedirecte c LEFT JOIN sessionventedirecte s ON s.id=c.session_vente_id ORDER BY c.cree_le DESC,c.id DESC LIMIT 500").await {
+    let orders = match generic_rows(&state.pool,"SELECT c.id,c.cree_le,c.nom_client,c.telephone,c.email,c.notes,c.statut,c.total,c.session_vente_id,c.recap_envoye_le,c.code_modification,s.nom AS session_nom,(SELECT GROUP_CONCAT(l.nom_produit||' × '||l.quantite||' '||l.unite||COALESCE(' + '||l.options||' (+'||replace(printf('%.2f',l.supplement_options),'.',',')||' €)',''),', ') FROM lignecommandeventedirecte l WHERE l.commande_id=c.id) AS lignes,ROUND(COALESCE((SELECT SUM(l.quantite) FROM lignecommandeventedirecte l WHERE l.commande_id=c.id AND lower(trim(l.unite)) IN ('kg','kilogramme','kilogrammes','kilo','kilos')),0),2) AS kg_commandes FROM commandeventedirecte c LEFT JOIN sessionventedirecte s ON s.id=c.session_vente_id ORDER BY c.cree_le DESC,c.id DESC LIMIT 500").await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, "lecture complète des commandes impossible, affichage de secours");
@@ -12344,6 +12349,8 @@ async fn vente_commande_modifier_page(
         &format!("SELECT p.id,p.nom,p.prix,p.unite,p.actif,p.ordre,p.quantite_disponible,COALESCE((SELECT l.quantite FROM lignecommandeventedirecte l WHERE l.commande_id={id} AND l.produit_id=p.id LIMIT 1),0) AS quantite_commande FROM produitventedirecte p ORDER BY p.ordre,p.nom"),
     )
     .await?;
+    let choisies = vente_directe::options_de_commande(&state.pool, id).await?;
+    let products = vente_directe::joindre_options(&state.pool, products, &choisies).await?;
     let sessions = generic_rows(
         &state.pool,
         "SELECT id,nom,date_livraison,active FROM sessionventedirecte ORDER BY active DESC,date_livraison DESC,id DESC",
@@ -12408,6 +12415,7 @@ async fn vente_commande_modifier(
     )
     .fetch_all(&mut *tx)
     .await?;
+    let options = vente_directe::options_produits(&mut *tx).await?;
     let mut lines = Vec::new();
     let mut total = 0.0;
     for product in products {
@@ -12428,10 +12436,12 @@ async fn vente_commande_modifier(
                 product.nom
             )));
         }
-        let line_total = (quantity * product.prix * 100.0).round() / 100.0;
+        let opts = vente_directe::options_choisies(&form, product.id, options.get(&product.id), quantity);
+        let line_total = vente_directe::total_ligne(product.prix, quantity, &opts);
         total += line_total;
-        lines.push((product, quantity, line_total));
+        lines.push((product, quantity, line_total, opts));
     }
+    let total = vente_directe::arrondi_centimes(total);
     if lines.is_empty() {
         return Err(AppError::Invalid(
             "La commande doit contenir au moins un produit".into(),
@@ -12462,8 +12472,8 @@ async fn vente_commande_modifier(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    for (product, quantity, line_total) in lines {
-        sqlx::query("INSERT INTO lignecommandeventedirecte(commande_id,produit_id,nom_produit,prix_unitaire,unite,quantite,total_ligne) VALUES(?,?,?,?,?,?,?)")
+    for (product, quantity, line_total, opts) in lines {
+        sqlx::query("INSERT INTO lignecommandeventedirecte(commande_id,produit_id,nom_produit,prix_unitaire,unite,quantite,total_ligne,options_ids,options,supplement_options) VALUES(?,?,?,?,?,?,?,?,?,?)")
             .bind(id)
             .bind(product.id)
             .bind(&product.nom)
@@ -12471,6 +12481,9 @@ async fn vente_commande_modifier(
             .bind(&product.unite)
             .bind(quantity)
             .bind(line_total)
+            .bind(&opts.ids)
+            .bind(&opts.libelle)
+            .bind(opts.supplement)
             .execute(&mut *tx)
             .await?;
         if status != "annulee" {
@@ -12504,7 +12517,7 @@ async fn vente_commande_imprimer(
     let Some(order) = order.into_iter().next() else {
         return Err(AppError::NotFound);
     };
-    let lines=generic_rows(&state.pool,&format!("SELECT nom_produit,prix_unitaire,unite,quantite,CASE WHEN lower(trim(unite)) IN ('kg','kilogramme','kilogrammes','kilo','kilos') THEN quantite ELSE NULL END AS poids_kg,total_ligne FROM lignecommandeventedirecte WHERE commande_id={id} ORDER BY id")).await?;
+    let lines=generic_rows(&state.pool,&format!("SELECT nom_produit,options,COALESCE(supplement_options,0) AS supplement_options,prix_unitaire,unite,quantite,CASE WHEN lower(trim(unite)) IN ('kg','kilogramme','kilogrammes','kilo','kilos') THEN quantite ELSE NULL END AS poids_kg,total_ligne FROM lignecommandeventedirecte WHERE commande_id={id} ORDER BY id")).await?;
     let totals = generic_rows(
         &state.pool,
         &format!(
@@ -12557,8 +12570,8 @@ async fn vente_preparation_imprimer(
     let Some(sale_session) = sale_session.into_iter().next() else {
         return Err(AppError::NotFound);
     };
-    let products=generic_rows(&state.pool,&format!("SELECT l.nom_produit,l.unite,ROUND(SUM(l.quantite),2) AS quantite,COUNT(DISTINCT c.id) AS commandes FROM lignecommandeventedirecte l JOIN commandeventedirecte c ON c.id=l.commande_id WHERE c.session_vente_id={session_id} AND c.statut<>'annulee' GROUP BY l.nom_produit,l.unite ORDER BY l.nom_produit")).await?;
-    let orders=generic_rows(&state.pool,&format!("SELECT c.id,c.nom_client,c.telephone,c.notes,c.statut,c.total,(SELECT GROUP_CONCAT(l.nom_produit||' × '||l.quantite,', ') FROM lignecommandeventedirecte l WHERE l.commande_id=c.id) AS lignes FROM commandeventedirecte c WHERE c.session_vente_id={session_id} AND c.statut<>'annulee' ORDER BY c.nom_client,c.id")).await?;
+    let products=generic_rows(&state.pool,&format!("SELECT l.nom_produit,NULLIF(COALESCE(l.options,''),'') AS options,l.unite,ROUND(SUM(l.quantite),2) AS quantite,COUNT(DISTINCT c.id) AS commandes,ROUND(SUM(COALESCE(l.supplement_options,0)),2) AS supplement FROM lignecommandeventedirecte l JOIN commandeventedirecte c ON c.id=l.commande_id WHERE c.session_vente_id={session_id} AND c.statut<>'annulee' GROUP BY l.nom_produit,l.unite,COALESCE(l.options,'') ORDER BY l.nom_produit,COALESCE(l.options,'')")).await?;
+    let orders=generic_rows(&state.pool,&format!("SELECT c.id,c.nom_client,c.telephone,c.notes,c.statut,c.total,(SELECT GROUP_CONCAT(l.nom_produit||' × '||l.quantite||COALESCE(' + '||l.options||' (+'||replace(printf('%.2f',l.supplement_options),'.',',')||' €)',''),', ') FROM lignecommandeventedirecte l WHERE l.commande_id=c.id) AS lignes FROM commandeventedirecte c WHERE c.session_vente_id={session_id} AND c.statut<>'annulee' ORDER BY c.nom_client,c.id")).await?;
     let mut ctx = context(&session);
     ctx.insert("session_vente".into(), sale_session);
     ctx.insert("produits".into(), Value::Array(products));
@@ -12592,7 +12605,7 @@ async fn commande_confirmation(
         .get("id")
         .and_then(Value::as_i64)
         .ok_or(AppError::NotFound)?;
-    let lines = generic_rows(&state.pool,&format!("SELECT nom_produit,quantite,unite,prix_unitaire,total_ligne FROM lignecommandeventedirecte WHERE commande_id={id} ORDER BY id")).await?;
+    let lines = generic_rows(&state.pool,&format!("SELECT nom_produit,options,COALESCE(supplement_options,0) AS supplement_options,quantite,unite,prix_unitaire,total_ligne FROM lignecommandeventedirecte WHERE commande_id={id} ORDER BY id")).await?;
     render(
         &state,
         "commande_confirmation.html",
@@ -12615,6 +12628,12 @@ async fn render_client_order_edit(
         generic_rows(&state.pool,&format!("SELECT p.id,p.nom,p.prix,p.unite,p.actif,p.quantite_disponible,COALESCE((SELECT l.quantite FROM lignecommandeventedirecte l WHERE l.commande_id={id} AND l.produit_id=p.id LIMIT 1),0) AS quantite_commande FROM produitventedirecte p WHERE p.actif=1 OR EXISTS(SELECT 1 FROM lignecommandeventedirecte l WHERE l.commande_id={id} AND l.produit_id=p.id) ORDER BY p.ordre,p.nom")).await?
     } else {
         Vec::new()
+    };
+    let products = if verified {
+        let choisies = vente_directe::options_de_commande(&state.pool, id).await?;
+        vente_directe::joindre_options(&state.pool, products, &choisies).await?
+    } else {
+        products
     };
     render(
         state,
@@ -12693,6 +12712,7 @@ async fn commande_client_modifier(
         .iter()
         .filter_map(|(product, quantity)| product.map(|product| (product, *quantity)))
         .collect();
+    let options = vente_directe::options_produits(&state.pool).await?;
     let mut selected = Vec::new();
     let mut total = 0.0;
     for product in products {
@@ -12716,10 +12736,12 @@ async fn commande_client_modifier(
             .await?
             .into_response());
         }
-        let line_total = (quantity * product.prix * 100.0).round() / 100.0;
+        let opts = vente_directe::options_choisies(&form, product.id, options.get(&product.id), quantity);
+        let line_total = vente_directe::total_ligne(product.prix, quantity, &opts);
         total += line_total;
-        selected.push((product, quantity, line_total));
+        selected.push((product, quantity, line_total, opts));
     }
+    let total = vente_directe::arrondi_centimes(total);
     if selected.is_empty() {
         return Ok(render_client_order_edit(
             &state,
@@ -12748,9 +12770,9 @@ async fn commande_client_modifier(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    for (product, quantity, line_total) in &selected {
-        sqlx::query("INSERT INTO lignecommandeventedirecte(commande_id,produit_id,nom_produit,prix_unitaire,unite,quantite,total_ligne) VALUES(?,?,?,?,?,?,?)")
-            .bind(id).bind(product.id).bind(&product.nom).bind(product.prix).bind(&product.unite).bind(quantity).bind(line_total).execute(&mut *tx).await?;
+    for (product, quantity, line_total, opts) in &selected {
+        sqlx::query("INSERT INTO lignecommandeventedirecte(commande_id,produit_id,nom_produit,prix_unitaire,unite,quantite,total_ligne,options_ids,options,supplement_options) VALUES(?,?,?,?,?,?,?,?,?,?)")
+            .bind(id).bind(product.id).bind(&product.nom).bind(product.prix).bind(&product.unite).bind(quantity).bind(line_total).bind(&opts.ids).bind(&opts.libelle).bind(opts.supplement).execute(&mut *tx).await?;
         if product.quantite_disponible.is_some() {
             let reserved = sqlx::query("UPDATE produitventedirecte SET quantite_disponible=quantite_disponible-? WHERE id=? AND quantite_disponible>=?")
                 .bind(quantity).bind(product.id).bind(quantity).execute(&mut *tx).await?;
@@ -12768,9 +12790,9 @@ async fn commande_client_modifier(
     tx.commit().await?;
     let summary = selected
         .iter()
-        .map(|(product, quantity, line_total)| {
+        .map(|(product, quantity, line_total, opts)| {
             (
-                product.nom.clone(),
+                vente_directe::libelle_ligne(&product.nom, opts.libelle.as_deref(), opts.supplement),
                 *quantity,
                 product.unite.clone(),
                 *line_total,
@@ -12809,6 +12831,11 @@ async fn commande_page(
         );
     }
     let products=sqlx::query_as::<_,ProduitVenteDirecte>("SELECT id,nom,prix,unite,actif,ordre,quantite_disponible,image_mime FROM produitventedirecte WHERE actif=1 AND (quantite_disponible IS NULL OR quantite_disponible>0) ORDER BY ordre,nom").fetch_all(&state.pool).await?;
+    let products = products
+        .iter()
+        .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+        .collect::<Vec<_>>();
+    let products = vente_directe::joindre_options(&state.pool, products, &HashMap::new()).await?;
     let settings = generic_rows(
         &state.pool,
         "SELECT date_livraison,texte_livraison,CASE WHEN commandes_ouvertes=1 AND EXISTS(SELECT 1 FROM sessionventedirecte s WHERE s.active=1 AND (s.date_limite_commandes IS NULL OR date('now','localtime')<=date(s.date_limite_commandes))) THEN 1 ELSE 0 END AS commandes_ouvertes,message_fermeture,logo_data IS NOT NULL AS logo FROM reglageventedirecte WHERE id=1",
@@ -12853,6 +12880,7 @@ async fn commande_post(
         return Ok(Redirect::to("/commande?err=fermee").into_response());
     }
     let products=sqlx::query_as::<_,ProduitVenteDirecte>("SELECT id,nom,prix,unite,actif,ordre,quantite_disponible,image_mime FROM produitventedirecte WHERE actif=1 ORDER BY ordre,nom").fetch_all(&mut *tx).await?;
+    let options = vente_directe::options_produits(&mut *tx).await?;
     let mut lines = Vec::new();
     let mut total = 0.0;
     for product in products {
@@ -12869,10 +12897,12 @@ async fn commande_post(
         {
             return Ok(Redirect::to("/commande?err=stock-insuffisant").into_response());
         }
-        let line_total = (quantity * product.prix * 100.0).round() / 100.0;
+        let opts = vente_directe::options_choisies(&form, product.id, options.get(&product.id), quantity);
+        let line_total = vente_directe::total_ligne(product.prix, quantity, &opts);
         total += line_total;
-        lines.push((product, quantity, line_total));
+        lines.push((product, quantity, line_total, opts));
     }
+    let total = vente_directe::arrondi_centimes(total);
     if lines.is_empty() {
         return Ok(Redirect::to("/commande?err=commande-vide").into_response());
     }
@@ -12922,10 +12952,10 @@ async fn commande_post(
     };
     let order_id=sqlx::query("INSERT INTO commandeventedirecte(client_id,session_vente_id,nom_client,telephone,email,notes,statut,total,cree_le,token_modification,code_modification) VALUES(?,?,?,?,?,?,'nouvelle',?,CURRENT_TIMESTAMP,?,?)").bind(client_id).bind(session_id).bind(&name).bind(&phone).bind(&email).bind(form_text(&form,"notes")).bind(total).bind(&modification_token).bind(&modification_code).execute(&mut *tx).await?.last_insert_rowid();
     let mut summary = Vec::new();
-    for (product, quantity, line_total) in lines {
-        sqlx::query("INSERT INTO lignecommandeventedirecte(commande_id,produit_id,nom_produit,prix_unitaire,unite,quantite,total_ligne) VALUES(?,?,?,?,?,?,?)").bind(order_id).bind(product.id).bind(&product.nom).bind(product.prix).bind(&product.unite).bind(quantity).bind(line_total).execute(&mut *tx).await?;
+    for (product, quantity, line_total, opts) in lines {
+        sqlx::query("INSERT INTO lignecommandeventedirecte(commande_id,produit_id,nom_produit,prix_unitaire,unite,quantite,total_ligne,options_ids,options,supplement_options) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(order_id).bind(product.id).bind(&product.nom).bind(product.prix).bind(&product.unite).bind(quantity).bind(line_total).bind(&opts.ids).bind(&opts.libelle).bind(opts.supplement).execute(&mut *tx).await?;
         sqlx::query("UPDATE produitventedirecte SET quantite_disponible=quantite_disponible-? WHERE id=? AND quantite_disponible IS NOT NULL").bind(quantity).bind(product.id).execute(&mut *tx).await?;
-        summary.push((product.nom, quantity, product.unite, line_total));
+        summary.push((vente_directe::libelle_ligne(&product.nom, opts.libelle.as_deref(), opts.supplement), quantity, product.unite, line_total));
     }
     tx.commit().await?;
     if let Some(to) = email {

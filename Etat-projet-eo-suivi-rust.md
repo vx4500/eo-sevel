@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.101.0** — Signal anonyme des installations, documents sans données personnelles.
+Version actuelle : **2.102.0** — Options par produit en vente directe (mise sous vide…).
 
+
+Version Rust 2.102.0 : vente directe — table optionproduitventedirecte (migration 0038 : produit_id, nom, prix_kg, ordre), réglée par POST /vente-directe/produit/{id}/options ; prix par unité du produit (kg ou pièce) ajouté selon la quantité. Les lignes de commande gardent options_ids, options (noms) et supplement_options (colonnes ajoutées par db::init), donc retirer une option ne change pas les commandes passées. Supplément affiché dans la commande publique, la modification client, la confirmation, l’impression, la préparation et la modification côté éleveur.
 
 Version Rust 2.101.0 : src/signal.rs — une fois par jour (premier envoi 2 min après le démarrage), POST JSON {id, version, systeme} vers https://eo-elevage.fr/eo-sevel/signal ; id = uuid v4 tiré une fois (parametre installation_id). Coupé par parametre signal_installation = 0 (Paramètres → Signal anonyme), EO_SIGNAL=0, et jamais en démo. Récepteur : /opt/eo-site/serveur/eo-site-signal.py sur CT 102 (127.0.0.1:8094, base /var/lib/eo-sevel-site/installations.db, pays et département lus dans les en-têtes Cloudflare, adresse IP jamais gardée). Page /installations (admin) : seulement si parametre installations_cle (≥ 32 caractères) existe, sinon introuvable ; lit /eo-sevel/signal/bilan avec l’en-tête X-Cle. Documents et exemples : numéros d’élevage, de facture, adresses et noms réels remplacés par des valeurs fictives ; adresse SOAP de la machine à soupe par défaut 127.0.0.1 (réglage soupe_soap_url). JOURNAL-AGENTS.md et COLLABORATION-AGENTS.md ne sont plus suivis par git.
 

@@ -29,6 +29,7 @@
         <b>{{ p.nom }}</b>
         <span class="cl-prix">{{ p.prix|euro }} / {{ p.unite }}</span>
         {% if p.quantite_disponible is not none %}<small class="cl-reste">Il reste {{ p.quantite_disponible }} {{ p.unite }}</small>{% endif %}
+        {% if p.options %}<span class="cl-options">{% for o in p.options %}<label class="cl-option"><input type="checkbox" name="opt_{{ p.id }}_{{ o.id }}" value="1" data-option-prix="{{ o.prix_kg }}"{% if o.choisie %} checked{% endif %}> {{ o.nom }} <small>+{{ o.prix_kg|euro }} / {{ p.unite }}</small></label>{% endfor %}</span>{% endif %}
       </div>
       <label class="cl-quantite"><span>{% if p.unite == 'kg' %}kg{% else %}nombre{% endif %}</span>
         <input name="q_{{ p.id }}" type="number" inputmode="decimal" min="0" step="{% if p.unite == 'kg' %}0.1{% else %}1{% endif %}" {% if p.quantite_disponible is not none %}max="{{ p.quantite_disponible }}"{% endif %} value="0" data-prix="{{ p.prix }}" aria-label="Quantité de {{ p.nom }}">
@@ -50,7 +51,7 @@
     <span>Total estimé : <b id="cl-total">0,00 €</b></span>
     <button type="submit">Envoyer ma commande</button>
   </div>
-  <p class="muted cl-note">Vous avez déjà commandé ? Ouvrez le lien « Voir ou modifier ma commande » reçu par e-mail. Le prix au kilo est appliqué au poids réel à la livraison. Après l’envoi, vous recevez un code pour modifier votre commande jusqu’à la date limite.</p>
+  <p class="muted cl-note">Vous avez déjà commandé ? Ouvrez le lien « Voir ou modifier ma commande » reçu par e-mail. Le prix au kilo (et celui des options) est appliqué au poids réel à la livraison. Après l’envoi, vous recevez un code pour modifier votre commande jusqu’à la date limite.</p>
 </form>
 <script>
 (function(){
@@ -59,13 +60,15 @@
   function maj(){
     var t = 0;
     form.querySelectorAll('input[data-prix]').forEach(function(i){
-      var q = parseFloat(String(i.value).replace(',', '.')) || 0;
-      t += q * (parseFloat(i.dataset.prix) || 0);
-      i.closest('.cl-produit').classList.toggle('choisi', q > 0);
+      var q = parseFloat(String(i.value).replace(',', '.')) || 0, bloc = i.closest('.cl-produit'), prix = parseFloat(i.dataset.prix) || 0;
+      // Options cochées (mise sous vide…) : leur prix au kg s'ajoute.
+      bloc.querySelectorAll('input[data-option-prix]:checked').forEach(function(o){ prix += parseFloat(o.dataset.optionPrix) || 0; });
+      t += q * prix;
+      bloc.classList.toggle('choisi', q > 0);
     });
     total.textContent = t.toLocaleString('fr-FR', {style:'currency', currency:'EUR'});
   }
-  form.addEventListener('input', maj); maj();
+  form.addEventListener('input', maj); form.addEventListener('change', maj); maj();
 })();
 </script>
 {% endif %}
@@ -83,6 +86,10 @@
 .cl-produit img{width:72px;height:56px;object-fit:cover;border-radius:8px;flex:none}
 .cl-produit-texte{flex:1;display:flex;flex-direction:column;min-width:0}
 .cl-prix{font-weight:700}.cl-reste{opacity:.75}
+.cl-options{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+.cl-option{display:flex;flex-direction:row;align-items:center;gap:6px;font-weight:400;margin:0}
+.cl-option input{width:20px;height:20px;flex:none;margin:0}
+.cl-option small{opacity:.75}
 .cl-quantite{display:flex;flex-direction:column;align-items:flex-end;gap:2px;margin:0}
 .cl-quantite span{font-size:.8em;opacity:.7}
 .cl-quantite input{width:90px;font-size:1.1em;text-align:right}
