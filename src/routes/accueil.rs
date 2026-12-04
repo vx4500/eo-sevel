@@ -208,7 +208,7 @@ pub(super) async fn enrichir(pool: &SqlitePool, ctx: &mut Map<String, Value>, mu
     let alertes = farm_alerts(pool).await?;
     ctx.insert("alertes_elevage".into(), alertes);
 
-    let soupe = if module_actif(pool, "module_machine_soupe", false).await? {
+    let soupe = if !crate::offre::en_ligne() && module_actif(pool, "module_machine_soupe", false).await? {
         sqlx::query_as::<_, (i64, i64, i64, i64)>("SELECT ts,phase,poids,cumul FROM soupe_etat WHERE id=1")
             .fetch_optional(pool)
             .await?

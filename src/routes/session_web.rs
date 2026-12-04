@@ -50,7 +50,7 @@ pub async fn donnees_session(state: &AppState, user: &Utilisateur) -> AppResult<
         module_charcutiers_rfid: module_actif(&state.pool, "module_charcutiers_rfid", false)
             .await?,
         module_vente_directe: module_actif(&state.pool, "module_vente_directe", true).await?,
-        module_equipements: module_actif(&state.pool, "module_equipements", true).await?,
+        module_equipements: !crate::offre::en_ligne() && module_actif(&state.pool, "module_equipements", true).await?,
     })
 }
 

@@ -45,7 +45,7 @@
 </section>
 {% endif %}
 
-<section class="card" id="reglages">
+{% if not formule_en_ligne() %}<section class="card" id="reglages">
   <h2>🌀 Ventilation et consignes {% if reglages and reglages.pilote %}<span class="sl-badge">régulation automatique</span>{% endif %}</h2>
   {% if ventilation or (ventil_etat and ventil_etat.ventil is not none) %}
   <div class="sl-mesures" style="grid-template-columns:repeat(auto-fill,minmax(110px,1fr));margin-bottom:10px">
@@ -69,7 +69,7 @@
   </form>
   <p class="muted" style="margin:8px 0 0;font-size:.82rem">La plage est l'écart de température sur lequel la ventilation passe du mini au maxi. Les alertes s'appliquent aussi aux sondes Zigbee de la salle. Sondes raccordées et mise en régulation : <a href="/ambiance#salle-{{ salle.id }}">EO_Awel</a>.</p>
   {% endif %}
-</section>
+</section>{% endif %}
 
 <section class="card">
   <h2>🐖 Animaux {% if salle.places %}<span class="sl-badge">{{ salle.porcs }} / {{ salle.places }} places</span>{% endif %}</h2>

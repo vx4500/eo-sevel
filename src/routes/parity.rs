@@ -1149,7 +1149,7 @@ pub(super) async fn parametres_maj(
             entry.value_mut().module_prestataires = module_prestataires;
             entry.value_mut().module_charcutiers_rfid = module_charcutiers_rfid;
             entry.value_mut().module_vente_directe = module_vente_directe;
-            entry.value_mut().module_equipements = module_equipements;
+            entry.value_mut().module_equipements = module_equipements && !crate::offre::en_ligne();
         }
     } else {
         tx.commit().await?;

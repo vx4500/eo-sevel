@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.103.0** — Saisie rapide en menu déroulant avec Adoption ; truie réformée sortie du suivi de mise-bas.
+Version actuelle : **2.104.0** — Formule EO_Sevel en ligne (EO_FORMULE=en-ligne) : gestion des animaux seulement.
 
+
+Version Rust 2.104.0 : src/offre.rs — EO_FORMULE=en-ligne (instances hébergées sur gestion.eo-elevage.fr) : module Mes équipements forcé à non, menus et pages ambiance/ventilation/Zigbee/IPX/caméras/machine à soupe remplacés par templates/formule_en_ligne.html, encart formule_encart.html à l’accueil, fonction de template formule_en_ligne(), outils MCP forcer_ventilation/arreter_forcage/regler_ambiance refusés et etat_salle sans ambiance, eo-regul ne démarre pas la régulation. Sans la variable, rien ne change.
 
 Version Rust 2.103.0 : base.html — types de la saisie rapide dans un menu déroulant #fab-type-choix (options .fab-t data-type, plus de « Autres… ») ; type « adoption » : donneuse et receveuse (truies en maternité) postées sur /maternite/bande/0/adoption ; adoptions::transferer avec bande 0 convertit les numéros de truie en portée en allaitement (portee_courante) et prend la bande de la donneuse. Maternité : maternite_suivi::annoter met statut « reformee » (Réformée le jj/mm/aaaa, sans surveillance) quand truie.reformee=1 ; alerte « Mises-bas nécessitant un suivi » sans les truies réformées (NOT EXISTS, les mises-bas sans truie restent comptées).
 

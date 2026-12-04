@@ -13,6 +13,7 @@ mod demo_portal;
 mod economic_import;
 mod error;
 mod formule;
+mod offre;
 mod gs1;
 mod mdns;
 mod models;
@@ -143,22 +144,10 @@ async fn main() -> anyhow::Result<()> {
         crate::ambiance::boucle_entretien(ambiance_pool).await;
     });
 
-    // Régulation de ventilation : alerte critique si le démon se tait.
-    let regulation_pool = pool.clone();
-    tokio::spawn(async move {
-        crate::ambiance::boucle_regulation(regulation_pool).await;
-    });
-
     // Alertes SMS (Free Mobile) et SMS au retour du courant.
     let sms_pool = pool.clone();
     tokio::spawn(async move {
         crate::sms_free::boucle(sms_pool).await;
-    });
-
-    // Serveur Proxmox : alertes SMS (disque, mémoire, machines, sauvegardes).
-    let proxmox_pool = pool.clone();
-    tokio::spawn(async move {
-        crate::proxmox::boucle(proxmox_pool).await;
     });
 
     // Suivi des cours (porc, céréales) : un relevé par jour.
@@ -167,41 +156,59 @@ async fn main() -> anyhow::Result<()> {
         crate::cours::boucle(cours_pool).await;
     });
 
-    // Machine à soupe : alerte quand le service d'écoute ne donne plus de nouvelles.
-    let soupe_pool = pool.clone();
-    tokio::spawn(async move {
-        crate::soupe::boucle(soupe_pool).await;
-    });
-    // Machine à soupe : Mega-feeder interrogé chaque minute (état, repas du jour).
-    let megafeeder_pool = pool.clone();
-    tokio::spawn(async move {
-        crate::routes::soupe_pilotage::boucle_interrogation(megafeeder_pool).await;
-    });
+    // Boucles liées au matériel de la ferme : absentes de la formule en
+    // ligne (instance hébergée, sans automate, sondes, soupe ni caméras).
+    if offre::en_ligne() {
+        tracing::info!("Formule EO_Sevel en ligne : boucles matérielles non démarrées");
+    } else {
+        // Régulation de ventilation : alerte critique si le démon se tait.
+        let regulation_pool = pool.clone();
+        tokio::spawn(async move {
+            crate::ambiance::boucle_regulation(regulation_pool).await;
+        });
 
-    // Tunnel Cloudflare (accès à distance), piloté depuis Mes équipements.
-    let tunnel_pool = pool.clone();
-    tokio::spawn(async move {
-        crate::tunnel::boucle(tunnel_pool).await;
-    });
+        // Serveur Proxmox : alertes SMS (disque, mémoire, machines, sauvegardes).
+        let proxmox_pool = pool.clone();
+        tokio::spawn(async move {
+            crate::proxmox::boucle(proxmox_pool).await;
+        });
 
-    // Module Automatique : règles si… alors… évaluées toutes les 10 s.
-    let automatique_pool = pool.clone();
-    tokio::spawn(async move {
-        routes::automatique::boucle(automatique_pool).await;
-    });
+        // Machine à soupe : alerte quand le service d'écoute ne donne plus de nouvelles.
+        let soupe_pool = pool.clone();
+        tokio::spawn(async move {
+            crate::soupe::boucle(soupe_pool).await;
+        });
+        // Machine à soupe : Mega-feeder interrogé chaque minute (état, repas du jour).
+        let megafeeder_pool = pool.clone();
+        tokio::spawn(async move {
+            crate::routes::soupe_pilotage::boucle_interrogation(megafeeder_pool).await;
+        });
 
-    // Consommation électrique : journées finies gardées dans elec_jour.
-    let elec_pool = pool.clone();
-    tokio::spawn(async move {
-        routes::electricite::boucle(elec_pool).await;
-    });
+        // Tunnel Cloudflare (accès à distance), piloté depuis Mes équipements.
+        let tunnel_pool = pool.clone();
+        tokio::spawn(async move {
+            crate::tunnel::boucle(tunnel_pool).await;
+        });
 
-    // Caméras : photo des passages de personnes (caméras où c'est activé).
-    let cameras_pool = pool.clone();
-    let dossier_donnees = config.db_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    tokio::spawn(async move {
-        routes::cameras::boucle(cameras_pool, dossier_donnees).await;
-    });
+        // Module Automatique : règles si… alors… évaluées toutes les 10 s.
+        let automatique_pool = pool.clone();
+        tokio::spawn(async move {
+            routes::automatique::boucle(automatique_pool).await;
+        });
+
+        // Consommation électrique : journées finies gardées dans elec_jour.
+        let elec_pool = pool.clone();
+        tokio::spawn(async move {
+            routes::electricite::boucle(elec_pool).await;
+        });
+
+        // Caméras : photo des passages de personnes (caméras où c'est activé).
+        let cameras_pool = pool.clone();
+        let dossier_donnees = config.db_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        tokio::spawn(async move {
+            routes::cameras::boucle(cameras_pool, dossier_donnees).await;
+        });
+    }
 
     // Signal d'installation anonyme, une fois par jour (coupable dans Paramètres).
     let signal_pool = pool.clone();

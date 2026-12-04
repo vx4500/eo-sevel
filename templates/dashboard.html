@@ -34,6 +34,7 @@
   </div>
 </section>
 
+{% include "formule_encart.html" %}
 <section class="dashboard-kpis" aria-label="Indicateurs principaux">
   <div class="dashboard-kpi"><span class="kpi-symbol">B</span><div>{% if stats.band_configured is not none %}<b>{{ stats.band_configured }}</b><small>Bandes configurées · {{ stats.band_active }} cycles ouverts</small>{% else %}<b>{{ stats.band_active }}</b><small>Cycles ouverts · <a href="/parametres#conduite-bandes">conduite à configurer</a></small>{% endif %}</div></div>
   <div class="dashboard-kpi"><span class="kpi-symbol">T</span><div><b>{{ stats.truies }}</b><small>Truies actives</small></div></div>
@@ -57,7 +58,7 @@
         <span class="band-label">Bande</span>
         <a href="/bande/{{ l.id }}" class="band-process-code">{{ l.code }}</a>
         {% if l.num_officiel %}<span class="band-official">N° {{ l.num_officiel }}</span>{% endif %}
-        {% if l.flux.emplacements %}<div class="band-locations" aria-label="Emplacement actuel des animaux de la bande {{ l.code }}"><strong>Emplacements actuels et ventilation</strong>{% for e in l.flux.emplacements %}<span><b>{{ e.animaux }}</b> · {{ e.batiment }} / {{ e.salle }} · {{ e.effectif }}{% if e.climat_t is defined %} · <a href="/ambiance#salle-{{ e.salle_id }}">{% if e.climat_t is not none %}{{ e.climat_t }} °C{% else %}T° —{% endif %}{% if e.climat_h is not none %} · {{ e.climat_h }} %{% endif %}{% if e.climat_ventil is not none %} · ventil {{ e.climat_ventil }} %{% endif %}{% if e.climat_sonde_ok == false %} <span class="warning-value">mesure inutilisable</span>{% endif %}</a>{% endif %}</span>{% endfor %}</div>{% endif %}
+        {% if l.flux.emplacements %}<div class="band-locations" aria-label="Emplacement actuel des animaux de la bande {{ l.code }}"><strong>Emplacements actuels{% if not formule_en_ligne() %} et ventilation{% endif %}</strong>{% for e in l.flux.emplacements %}<span><b>{{ e.animaux }}</b> · {{ e.batiment }} / {{ e.salle }} · {{ e.effectif }}{% if e.climat_t is defined %} · <a href="/ambiance#salle-{{ e.salle_id }}">{% if e.climat_t is not none %}{{ e.climat_t }} °C{% else %}T° —{% endif %}{% if e.climat_h is not none %} · {{ e.climat_h }} %{% endif %}{% if e.climat_ventil is not none %} · ventil {{ e.climat_ventil }} %{% endif %}{% if e.climat_sonde_ok == false %} <span class="warning-value">mesure inutilisable</span>{% endif %}</a>{% endif %}</span>{% endfor %}</div>{% endif %}
       </div>
       <div class="band-facts">
         <div><small>Stade actuel</small><strong>{{ l.stade }}</strong></div>

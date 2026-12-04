@@ -157,6 +157,13 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    // Formule EO_Sevel en ligne (instance hébergée) : pas de matériel à
+    // piloter, ni régulation ni pont Zigbee.
+    if std::env::var("EO_FORMULE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("en-ligne")) {
+        tracing::info!("Formule en ligne : régulation et pont Zigbee non démarrés");
+        return Ok(());
+    }
+
     let data_dir = std::env::var_os("ELEVAGE_DATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("data"));

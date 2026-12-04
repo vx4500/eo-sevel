@@ -1356,7 +1356,7 @@ fn session_value(session: &SessionData) -> Value {
         "nom": session.nom,
         "role": session.role,
         "sections": session.sections,
-        "pages": auth::effective_pages(session),
+        "pages": auth::effective_pages(session).into_iter().filter(|p| !(p == "ambiance" && crate::offre::en_ligne())).collect::<Vec<_>>(),
         "csrf": session.csrf,
         "doit_changer_mdp": session.doit_changer_mdp,
         "peut_modifier": session.peut_modifier(),
@@ -1371,6 +1371,63 @@ fn session_value(session: &SessionData) -> Value {
         "module_vente_directe": session.module_vente_directe,
         "module_equipements": session.module_equipements,
     })
+}
+
+/// Page affichée dans la formule EO_Sevel en ligne quand on ouvre une
+/// adresse du matériel de la ferme (voir `crate::offre`). Les appels de
+/// données (JSON, formulaires) reçoivent le même message en texte.
+pub fn page_formule_en_ligne(state: &AppState, session: &SessionData, chemin: &str, lecture: bool) -> Response {
+    let page = lecture && !chemin.ends_with(".json") && !chemin.starts_with("/api/");
+    if page {
+        if let Ok(html) = render(state, "formule_en_ligne.html", Value::Object(context(session))) {
+            return html.into_response();
+        }
+    }
+    (axum::http::StatusCode::FORBIDDEN, crate::offre::MESSAGE).into_response()
+}
+
+#[cfg(test)]
+mod formule_en_ligne_tests {
+    use super::*;
+
+    /// Liens du menu vers le matériel de la ferme.
+    const MENUS_MATERIELS: &[&str] = &[
+        "href=\"/ambiance\"", "href=\"/ambiance/plan\"", "href=\"/ambiance/eclairage\"", "href=\"/ambiance/zigbee\"",
+        "href=\"/ambiance/ipx/v5/relais\"", "href=\"/equipements\"", "href=\"/equipements/cameras\"",
+        "href=\"/equipements/soupe\"", "href=\"/equipements/acces-distance\"", "href=\"/electricite\"", "href=\"/eau\"",
+    ];
+
+    /// Page rendue pour un administrateur, la session étant construite comme
+    /// à la connexion (`session_web`) : module équipements coupé en ligne.
+    fn page_admin() -> String {
+        let session = SessionData {
+            uid: 1, identifiant: "admin".into(), nom: "Admin".into(), role: "admin".into(), sections: vec![],
+            csrf: "csrf".into(), doit_changer_mdp: false, type_elevage: "naisseur_engraisseur".into(),
+            module_genetique: true, module_prestataires: true, module_charcutiers_rfid: true, module_vente_directe: true,
+            module_equipements: !crate::offre::en_ligne(),
+        };
+        let env = crate::templates::build().unwrap();
+        env.get_template("formule_en_ligne.html").unwrap().render(Value::Object(context(&session))).unwrap()
+    }
+
+    #[test]
+    fn les_menus_du_materiel_sont_masques_seulement_dans_la_formule_en_ligne() {
+        crate::offre::simuler(Some(false));
+        let ferme = page_admin();
+        crate::offre::simuler(Some(true));
+        let en_ligne = page_admin();
+        crate::offre::simuler(None);
+        for lien in MENUS_MATERIELS {
+            assert!(ferme.contains(lien), "sans la variable, le menu {lien} doit rester");
+            assert!(!en_ligne.contains(lien), "en ligne, le menu {lien} doit disparaître");
+        }
+        for lien in ["href=\"/bandes\"", "href=\"/truies\"", "href=\"/salles\"", "href=\"/energie\"", "href=\"/parametres\""] {
+            assert!(ferme.contains(lien) && en_ligne.contains(lien), "{lien} reste dans les deux formules");
+        }
+        // Le lien est échappé par le gabarit (« / » devient « &#x2f; ») : chercher son nom de page.
+        assert!(en_ligne.contains(crate::offre::MESSAGE) && en_ligne.contains("eo-elevage.fr&#x2f;eo-sevel&#x2f;services.html"));
+        assert!(!ferme.contains("formule-encart"));
+    }
 }
 
 fn context(session: &SessionData) -> Map<String, Value> {
@@ -13003,7 +13060,7 @@ async fn utilisateurs(
         .collect::<Vec<_>>();
     let mut ctx = context(&session);
     ctx.insert("utilisateurs".into(), json!(users));
-    ctx.insert("pages_acces".into(), json!(auth::ACCESS_PAGES));
+    ctx.insert("pages_acces".into(), json!(auth::ACCESS_PAGES.iter().filter(|(code, _)| !(*code == "ambiance" && crate::offre::en_ligne())).collect::<Vec<_>>()));
     let (bandes_actives, options) = prestataire::contexte_utilisateurs(&state.pool).await?;
     ctx.insert("bandes_actives".into(), Value::Array(bandes_actives));
     ctx.insert("options_prestataires".into(), Value::Array(options));

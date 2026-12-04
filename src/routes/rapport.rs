@@ -779,7 +779,7 @@ pub(super) async fn page(
     let periode: [&str; 2] = [&debut, &fin];
     let maintenant = maintenant_ts();
 
-    let voit_ambiance = voit("ambiance");
+    let voit_ambiance = voit("ambiance") && !crate::offre::en_ligne();
     let (salles, liaison) = if voit_ambiance {
         (
             salles(pool, maintenant).await?,

@@ -1,11 +1,12 @@
 <details class="presentation-logiciel" id="presentation-logiciel" open>
 <summary><b>ℹ️ EO_Sevel en bref</b> <small>— ce que fait le logiciel et où trouver chaque chose</small></summary>
-<p>EO_Sevel réunit en un seul endroit le suivi des animaux, la conduite en bandes, l'ambiance des bâtiments et la gestion de l'élevage. Il fonctionne sur le serveur de l'exploitation et s'ouvre depuis un ordinateur, une tablette ou un téléphone.</p>
+{% if formule_en_ligne() %}<p>EO_Sevel en ligne réunit en un seul endroit le suivi des animaux, la conduite en bandes et la gestion de l'élevage. Il s'ouvre depuis un ordinateur, une tablette ou un téléphone.</p>{% else %}<p>EO_Sevel réunit en un seul endroit le suivi des animaux, la conduite en bandes, l'ambiance des bâtiments et la gestion de l'élevage. Il fonctionne sur le serveur de l'exploitation et s'ouvre depuis un ordinateur, une tablette ou un téléphone.</p>{% endif %}
 <div class="pl-grille">
   <div><b>🐖 Animaux et bandes</b><span>Truies, inséminations, mises bas, sevrages, transferts entre salles, conduite et planning des bandes.</span></div>
-  <div><b>🏠 Mes salles</b><span>Pour chaque salle : animaux présents, bande, ambiance, alertes, caméra, départs prévus.</span></div>
-  <div><b>🌀 Ambiance et équipements</b><span>Températures, ventilation, éclairage et alertes, avec les automates et capteurs raccordés. Choisissez vos modules dans « Mes équipements ».</span></div>
-  <div><b>💶 Économie, aliment, stocks</b><span>Ventes, achats, aliment, eau et électricité, stocks de produits.</span></div>
+  {% if formule_en_ligne() %}<div><b>🏠 Mes salles</b><span>Pour chaque salle : animaux présents, bande, départs prévus.</span></div>
+  {% else %}<div><b>🏠 Mes salles</b><span>Pour chaque salle : animaux présents, bande, ambiance, alertes, caméra, départs prévus.</span></div>
+  <div><b>🌀 Ambiance et équipements</b><span>Températures, ventilation, éclairage et alertes, avec les automates et capteurs raccordés. Choisissez vos modules dans « Mes équipements ».</span></div>{% endif %}
+  <div><b>💶 Économie, aliment, stocks</b><span>Ventes, achats, aliment, {% if formule_en_ligne() %}relevés d'eau et d'électricité{% else %}eau et électricité{% endif %}, stocks de produits.</span></div>
   <div><b>💊 Sanitaire et pharmacie</b><span>Traitements, délais d'attente, ordonnances, conduite à tenir devant un symptôme.</span></div>
   <div><b>📄 Documents obligatoires</b><span>Registre d'élevage et documents de contrôle, prêts à imprimer.</span></div>
 </div>

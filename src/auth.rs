@@ -305,6 +305,10 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
         || path == "/api/soupe/script"
         // Connecteur Claude : authentifié par le jeton contenu dans l'adresse.
         || path.starts_with("/mcp/");
+    // Formule en ligne : pas de machine à soupe à écouter.
+    if path.starts_with("/api/soupe/") && crate::offre::refuse(&path) {
+        return (axum::http::StatusCode::FORBIDDEN, crate::offre::MESSAGE).into_response();
+    }
     let session_id = cookie_value(request.headers(), "eo_session");
     // En mémoire, sinon en base (après une mise à jour ou un redémarrage) ;
     // la règle d'inactivité et l'horodatage `vu_le` sont gérés là-bas.
@@ -340,6 +344,12 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
         }
         if session.doit_changer_mdp && path != "/mon-compte/mdp" && path != "/logout" {
             return Redirect::to("/mon-compte/mdp?force=1").into_response();
+        }
+        // Formule en ligne : les pages du matériel de la ferme expliquent
+        // pourquoi elles ne sont pas disponibles, au lieu de s'ouvrir vides.
+        if crate::offre::refuse(&path) {
+            let lecture = matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+            return crate::routes::page_formule_en_ligne(&state, &session, &path, lecture);
         }
         // Compatibilité des anciens comptes prestataires sans réglage fin :
         // ils restent limités à leur portail historique. Dès qu'un admin leur
@@ -391,6 +401,8 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
             return Redirect::to("/").into_response();
         }
         if !session.module_equipements
+            // Formule en ligne : la page du connecteur de l'assistant reste ouverte.
+            && !(crate::offre::en_ligne() && path_has_prefix(&path, "/equipements/assistant"))
             && (path_has_prefix(&path, "/equipements")
                 || path_has_prefix(&path, "/ambiance")
                 || path_has_prefix(&path, "/automatique"))

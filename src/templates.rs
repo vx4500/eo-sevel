@@ -12,6 +12,9 @@ pub fn definir_equip_masques(codes: Vec<String>) {
 }
 
 pub fn equip_actif(code: &str) -> bool {
+    if crate::offre::equipement_exclu(code) {
+        return false;
+    }
     EQUIP_MASQUES.read().map(|l| !l.iter().any(|c| c == code)).unwrap_or(true)
 }
 
@@ -77,6 +80,8 @@ pub fn build() -> anyhow::Result<Environment<'static>> {
     env.add_template("plan_elevage.html", include_str!("../templates/plan_elevage.html"))?;
     env.add_template("automatique_modeles.html", include_str!("../templates/automatique_modeles.html"))?;
     env.add_template("decouvrir.html", include_str!("../templates/decouvrir.html"))?;
+    env.add_template("formule_encart.html", include_str!("../templates/formule_encart.html"))?;
+    env.add_template("formule_en_ligne.html", include_str!("../templates/formule_en_ligne.html"))?;
     env.add_template(
         "dashboard.html",
         include_str!("../templates/dashboard.html"),
@@ -410,6 +415,9 @@ pub fn build() -> anyhow::Result<Environment<'static>> {
     env.add_filter("decimal3", decimal3);
     env.add_filter("id_in_csv", id_in_csv);
     env.add_function("equip_actif", |code: String| equip_actif(&code));
+    env.add_function("formule_en_ligne", crate::offre::en_ligne);
+    env.add_global("formule_message", crate::offre::MESSAGE);
+    env.add_global("formule_lien", crate::offre::LIEN);
     Ok(env)
 }
 

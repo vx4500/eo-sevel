@@ -464,6 +464,10 @@ Pas encore : saisie des IA, échos et mises-bas, soins et vaccins, pesées, rele
 
 async fn appeler(state: &AppState, nom: &str, a: &Value) -> Result<String, String> {
     let pool = &state.pool;
+    // Formule en ligne : pas de ventilation à piloter depuis un serveur hébergé.
+    if crate::offre::en_ligne() && matches!(nom, "forcer_ventilation" | "arreter_forcage" | "regler_ambiance") {
+        return Err(crate::offre::MESSAGE.to_string());
+    }
     match nom {
         "chercher_truie" => {
             let (id, _) = truie_par_numero(pool, arg(a, "numero")).await?;
@@ -501,9 +505,17 @@ async fn appeler(state: &AppState, nom: &str, a: &Value) -> Result<String, Strin
             for (id, nom, type_salle) in &salles {
                 sortie.push(etat_salle(pool, *id, nom, type_salle.as_deref()).await);
             }
+            if crate::offre::en_ligne() {
+                // Formule en ligne : animaux et bande seulement, pas d'ambiance.
+                for salle in sortie.iter_mut().filter_map(Value::as_object_mut) {
+                    salle.retain(|cle, _| matches!(cle.as_str(), "salle" | "type" | "porcs" | "porcs_par_case" | "truies" | "bande"));
+                }
+                return Ok(json!({"ambiance": crate::offre::MESSAGE, "salles": sortie}).to_string());
+            }
             let demon = super::ambiance::etat_demon(pool).await;
             Ok(json!({"regulation": demon["texte"], "salles": sortie}).to_string())
         }
+        "que_sais_tu_faire" if crate::offre::en_ligne() => Ok(format!("{FAMILLES}\nFormule en ligne : {}", crate::offre::MESSAGE)),
         "que_sais_tu_faire" => Ok(FAMILLES.to_string()),
         "forcer_ventilation" => {
             let (salle_id, nom, _) = salle_par_nom(pool, arg(a, "salle")).await?;
@@ -1222,6 +1234,24 @@ mod tests {
             .filter(|c| c["presente"] == true).map(|c| (c["id"].as_i64().unwrap(), c["porcs"].as_i64().unwrap())).collect();
         assert!(presentes.contains(&(138, 19)), "{cases}");
         assert!(presentes.iter().all(|(_, n)| *n > 0), "{cases}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn la_formule_en_ligne_refuse_de_piloter_l_ambiance() -> anyhow::Result<()> {
+        let (state, pool, jeton) = etat_test().await?;
+        crate::offre::simuler(Some(true));
+        for (outil_nom, args) in [("forcer_ventilation", json!({"salle":"engr2","pourcentage":100,"confirme":true})),
+                                  ("arreter_forcage", json!({"salle":"engr2","confirme":true})),
+                                  ("regler_ambiance", json!({"salle":"engr2","t_cible":20,"confirme":true}))] {
+            let (e, t) = outil(&state, &jeton, outil_nom, args).await;
+            assert!(e && t.contains("formule EO_Sevel en ligne"), "{outil_nom} : {t}");
+        }
+        let (e, t) = outil(&state, &jeton, "etat_salle", json!({"salle":"engr2"})).await;
+        crate::offre::simuler(None);
+        assert!(!e && t.contains("formule EO_Sevel en ligne") && t.contains("\"porcs\"") && !t.contains("temperature"), "{t}");
+        let forcage: Option<f64> = sqlx::query_scalar("SELECT forcage_pct FROM ambiance_salle WHERE salle_id=14").fetch_one(&pool).await?;
+        assert_eq!(forcage, None);
         Ok(())
     }
 
