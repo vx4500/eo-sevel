@@ -88,7 +88,7 @@ const SALLES_DEMO: &[(&str, &str, i64)] = &[
     ("Engraissement 5", "engraissement", 5),
 ];
 
-/// Plan de la démo : le dessin des bâtiments de La Basse Chevrie, prêté par
+/// Plan de la démo : le dessin des bâtiments de l’élevage de l’auteur, prêté par
 /// Emmanuel Ory (resources/demo-plan, image entière, jamais découpée), et la
 /// place de chaque salle dessus comme dans son élevage : nom, centre x et y,
 /// largeur et hauteur de l'encart, en % de l'image.
@@ -833,7 +833,7 @@ async fn completer_vitrine(pool: &SqlitePool) -> anyhow::Result<()> {
 
 /// Complément réservé au portail fictif : la démo s'ouvre sur l'accueil
 /// « Cockpit », avec les critères de réforme et de cochettes et
-/// des seuils d'un élevage réel (La Basse Chevrie), et des places par salle
+/// des seuils d'un élevage réel (celui de l’auteur), et des places par salle
 /// à l'échelle des animaux de la démo. Une seule fois : ce qu'un visiteur
 /// change ensuite est gardé.
 async fn apparence_comme_un_eleveur(pool: &SqlitePool) -> anyhow::Result<()> {

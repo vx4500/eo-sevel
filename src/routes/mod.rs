@@ -64,6 +64,7 @@ mod prestataire;
 mod rapport;
 mod salles;
 mod zigbee;
+mod installations;
 #[cfg(test)]
 mod regression_tests;
 mod scan;
@@ -883,6 +884,7 @@ pub fn router(state: AppState) -> Router {
         .route("/vente-directe/sessions", get(vente_sessions))
         .route("/reglages", get(reglages))
         .route("/parametres", get(parametres))
+        .route("/installations", get(installations::page))
         .route("/parametres/conduite-bandes", post(conduite_bandes_maj))
         .route("/parametres/capacites", post(capacites_maj))
         .route("/correctifs", get(correctifs))
@@ -3248,7 +3250,7 @@ async fn marquage_ajouter(
 }
 
 /// N° de marquage officiel déduit automatiquement du site et du code de la
-/// bande (ex. site "35DA9" + code "B3.19" → "FR35DA919"), sur le même
+/// bande (ex. site "35XY1" + code "B3.19" → "FR35XY119"), sur le même
 /// principe que les numéros déjà attribués aux bandes existantes. Recalculé
 /// à chaque changement de site pour ne jamais laisser un numéro périmé
 /// (deux bandes distinctes se retrouvant avec le même numéro parce que
@@ -8265,7 +8267,7 @@ async fn transferts(
 /// négatif ») pour le rapport de contrôles structurels.
 /// Bandes présentes dans une case à une date, la plus nombreuse d'abord :
 /// entrées moins sorties de chaque bande, moins ses morts déclarés dans la
-/// case. Une case peut loger deux bandes (La Berru, 17/10 : 252 porcs de
+/// case. Une case peut loger deux bandes (second site, 17/10 : 252 porcs de
 /// B1.05 et 28 de B2.12 dans la Case 1).
 pub(super) async fn bandes_de_la_case(
     pool: &SqlitePool,
@@ -10951,7 +10953,7 @@ async fn synchronise_sortie_abattoir(
         // Un inventaire saisi dans la case fait foi : l'effectif compté
         // (inventaire + mouvements suivants) remplace l'estimation par les
         // seuls transferts, sinon un bon d'apport après inventaire laissait
-        // des porcs « fantômes » dans la case (Case 1 La Berru, 24/08).
+        // des porcs « fantômes » dans la case (Case 1 du second site, 24/08).
         let mut cases = Vec::new();
         for (case_id, estime) in candidates {
             let inventaire: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inventairecase WHERE case_id=? AND date(date)<=date(?)")
@@ -16400,22 +16402,22 @@ mod gttt_tests {
     #[test]
     fn numero_de_marquage_suit_le_site_et_le_code() {
         assert_eq!(
-            auto_marking_number("B3.19", "35DA9"),
-            Some("FR35DA919".to_string())
+            auto_marking_number("B3.19", "35XY1"),
+            Some("FR35XY119".to_string())
         );
         assert_eq!(
-            auto_marking_number("B2.12", "35DA9"),
-            Some("FR35DA912".to_string())
+            auto_marking_number("B2.12", "35XY1"),
+            Some("FR35XY112".to_string())
         );
         // Même bande, site différent : le numéro doit suivre, jamais rester
         // sur l'ancien site.
         assert_eq!(
-            auto_marking_number("B2.12", "35G6K"),
-            Some("FR35G6K12".to_string())
+            auto_marking_number("B2.12", "35Q2M"),
+            Some("FR35Q2M12".to_string())
         );
         // Aucun point dans le code : pas de suffixe à en tirer, on laisse la
         // sélection manuelle prendre le relais.
-        assert_eq!(auto_marking_number("3-40", "35DA9"), None);
+        assert_eq!(auto_marking_number("3-40", "35XY1"), None);
     }
 }
 

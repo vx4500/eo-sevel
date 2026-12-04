@@ -851,7 +851,7 @@ mod tests {
              INSERT INTO produitventedirecte(id,nom,prix,unite,actif,ordre,quantite_disponible) VALUES
                (1,'Côte échine',12,'kg',1,1,0),(2,'Filet mignon',25,'kg',1,2,0),(3,'Tête',5,'pièce',1,3,2);
              INSERT INTO reglagecommunicationventedirecte(id,brevo_api_key,sender_email,sender_name) VALUES(1,'cle-de-test','ferme@example.fr','Ferme');
-             INSERT INTO parametre(cle,valeur) VALUES('public_url','302 LD BASSE CHEVRIE');",
+             INSERT INTO parametre(cle,valeur) VALUES('public_url','12 LD LES PINS');",
         )
         .execute(&state.pool)
         .await
@@ -888,9 +888,9 @@ mod tests {
 
     #[test]
     fn adresse_publique_refuse_l_adresse_postale() {
-        assert_eq!(adresse_valide("302 LD BASSE CHEVRIE"), None);
+        assert_eq!(adresse_valide("12 LD LES PINS"), None);
         assert_eq!(adresse_valide("https://elevage.example.fr/"), Some("https://elevage.example.fr".into()));
-        assert!(verifier_adresse_publique("302 LD BASSE CHEVRIE").is_err());
+        assert!(verifier_adresse_publique("12 LD LES PINS").is_err());
         assert!(verifier_adresse_publique("").is_ok());
         assert!(est_hote_local("192.168.1.10:8080"));
         assert!(est_hote_local("localhost:8080"));
@@ -968,7 +968,7 @@ mod tests {
         assert!(mail.2.contains(&code), "le code doit être dans l’e-mail");
         // L'adresse postale du paramètre est ignorée : le lien vient de l'hôte public.
         assert!(mail.2.contains(&format!("https://elevage.example.fr/commande/modifier/{token}")), "{}", mail.2);
-        assert!(!mail.2.contains("302 LD BASSE CHEVRIE"));
+        assert!(!mail.2.contains("12 LD LES PINS"));
         assert!(!mail.2.contains("<b>"), "le nom du client est échappé");
         assert!(!mail.2.contains("cle-de-test"), "jamais de clé API dans le contenu");
 

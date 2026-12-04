@@ -1,4 +1,4 @@
-# EO_Sevel — portage Rust 2.100.1
+# EO_Sevel — portage Rust 2.101.0
 
 ## Ce qui est déjà natif Rust
 
@@ -52,7 +52,34 @@
 - parité des 68 anciennes URL historiquement absentes : saisie rapide,
   attente, scanner/QR, PDF serveur, réglages et plans d'aliment, restauration
   contrôlée, rattachement économique, communications Brevo et détail des
-  sessions.
+  sessions ;
+- plan de l'élevage dessiné : températures, humidité et ventilation de chaque
+  salle, alarmes qui clignotent, alarme coupée de 24 h à une semaine d'un
+  clic, encarts (dont la couleur EDF Tempo du jour et du lendemain) ;
+- régulation de la ventilation avec minimum, maximum et correction par
+  l'humidité, alertes SMS et alarme coupable par salle ;
+- caméras : mur d'images, passages de personnes, véhicules et animaux
+  détectés sur le serveur lui-même (aucune image ne quitte l'élevage),
+  véhicules reconnus (équarrissage, aliment, porcs, lisier…) à partir de
+  photos d'exemple que l'éleveur nomme ;
+- accueil au choix (classique, Cockpit, Ma tournée, Flux) ;
+- motifs de sortie des truies, dont « Morte à la mise-bas » comptée avec les
+  truies mortes.
+
+## Gratuit, et signal anonyme
+
+EO_Sevel est gratuit et complet : aucune fonction n'est bridée. Une
+formule à 20 € par mois existe pour qui veut un serveur, un nom de domaine,
+les sauvegardes et les mises à jour pris en charge (voir
+<https://eo-elevage.fr/eo-sevel/services.html>).
+
+Pour savoir combien d'élevages l'utilisent, chaque installation envoie une
+fois par jour un **signal anonyme** à eo-elevage.fr : un numéro tiré au
+hasard à la première mise en route, la version et le système (Linux,
+Windows). Rien d'autre : ni nom, ni animaux, ni chiffres de l'élevage. Le
+département est déduit de l'adresse internet, qui n'est pas gardée. Le
+signal se coupe dans **Paramètres → Signal anonyme**, ou avec `EO_SIGNAL=0`.
+La démonstration ne l'envoie jamais.
 
 Le détail de la correspondance fonctionnelle avec la 1.65 se trouve dans
 `Etat-projet-eo-sevel.md`. L'OCR des images reste volontairement un
@@ -141,6 +168,7 @@ La base est conservée dans le volume `eo_data`.
 | `EO_PORT` | `8080` | port HTTP |
 | `EO_SECURE_COOKIES` | `false` | mettre `true` lorsque le site est servi en HTTPS |
 | `EO_MDNS` | activé | `0` coupe l'annonce du serveur sur le réseau local |
+| `EO_SIGNAL` | activé | `0` coupe le signal anonyme quotidien |
 | `RUST_LOG` | `info` | niveau du journal |
 | `EO_VOCAL_WHISPER` | — | chemin du binaire whisper.cpp ; vide = saisie vocale sans transcription |
 | `EO_VOCAL_MODELE` | — | chemin du modèle ggml français (`small` suffit) |

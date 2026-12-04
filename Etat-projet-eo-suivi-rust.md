@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.100.1** — Motif de sortie « Morte à la mise-bas ».
+Version actuelle : **2.101.0** — Signal anonyme des installations, documents sans données personnelles.
 
+
+Version Rust 2.101.0 : src/signal.rs — une fois par jour (premier envoi 2 min après le démarrage), POST JSON {id, version, systeme} vers https://eo-elevage.fr/eo-sevel/signal ; id = uuid v4 tiré une fois (parametre installation_id). Coupé par parametre signal_installation = 0 (Paramètres → Signal anonyme), EO_SIGNAL=0, et jamais en démo. Récepteur : /opt/eo-site/serveur/eo-site-signal.py sur CT 102 (127.0.0.1:8094, base /var/lib/eo-sevel-site/installations.db, pays et département lus dans les en-têtes Cloudflare, adresse IP jamais gardée). Page /installations (admin) : seulement si parametre installations_cle (≥ 32 caractères) existe, sinon introuvable ; lit /eo-sevel/signal/bilan avec l’en-tête X-Cle. Documents et exemples : numéros d’élevage, de facture, adresses et noms réels remplacés par des valeurs fictives ; adresse SOAP de la machine à soupe par défaut 127.0.0.1 (réglage soupe_soap_url). JOURNAL-AGENTS.md et COLLABORATION-AGENTS.md ne sont plus suivis par git.
 
 Version Rust 2.100.1 : SOW_EXIT_REASONS et la saisie rapide (base.html) — motif « Morte à la mise-bas » après « Complication de mise-bas / hémorragie » (compté en mort par diagramme_resultat, qui cherche « mort »).
 
@@ -25,9 +27,9 @@ Version Rust 2.94.0 : départs — /departs/planning (routes/planning_departs.rs
 
 Version Rust 2.93.0 : machine à soupe — soupe_pilotage::boucle_interrogation (60 s, lecture seule, pas en démo) : GetSynoptique → soupe_megafeeder, ListeCycleEffectueGetList → soupe_cycle (jour en heure de Paris, heure_paris sans base de fuseaux) ; cycles_du_jour : repas attendu si fait (soupe_cycle ou soupe_distribution) dans les 7 jours, « en retard » 60 min après son heure ; alertes ambiance_alerte soupe_repas (une à la fois) et soupe_megafeeder (30 min sans réponse) envoyées par SMS ; cadre « Mega-feeder » et repas du jour sur /equipements/soupe.
 
-Version Rust 2.92.3 : démo — demo_portal::soupe_fictive (refuse une base sans demo_portal=1) : 6 repas par jour (REPAS_SOUPE, horaires et vannes de La Basse Chevrie, poids fictifs), 60 jours de soupe_distribution et soupe_evenement (alarmes de débit acquittées de temps en temps), produits « X » fictifs, soupe_etat en direct selon l’heure ; n’ajoute que les repas terminés manquants, purge au-delà de 60 jours ; appelée à l’init et toutes les 20 s par main.rs.
+Version Rust 2.92.3 : démo — demo_portal::soupe_fictive (refuse une base sans demo_portal=1) : 6 repas par jour (REPAS_SOUPE, horaires et vannes de l’élevage de l’auteur, poids fictifs), 60 jours de soupe_distribution et soupe_evenement (alarmes de débit acquittées de temps en temps), produits « X » fictifs, soupe_etat en direct selon l’heure ; n’ajoute que les repas terminés manquants, purge au-delà de 60 jours ; appelée à l’init et toutes les 20 s par main.rs.
 
-Version Rust 2.92.2 : soins — soins::PRODUITS ajoute les produits de achatveto (sauf ECO-CONTRIBUTION, TRANSPORT, AVOIR) et retire les espaces en trop des noms ; le fer de La Basse Chevrie (PREVIRON 200MG/ML FL 100ML, acheté mais jamais créé en pharmacie) devient proposé.
+Version Rust 2.92.2 : soins — soins::PRODUITS ajoute les produits de achatveto (sauf ECO-CONTRIBUTION, TRANSPORT, AVOIR) et retire les espaces en trop des noms ; le fer de l’élevage de l’auteur (PREVIRON 200MG/ML FL 100ML, acheté mais jamais créé en pharmacie) devient proposé.
 
 Version Rust 2.92.1 : soins — PORTEES donne la vanne (casesalle.num_vanne de COALESCE(e.case_id,t.case_id)), liste rangée par vanne, libellé « Vanne N · P porcelets · bande » ; le soin « porcelets » accepte aussi le n° de vanne.
 
@@ -37,7 +39,7 @@ Version Rust 2.91.0 : caméras — colonnes camera.coupure_debut/coupure_fin («
 
 Version Rust 2.90.6 : caméras — jour_et_heure() donne « mer. 02/12/2026 » et « 11:41:47 » pour chaque passage, incrustés sur la photo (.cp-horodatage) et dans la légende de la page Passages et des vignettes ; quand_court() dit « aujourd’hui », « hier » ou « ven. 27/11 » ; le SMS de passage donne la date.
 
-Version Rust 2.90.5 : démo — demo_portal::apparence_comme_un_eleveur (marqueur demo_apparence_v1) pose une fois accueil_style=cockpit, les critères de réforme et de cochettes et les seuils de La Basse Chevrie, et des places par salle à l'échelle de la démo ; un choix ultérieur du visiteur est gardé.
+Version Rust 2.90.5 : démo — demo_portal::apparence_comme_un_eleveur (marqueur demo_apparence_v1) pose une fois accueil_style=cockpit, les critères de réforme et de cochettes et les seuils de l’élevage de l’auteur, et des places par salle à l'échelle de la démo ; un choix ultérieur du visiteur est gardé.
 
 Version Rust 2.90.4 : démo — demo_portal::cases_et_animaux (marqueur demo_cases_v1) crée les cases des 13 salles et range truies (maternité une place chacune, verraterie et gestante par 25) et porcs (post-sevrage 28–77 j, puis engraissement ou prestataire) selon l'âge des bandes, par de vrais transferts datés ; supprime la salle vide « Maternité démo ». demo_portal::completer_vitrine (marqueur demo_vitrine_v1) ajoute lignées, verrats, IA/échos, soins, pertes, pesées, stock d'inventaire des bandes sevrées (porcs présents de la fiche bande), réformes, silos, compteurs eau/électricité (relevé quotidien 3 mois), entretiens, contrôles quotidiens. machine_soupe.html : plus d'erreur 500 sans trame reçue.
 
@@ -45,7 +47,7 @@ Version Rust 2.90.3 : démo — demo_portal::ambiance_fictive écrit toutes les 
 
 Version Rust 2.90.2 : démo — demo_portal::plan_demo (marqueur demo_plan_v1) pose le plan des bâtiments prêté par Emmanuel (resources/demo-plan/plan.png, image entière, publication acceptée le 01/12/2026) dans plan_reglage et 15 repères (13 salles par leur nom, encarts Dernières opérations et À venir) aux positions de son élevage (REPERES_DEMO), seulement si la démo n'a pas déjà de plan.
 
-Version Rust 2.90.1 : filtre euro avec milliers séparés par une espace fine insécable (milliers()), nouveau filtre euro0 (arrondi à l'euro) pour la case Marge partielle du tableau de bord ; case « Bandes configurées » : sans nombre_bandes, affiche les cycles ouverts et « conduite à configurer » au lieu de « None ». Démo : demo_portal::comme_un_elevage_equipe (marqueur demo_environnement_v1) active les modules équipements, machine à soupe, prestataires, charcutiers RFID, génétique, vente directe, type naisseur-engraisseur, modules d'équipement masqués comme à La Basse Chevrie, nombre_bandes = bandes actives, et ajoute 13 salles d'un site complet (SALLES_DEMO). Tests montants_en_euros_avec_les_milliers_separes, la_demo_a_les_menus_et_les_salles_d_un_elevage_equipe.
+Version Rust 2.90.1 : filtre euro avec milliers séparés par une espace fine insécable (milliers()), nouveau filtre euro0 (arrondi à l'euro) pour la case Marge partielle du tableau de bord ; case « Bandes configurées » : sans nombre_bandes, affiche les cycles ouverts et « conduite à configurer » au lieu de « None ». Démo : demo_portal::comme_un_elevage_equipe (marqueur demo_environnement_v1) active les modules équipements, machine à soupe, prestataires, charcutiers RFID, génétique, vente directe, type naisseur-engraisseur, modules d'équipement masqués comme chez l’auteur, nombre_bandes = bandes actives, et ajoute 13 salles d'un site complet (SALLES_DEMO). Tests montants_en_euros_avec_les_milliers_separes, la_demo_a_les_menus_et_les_salles_d_un_elevage_equipe.
 
 Version Rust 2.90.0 : détection étendue. detection.rs : Genre (personne/vehicule/animal), CLASSES COCO retenues (personne ; vélo, voiture, moto, bus, camion ; oiseau, chat, chien, cheval, mouton, vache), classe la plus probable de chaque case gardée seulement si elle est dans la liste (un container « train » n'est pas repris en camion), NMS par famille, objets() remplace personnes(). Colonnes camera.detection_vehicules / detection_animaux et camera_passage.genres (db::colonne_genres_passage). Boucle : familles cochées par caméra ; photo si personne ou si véhicule/animal absent à la même place (recouvrement > 0,6) à l'analyse précédente (nouveautes, Suivi.deja_la non mis à jour pendant la pause de 30 s) ; SMS seulement pour une personne. Boîtes enregistrées avec genre et nom, résumé « 1 camion · 1 chien » (boites_et_resume, anciens passages = personnes). Pages : interrupteurs véhicules/animaux, badge VEILLE 👤 🚚 🐕, cadres de couleur étiquetés, filtre Quoi sur /equipements/cameras/passages (?genre=), cartes de passages sombres.
 
@@ -75,7 +77,7 @@ Version Rust 2.85.3 : stade d'aliment « sous_mere » (valid_stage, stage_matche
 
 Version Rust 2.85.2 : band_stock_balance (stock − morts − vendus) ; remaining_band_pigs ne retire que les placements depuis le stock (case_source_id NULL, case_dest_id non NULL) ; total_band_pigs = bilan − sorties du quai sans bon (quai_sortie.vente_id NULL) — avant, unassigned + tous les transferts (B1.05 506/533 au lieu de 252, B2.12 951 au lieu de 288, B3.14 739 au lieu de 35). Fiche bande « Emplacement actuel » : porcs de la bande seulement (bandes_de_la_case), total de la case en plus si différent, cases sans porc de la bande masquées. Test un_deplacement_entre_cases_ne_compte_pas_de_porcs_en_plus.
 
-Version Rust 2.85.1 : bandes_de_la_case(case, date) (entrées − sorties par bande, moins morts par bande_code, positives, la plus nombreuse d'abord) ; bande_de_la_case renvoie la plus nombreuse (repli : dernière arrivée) — avant, la dernière arrivée (La Berru Case 1 : 252 B1.05 + 28 B2.12 vue « B2.12 »). repartir_par_bande : salle entière et salle au quai donnent un mouvement par bande. Source « case:ID:BANDE » dans /transferts (option par bande pour une case mixte, aussi vers le quai via departs::sortie_quai_bande). Transferts : porcs = effectif réel (inventaire compris) hors maternité, bande_code = « B1.05 (252) + B2.12 (28) ». api_cases_porcs : bandes réelles. Test case_avec_deux_bandes_la_plus_nombreuse_d_abord.
+Version Rust 2.85.1 : bandes_de_la_case(case, date) (entrées − sorties par bande, moins morts par bande_code, positives, la plus nombreuse d'abord) ; bande_de_la_case renvoie la plus nombreuse (repli : dernière arrivée) — avant, la dernière arrivée (second site Case 1 : 252 B1.05 + 28 B2.12 vue « B2.12 »). repartir_par_bande : salle entière et salle au quai donnent un mouvement par bande. Source « case:ID:BANDE » dans /transferts (option par bande pour une case mixte, aussi vers le quai via departs::sortie_quai_bande). Transferts : porcs = effectif réel (inventaire compris) hors maternité, bande_code = « B1.05 (252) + B2.12 (28) ». api_cases_porcs : bandes réelles. Test case_avec_deux_bandes_la_plus_nombreuse_d_abord.
 
 Version Rust 2.85.0 : /transferts — la requête des cases ajoute bande_code (bande du dernier transfert de porcs entré dans la case), affiché dans les sources (case et salle entière), les destinations occupées et les lignes de salle entière. Nouvelle table quai_sortie (dans 0002_ventelot.sql) : sortie du quai sans bon d'apport (motif abattoir | vente_directe | autre), route POST /departs/quai/{id}/sortir (departs::quai_sortir). quai_en_attente déduit quai_affectation et quai_sortie, renvoie jours et en_retard (QUAI_JOURS_MAX = 7) ; alerte farm_alerts « Porcs sur le quai depuis plus de 7 jours ». synchronise_sortie_abattoir rattache les sorties « abattoir » sans vente_id de la bande (vente_id) au bon d'apport arrivé après coup, sans retrait des cases ; suppression du bon : vente_id remis à NULL (ventes.rs et resynchronisation). quai_annuler refuse un lot déjà sorti. Test sorties_du_quai_sans_bon_et_alerte.
 
@@ -86,13 +88,13 @@ Version Rust 2.84.1 : eo-regul — la bande en place et la consigne de courbe so
 Version Rust 2.84.0 : (1) Ordre des produits : POST /vente-directe/produit/{id}/deplacer accepte direction haut/bas/premier/dernier ou position (1 = en haut) et renumérote tout l'ordre (enregistrer_ordre_produits) ; POST /vente-directe/produits/ordre (ordre = ids séparés par des virgules, ids inconnus ignorés, oubliés remis à la fin) pour le glisser-déposer par la poignée ⠿ (pointer events, souris et doigt) sur /vente-directe#produits ; champ « Place dans la liste » dans Modifier. (2) Annonce : sessionventedirecte.annonce_sujet / annonce_message (texte gardé par vente, enregistré aussi à l'essai et à l'envoi ; bouton « Revenir au texte proposé ») ; POST /vente-directe/annonce/enregistrer ; POST /vente-directe/annonce/adresses (une adresse par ligne, « Nom <adresse> » accepté, une adresse invalide = rien n'est ajouté ; client existant → newsletter_email=1 et desinscrit_le effacé, sinon fiche client sans commande) ; POST /vente-directe/annonce/retirer/{id} (newsletter_email=0 + desinscrit_le). Tests : produit_deplace_a_la_place_choisie, adresses_saisies_a_la_main, annonce_ajout_d_adresses_et_texte_enregistre.
 
 
-Version Rust 2.83.0 : nouveau module routes/vente_directe.rs. (1) Disponibilité : créer ou activer une vente (sans inventaire déclaré) remet produitventedirecte.quantite_disponible à NULL (sans limite) ; POST /vente-directe/inventaire-declarer (inventaire_<id> = quantité produite, reste = produit − commandé non annulé de la vente active, vide = sans limite) pose sessionventedirecte.inventaire_declare_le ; POST /vente-directe/tout-disponible l'annule. (2) Estimation : produitventedirecte.quantite_par_porc et reglageventedirecte.kg_par_porc (POST /vente-directe/rendements) ; cochons = max(commandé/rendement par morceau, kg total/kg_par_porc), arrondi au supérieur ; bloc « Vente en cours » en haut de /vente-directe. (3) Code de modification : le paramètre public_url valait l'adresse postale (« 302 LD BASSE CHEVRIE »), d'où un lien cassé dans le seul récapitulatif envoyé ; adresse_publique() n'accepte qu'une URL http(s), sinon l'hôte de la requête (X-Forwarded-*) ; Paramètres refuse une adresse non web ; RecapCommande.adresse ; e-mail refait (code en grand, date limite, livraison) ; confirmation indique si l'e-mail est parti ; POST /vente-directe/commande/{id}/renvoyer-code (refuse un lien local IP/localhost). public_url de la prod corrigé en https://elevage.basse-chevrie.ovh le 21/11 avec accord. (4) Annonce : GET /vente-directe/annonce, POST …/annonce/essai (à l'expéditeur) et …/annonce/envoyer (case confirmer + nb_attendu = destinataires affichés) ; destinataires = newsletter_email=1, plus option anciens clients ayant commandé ; clientventedirecte.desinscrit_le exclut ; lien de désinscription dans chaque e-mail ; sessionventedirecte.annonce_envoyee_le. Formulaire de commande : case « Prévenez-moi » (prevenir=1 → newsletter_email). (5) Pages client (commande, confirmation, modification) en cartes lisibles sur téléphone avec total en direct. En test, brevo_send n'appelle pas le réseau (envois gardés en thread_local). Tests : routes::vente_directe::tests (7).
+Version Rust 2.83.0 : nouveau module routes/vente_directe.rs. (1) Disponibilité : créer ou activer une vente (sans inventaire déclaré) remet produitventedirecte.quantite_disponible à NULL (sans limite) ; POST /vente-directe/inventaire-declarer (inventaire_<id> = quantité produite, reste = produit − commandé non annulé de la vente active, vide = sans limite) pose sessionventedirecte.inventaire_declare_le ; POST /vente-directe/tout-disponible l'annule. (2) Estimation : produitventedirecte.quantite_par_porc et reglageventedirecte.kg_par_porc (POST /vente-directe/rendements) ; cochons = max(commandé/rendement par morceau, kg total/kg_par_porc), arrondi au supérieur ; bloc « Vente en cours » en haut de /vente-directe. (3) Code de modification : le paramètre public_url valait l'adresse postale (« 12 LD LES PINS »), d'où un lien cassé dans le seul récapitulatif envoyé ; adresse_publique() n'accepte qu'une URL http(s), sinon l'hôte de la requête (X-Forwarded-*) ; Paramètres refuse une adresse non web ; RecapCommande.adresse ; e-mail refait (code en grand, date limite, livraison) ; confirmation indique si l'e-mail est parti ; POST /vente-directe/commande/{id}/renvoyer-code (refuse un lien local IP/localhost). public_url de la prod corrigé en l’adresse publique de l’élevage le 21/11 avec accord. (4) Annonce : GET /vente-directe/annonce, POST …/annonce/essai (à l'expéditeur) et …/annonce/envoyer (case confirmer + nb_attendu = destinataires affichés) ; destinataires = newsletter_email=1, plus option anciens clients ayant commandé ; clientventedirecte.desinscrit_le exclut ; lien de désinscription dans chaque e-mail ; sessionventedirecte.annonce_envoyee_le. Formulaire de commande : case « Prévenez-moi » (prevenir=1 → newsletter_email). (5) Pages client (commande, confirmation, modification) en cartes lisibles sur téléphone avec total en direct. En test, brevo_send n'appelle pas le réseau (envois gardés en thread_local). Tests : routes::vente_directe::tests (7).
 
 Version Rust 2.82.1 : tableaux « Dates clés » des pages bande et truie regroupés dans templates/dates_cles.html (frise verticale, icône par étape, pastilles Fait / En cours / Prochaine / À venir, temps relatif, barre d'avancement de l'étape en cours). key_dates délègue à key_dates_au(date, calendrier, aujourd'hui) qui ajoute jours, prochaine, et pour l'étape en cours jour, duree, pct, suivante, fin. Tests dates_cles_donnent_avancement_et_rendu_vivant et dates_cles_apercu (ignoré, écrit EO_SORTIE).
 
 Version Rust 2.82.0 : nouveau module routes/croissance.rs. Relevés d'une bande : pesee_bande, declarationmort.poids (par porc), sevrage evenement.poids_moyen, apports venteapport (carcasse → vif par rendement_carcasse_pct, défaut 76,5 ; lots_json par bande, réformes exclues). Avance en jours sur la courbe type gte_periode::poids_a_lage (inverse age_pour_poids), moyenne pondérée par source (pesée 1, vente 0,7, sevrage 0,5, mort 0,3 et ignorée sous 60 % de la courbe), √nombre et ancienneté (e^(−j/60)). Sans relevé : avance moyenne des apports de l'élevage sur 12 mois. Poids de départ : poids_cible de la bande, sinon poids vif moyen des apports de l'année (116 kg sur copie). Comparaison aux bandes habituelles (et non au calendrier J215 : premiers apports réels vers J185). Affiché : carte « Poids estimé de la bande » (/bande/{id}) et colonne « Poids estimé » du Planning. Vérifié sur copie : B2.12 porc mort 78 kg → ≈ 78 kg, départ ≈ 13/01/2027, 2 j de retard.
 
-Version Rust 2.81.3 : /api/bande/{id}/cases renvoie pour chaque case « porcs » (porcs de la bande : transferts entrants − sortants de la bande dans la case − morts déclarés dans la case pour la bande, plafonné par l'effectif de la case), « porcs_case » et « presente ». Saisie rapide « Perte porc » : seules les cases présentes sont proposées, avec leur nombre de porcs (case unique choisie d'office) ; si aucune, toutes les cases restent proposées. Vérifié sur copie : B1.05 en 35G6K Case 1 (252) partagée avec B2.12 (28) = 280. Essai ignoré cases_perte_sur_copie.
+Version Rust 2.81.3 : /api/bande/{id}/cases renvoie pour chaque case « porcs » (porcs de la bande : transferts entrants − sortants de la bande dans la case − morts déclarés dans la case pour la bande, plafonné par l'effectif de la case), « porcs_case » et « presente ». Saisie rapide « Perte porc » : seules les cases présentes sont proposées, avec leur nombre de porcs (case unique choisie d'office) ; si aucune, toutes les cases restent proposées. Vérifié sur copie : B1.05 en 35Q2M Case 1 (252) partagée avec B2.12 (28) = 280. Essai ignoré cases_perte_sur_copie.
 
 Version Rust 2.81.2 : (1) saisie rapide « Perte porc » : champ Poids (kg, facultatif, total si plusieurs porcs), contrôlé (> 0 et ≤ 50 000) et enregistré dans declarationmort.poids ; outil MCP declarer_mort : paramètre poids, repris dans la confirmation. Tests perte_porc_enregistre_le_poids et outil MCP. (2) Plan de l'élevage : listes « Appareil Zigbee » et compteurs limitées aux modules present=1 (les modules supprimés n'y figurent plus).
 
@@ -134,7 +136,7 @@ Version Rust 2.76.4 : la suppression d'une commande de vente directe échouait t
 
 Version Rust 2.76.3 : l'enregistrement d'un message de vente directe (messageventedirecte) fournit cree_le, colonne obligatoire sans valeur par défaut héritée de l'ancienne base. Sans elle, chaque envoi Brevo (récapitulatif de commande, statut, test, campagne) échouait au moment d'être noté, et l'échec n'apparaissait nulle part ; aucun message n'était journalisé depuis le passage en Rust. Test journal_message_tests.
 
-Version Rust 2.76.2 : une salle régulée n'est plus tenue à une seule source. Un chemin d'entrée (entree_t, entree_h, entree_lux) ou de sortie (sortie_ventil) peut porter son hôte en préfixe, « hote:chemin » (`192.168.1.250:api/core/ana/262197`, `zigbee:0x…/brightness`) ; sans préfixe, l'hôte de la salle (ipx_hote) s'applique comme avant. Résolution dans regul_core::hote_et_chemin (fonction pure, testée : sans préfixe, avec préfixe, hôte avec port, schéma refusé), utilisée par eo-regul (lire, ecrire, sortie_reelle, niveau_module, pause et renvoi selon l'hôte réel de la sortie) et par l'application (valeur_directe, lire_point, envoyer_commande, points.json, hôtes autorisés de l'Explorateur). Formulaire de la salle : les points sont saisis dans un champ libre avec liste de suggestions (les points d'un autre hôte sont proposés déjà préfixés), aide « hote:chemin ». Cas d'usage : Post-sevrage 1, sonde Zigbee muette, remplacée par une X-THL « [PS1] » sur l'IPX800 (262197-262199) tandis que le variateur reste en Zigbee.
+Version Rust 2.76.2 : une salle régulée n'est plus tenue à une seule source. Un chemin d'entrée (entree_t, entree_h, entree_lux) ou de sortie (sortie_ventil) peut porter son hôte en préfixe, « hote:chemin » (`<ip-automate>:api/core/ana/262197`, `zigbee:0x…/brightness`) ; sans préfixe, l'hôte de la salle (ipx_hote) s'applique comme avant. Résolution dans regul_core::hote_et_chemin (fonction pure, testée : sans préfixe, avec préfixe, hôte avec port, schéma refusé), utilisée par eo-regul (lire, ecrire, sortie_reelle, niveau_module, pause et renvoi selon l'hôte réel de la sortie) et par l'application (valeur_directe, lire_point, envoyer_commande, points.json, hôtes autorisés de l'Explorateur). Formulaire de la salle : les points sont saisis dans un champ libre avec liste de suggestions (les points d'un autre hôte sont proposés déjà préfixés), aide « hote:chemin ». Cas d'usage : Post-sevrage 1, sonde Zigbee muette, remplacée par une X-THL « [PS1] » sur l'IPX800 (262197-262199) tandis que le variateur reste en Zigbee.
 
 Version Rust 2.76.1 : quand une action est refusée, l'assistant trouve la cause et corrige après accord (cas du 11/11 : « sèvre la Mater 2 » refusé, truie 500371 réformée avec portée ouverte à −2, pertes datées avant la mise-bas). routes::mcp : sevrer_salle refuse en nommant la truie et renvoie vers diagnostiquer_portees ; diagnostiquer_portees (salle ou truie, lecture seule) donne par portée nés totaux/vivants, morts-nés, adoptés, retirés, pertes, présents, et les anomalies avec l'outil de correction (truie réformée → cloturer_portee ; présents négatifs → corriger_mise_bas ; pertes avant la mise-bas → corriger_perte ; retirés au-delà des nés vivants + adoptés ; sevrage sans nb_sevres) ; cloturer_portee (évènement sevrage, nb_sevres 0 par défaut, note « Clôture (Claude) ») ; corriger_mise_bas (nés vivants/totaux, morts-nés, date, note obligatoire ajoutée à la mise-bas, présents avant/après) ; corriger_perte (date ou suppression, age_j recalculé) ; inventaire_case (inventairecase avec dernier_transfert_id = MAX(transfert.id), cree_par « Claude (connecteur) »). truie_par_numero_toute accepte les réformées. Test un_sevrage_refuse_se_diagnostique_et_se_corrige rejoue le cas complet (refus, diagnostic, corrections, sevrage, inventaire).
 
@@ -241,7 +243,7 @@ Version Rust 2.66.7 : VENTES_SQL exclut les apports lots_json "reforme":true (6 
 
 Version Rust 2.66.6 : annulation de la 2.66.5 à la demande d’Emmanuel — les achats de cochettes restent sur les bandes affectées (cheptel de départ sur B1.52, B2.07, B3.14), pas d’amortissement sur la carrière.
 
-Version Rust 2.66.4 : date('now')/julianday('now') SQLite passés en 'localtime' (entre 0 h et 2 h la date du jour était la veille ; préchauffage eo-regul 1 à 2 h en retard) ; Automatique : la fin de la plage horaire arrête la règle ; marge par bande : aliment avec affectationfacturebande.part, retenues plus soustraites (le « Total bon » Cooperl les inclut déjà en lignes négatives — vérifié sur l’apport 226081270686 : 103,89 + 99,85 = 203,74 €) ; graphique Économie, fiche bande et Productivité alignés.
+Version Rust 2.66.4 : date('now')/julianday('now') SQLite passés en 'localtime' (entre 0 h et 2 h la date du jour était la veille ; préchauffage eo-regul 1 à 2 h en retard) ; Automatique : la fin de la plage horaire arrête la règle ; marge par bande : aliment avec affectationfacturebande.part, retenues plus soustraites (le « Total bon » Cooperl les inclut déjà en lignes négatives — vérifié sur l’apport 226081200001 : 103,89 + 99,85 = 203,74 €) ; graphique Économie, fiche bande et Productivité alignés.
 
 Version Rust 2.66.3 : Revue — pages sans section rattachées (Automatique→ambiance, Départs→charcutiers, Rapport→productivité, Effectifs/Marquages→bandes), /assistant réservé admin/éleveur sans restriction, prestataire limité comme un salarié et sans /api (sauf causes de perte), sessions fermées après 30 j d’inactivité ; GTTT sevrés/truie/an = portées × sevrés par portée sevrée, taux de réforme sans les mortes par truie-année ; silos : rupture depuis aujourd’hui ; tableau des bandes : aliment PS+engraissement et IC sevrage→vente ; aliment des factures partagées et coûts eau/électricité répartis au prorata des animaux présents (colonne affectationfacturebande.part).
 
@@ -267,7 +269,7 @@ Version Rust 2.64.10 : licence AGPL-3.0-or-later (LICENSE, Cargo.toml, /contact)
 
 Version Rust 2.60.2 : maternite.html — data-indicateur="presents" remis sur la ligne (test historique_separe_cycles_et_affiche_presents_au_resume cassé par la 2.59.0).
 
-Version Rust 2.63.1 : base.html site-brand = entete_nom (render() injecte NOM_ELEVAGE, static RwLock rechargé au démarrage et par parametres_maj ; défaut « EO_Sevel ») au lieu de « EI ORY EMMANUEL » en dur ; Brevo : expéditeurs par défaut sans nom de personne ; aliment_previsions tonnage_90j|decimal1.
+Version Rust 2.63.1 : base.html site-brand = entete_nom (render() injecte NOM_ELEVAGE, static RwLock rechargé au démarrage et par parametres_maj ; défaut « EO_Sevel ») au lieu de « EI DUPONT JEAN » en dur ; Brevo : expéditeurs par défaut sans nom de personne ; aliment_previsions tonnage_90j|decimal1.
 
 Version Rust 2.63.0 : renommer_bande (mod.rs) — champ code du formulaire rapide /bandes/{id}/modifier-rapide ; bande.code + 13 colonnes qui recopient le code (COPIES_CODE_BANDE : truie, porccharcutier, mouvementstock, saisieabattoir, tache, traitementcharcutier, porteerang.bande, achatgenetique, mouvementpharmacie, declarationmort, receptionachat, consoaliment_bande, pesee_bande) en une transaction ; doublon (insensible à la casse) et nom vide refusés ; n° de marquage recalculé avec le nouveau code.
 
@@ -285,7 +287,7 @@ Version Rust 2.59.0 : /maternite vue mises-bas — modèle A choisi par Emmanuel
 
 Version Rust 2.58.8 : accueil_cockpit « À faire » — case = formulaire POST /taches/{id}/fait (retour=accueil → redirection /), auparavant case disabled décorative.
 
-Version Rust 2.58.7 : economic_import::extract_pdf_text — si lopdf échoue au chargement ou ne trouve aucune page (PDF Cooperl LDPRX 4.54, apport 226101280151), lecture par `pdftotext -layout` (pdftotext_secours, dossier temporaire supprimé).
+Version Rust 2.58.7 : economic_import::extract_pdf_text — si lopdf échoue au chargement ou ne trouve aucune page (PDF Cooperl LDPRX 4.54, apport 226101200003), lecture par `pdftotext -layout` (pdftotext_secours, dossier temporaire supprimé).
 
 Version Rust 2.58.6 : formulaire disjoncteur liste les io 65552..65563 de chaque hôte (entrees_ipx) ; code n:hote|io crée le ipx_point (role disjoncteur, nom_entree) dans enregistrer.
 
@@ -327,7 +329,7 @@ Version Rust 2.52.4 : « QR code » au lieu de « code QR » (page Découvrir).
 
 Version Rust 2.52.3 : suppression de salle — bloquée seulement par cases, truies ou transferts ; contrôles/alertes/observations/IPX/caméras détachés (salle_id NULL, nom conservé), réglages et mesures d'ambiance supprimés.
 
-Version Rust 2.52.2 : synchronise_sortie_abattoir — une case avec inventaire (daté avant l'apport) prend l'effectif compté (case_pig_count) au lieu de l'estimation par transferts. Données prod 05/10 : inventaire Case 1 La Berru (id 1) dernier_transfert_id=146, apport 12 = 109 porcs de la case 47.
+Version Rust 2.52.2 : synchronise_sortie_abattoir — une case avec inventaire (daté avant l'apport) prend l'effectif compté (case_pig_count) au lieu de l'estimation par transferts. Données prod 05/10 : inventaire Case 1 du second site (id 1) dernier_transfert_id=146, apport 12 = 109 porcs de la case 47.
 
 Version Rust 2.52.1 : téléphone — entrée « Salles » dans la barre du bas, groupe « Salles et ambiance » (.menu-tel, ignoré par le fil d'Ariane) dans le menu du compte : les menus du haut sont masqués sous 850 px.
 
@@ -768,8 +770,8 @@ confond plus des codes distincts ayant les mêmes chiffres.
 ### Version 2.2.76 — fiabilisation des saisies
 
 Version Rust 2.11.3 : le n° de marquage officiel d'une bande se déduit
-maintenant automatiquement du site et du code (ex. site « 35DA9 » + code
-« B3.19 » → « FR35DA919 ») et se recalcule à chaque changement de site —
+maintenant automatiquement du site et du code (ex. site « 35XY1 » + code
+« B3.19 » → « FR35XY119 ») et se recalcule à chaque changement de site —
 la sélection manuelle dans une liste pouvait laisser deux bandes distinctes
 avec le même numéro si l'une changeait de site sans que le numéro suive
 (cas réel trouvé : B1.05 et B2.07 partageaient le même numéro). Sur la carte
@@ -1357,7 +1359,7 @@ août 2026 ; la priorité actuelle porte sur la fiabilité des effectifs
   aliment GR/FE/MI, apports à plusieurs lots.
 - Import PDF : aperçu, détection des doublons, transaction globale,
   annulation, journal, import simultané de 1 à 5 PDF (2.2.3).
-- Reclassement automatique des avoirs génétiques 1443203 et 1441836, et des
+- Reclassement automatique des avoirs génétiques 1443203 et 1234568, et des
   montants à signe moins final.
 - File IA/cochettes après sevrage, affectation groupée à une bande, capacité
   de verraterie paramétrable (31 places par défaut) — 2.2.4.
@@ -1488,7 +1490,7 @@ août 2026 ; la priorité actuelle porte sur la fiabilité des effectifs
       sans intervention de l'éleveur) — visibilité historique par bande,
       volontairement pas une estimation inventée.
 - [x] Importer les consommations des machines à soupe. Livré une fois le
-      vrai format obtenu (machine Asserva, éleveur ORY EMMANUEL, 5 fichiers
+      vrai format obtenu (machine Asserva, éleveur DUPONT JEAN, 5 fichiers
       réels fournis). Trois formats CSV coexistent sur ces machines :
       `Histo_dis` (routage formule → vannes, sans quantité), `Histo_Modif`
       (journal de réglages par vanne) et `Histo_fab` (fabrication —
@@ -1523,8 +1525,8 @@ août 2026 ; la priorité actuelle porte sur la fiabilité des effectifs
       découpage par « Bon n° » (`split_lots`/`parse_lot`) gérait déjà
       plusieurs lots en théorie, mais n'avait jamais été exercé par un test
       ni vérifié contre un vrai PDF. Vérifié et corrigé contre neuf vrais
-      bordereaux Cooperl (ORY EMMANUEL) fournis par l'éleveur, dont un à deux
-      lots (APPORT N° 226081270686, Bon n° 35776 et 35777) : les 134 porcs et
+      bordereaux Cooperl (DUPONT JEAN) fournis par l'éleveur, dont un à deux
+      lots (APPORT N° 226081200001, Bon n° 35776 et 35777) : les 134 porcs et
       les deux poids/montants par lot se retrouvent exactement, et le net à
       payer global se répartit correctement au prorata entre les deux
       lignes de vente. Trois vrais bugs trouvés et corrigés au passage :
@@ -1564,12 +1566,12 @@ août 2026 ; la priorité actuelle porte sur la fiabilité des effectifs
       texte, comme découvert sur les bordereaux d'apport). Résultat vérifié
       avant correction : erreur « aucun montant fiable n'a été trouvé » sur
       la facture réelle la plus simple. Un ancien correctif reclassait à la
-      main deux avoirs par leur référence (« 1443203 », « 1441836 ») plutôt
+      main deux avoirs par leur référence (« 1443203 », « 1234568 ») plutôt
       que de corriger l'extraction — mais cette référence n'était elle-même
       jamais extraite (même défaut de libellé absent), rendant ce correctif
       mort depuis son écriture. Réécrit intégralement sans dépendre d'aucun
       libellé : la référence du document se lit après « Semaine N° » (seul
-      repère fiable, ex. « 14.41649 » → 1441649) ; la base H.T. et le total
+      repère fiable, ex. « 12.34567 » → 1234567) ; la base H.T. et le total
       T.T.C. se lisent sur l'unique ligne de synthèse TVA sans en-tête
       (« 10400,65   2 5,5%   572,04   10972,69 ») ; le signe (facture ou
       avoir) vient directement du tiret final déjà présent sur chaque nombre
@@ -1577,8 +1579,8 @@ août 2026 ; la priorité actuelle porte sur la fiabilité des effectifs
       l'affichage en bannière a ses lettres espacées par le générateur
       (« **** A V O I R **** ») et ne correspond donc jamais à un simple
       mot ; la référence de la facture créditée (« AVOIR SUR FACTURE NO
-      1441649 »), elle en toutes lettres, est récupérée et ajoutée au
-      libellé (« AVOIR — 28 cochettes (sur facture 1441649) ») pour que
+      1234567 »), elle en toutes lettres, est récupérée et ajoutée au
+      libellé (« AVOIR — 28 cochettes (sur facture 1234567) ») pour que
       facture et avoir restent visuellement et durablement reliés sans
       migration de schéma. Bug additionnel corrigé au passage : le comptage
       des animaux (`^([0-9]+)\s+COCHETTE...`) ne reconnaissait aucune ligne
@@ -1835,7 +1837,7 @@ journalctl -u eo-suivi-rust -n 80 --no-pager -l -o cat
 curl -fsS http://127.0.0.1:8080/login | grep -F "Version Rust 2.2.75"
 ```
 
-Puis ouvrir `https://rust-elevage.basse-chevrie.ovh`.
+Puis ouvrir `https://<adresse-de-votre-élevage>`.
 
 ---
 

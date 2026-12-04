@@ -57,7 +57,7 @@ pub fn extract_pdf_text(bytes: &[u8]) -> Result<String, String> {
     let pages: Vec<u32> = document.get_pages().keys().copied().collect();
     if pages.is_empty() {
         // Certains PDF Cooperl (générateur LDPRX 4.54, bon d'apport
-        // 226101280151 du 13/10/26) ont un arbre de pages que lopdf ne
+        // 226101200003 du 13/10/26) ont un arbre de pages que lopdf ne
         // parcourt pas, alors que poppler les lit sans difficulté.
         return pdftotext_secours(bytes).ok_or_else(|| "Le PDF ne contient aucune page".to_string());
     }
@@ -735,7 +735,7 @@ fn parse_genetique(text: &str) -> Result<ImportDocument, String> {
     // que pour les apports/factures d'aliment), les libellés « FACTURE N° »,
     // « NET A PAYER » et « BASE H.T. » font partie du fond de page (image),
     // pas du texte extrait : aucun ne s'y trouve jamais. Le seul repère
-    // fiable est le numéro de document lui-même (« 14.41649 »), qui suit
+    // fiable est le numéro de document lui-même (« 12.34567 »), qui suit
     // « Semaine N° JJ.SS » sur la même ligne. Sans ce correctif, la
     // référence restait toujours vide (confondant toutes les factures et
     // tous les avoirs entre eux à l'import) et les montants n'étaient
@@ -1832,7 +1832,7 @@ mod tests {
 
     #[test]
     fn apport_classe_les_frais_en_retenues() {
-        let text = "APPORT N° 123456 CHARCUTIERS\nENLEVEMENT DU 16/08/2026\nBon n° 42\nDA915 DA915\n63 PORC\nTotal Bon..... 5700,00 10000,00\nmuscle : de la gamme 62,1 du lot 61,3\nFRAIS DE GROUPEMENT 2 ABC 120,00\nPRIME SOLIDARITE JEUNE 2 ABC 80,00\nNET A PAYER 9960,00";
+        let text = "APPORT N° 123456 CHARCUTIERS\nENLEVEMENT DU 16/08/2026\nBon n° 42\nXY115 XY115\n63 PORC\nTotal Bon..... 5700,00 10000,00\nmuscle : de la gamme 62,1 du lot 61,3\nFRAIS DE GROUPEMENT 2 ABC 120,00\nPRIME SOLIDARITE JEUNE 2 ABC 80,00\nNET A PAYER 9960,00";
         let Ok(parsed) = parse_document(text) else {
             panic!("le document d'apport doit être analysé");
         };
@@ -1848,11 +1848,11 @@ mod tests {
     #[test]
     fn apport_repartit_deux_bons_sur_la_meme_facture() {
         // Chiffres réels d'un bordereau Cooperl à deux lots (APPORT N°
-        // 226081270686, ORY EMMANUEL, deux Bon n° 35776/35777 dans une même
+        // 226081200001, DUPONT JEAN, deux Bon n° 35776/35777 dans une même
         // facture) — reproduit dans la mise en forme que produit
         // extract_pdf_text sur ce type de document (labels d'en-tête absents
         // du texte extrait, dates isolées sur leur ligne).
-        let text = "APPORT N°   226081270686\nAPPORT DE PORCS CHARCUTIERS\nSemaine N° 26.31\n16961             LE 4/08/26\nN° TVA:\n27/07/26\nV/ID :FR06510329899\nNAISSEUR/ENGRAISSEUR\nDestination : COOPERL ARC ATL MONTFORT   Bon n° 35776\n 1 SAISI 2 DA915 107,100\n 29 PORC (COEUR DE GAMME) 2 DA915 2542,700 1,625 4.133,12\n 2 PORC SAISIE PARTIELLE 2 DA915 169,300 1,408 238,42\n 1 LOURD P4 106,1 A 107 KG 2 DA915 103,800 1,566 162,55\n 9 LEGER P2 73 A 77,9 KG 2 DA915 666,900 1,449 966,21\n 16 LEGER P3 78 A 82,9 KG 2 DA915 1252,800 1,557 1.950,97\n 2 LEGER P3 78 A 82,9 KG CS 2 DA915 149,900 1,379 206,64\n 6 LEGER P1 45,0 A 72,9 KG 2 DA915 404,900 1,300 526,52\n 2 LEGER P1 45,0 A 72,9 KG CS 2 DA915 119,900 1,035 124,09\n Total Bon..... 5517,300 8.855,10\n % de muscle: de la gamme 62,7 du lot 62,8 + Value Technique: 10,07 cts\nDestination : COOPERL ARC ATL MONTFORT   Bon n° 35777\n 1 CREVE RESP. PARTAGEE 2 G6KL 43,900 1,585 69,58\n 45 PORC (COEUR DE GAMME) 2 G6KL 4036,800 1,572 6.345,90\n 2 PORC SAISIE PARTIELLE 2 G6KL 169,300 1,446 244,88\n 1 PORC 103,1 A 105 KG 2 G6KL 100,700 1,495 150,54\n 1 LOURD P4 106,1 A 107 KG 2 G6KL 103,800 1,525 158,29\n 1 LOURD P4 109,1 A 110 KG 2 G6KL 106,900 1,435 153,40\n 1 LOURD P4 111,1 A 112 KG 2 G6KL 108,800 1,395 151,77\n 1 LOURD P4 112,1 A 113 KG 2 G6KL 109,200 1,245 135,95\n 3 LEGER P2 73 A 77,9 KG 2 G6KL 219,900 1,379 303,32\n 9 LEGER P3 78 A 82,9 KG 2 G6KL 700,300 1,519 1.063,46\n 1 LEGER P1 45,0 A 72,9 KG CS 2 G6KL 60,400 1,035 62,51\n Total Bon..... 5760,000 9.607,76\n % de muscle: de la gamme 59,9 du lot 59,9 + Value Technique: 9,93 cts\n134 : NOMBRE D'ANIMAUX POIDS TOTAL : 11277,300\nNET A PAYER E 19.465,50 E";
+        let text = "APPORT N°   226081200001\nAPPORT DE PORCS CHARCUTIERS\nSemaine N° 26.31\n10001             LE 4/08/26\nN° TVA:\n27/07/26\nV/ID :FR00123456789\nNAISSEUR/ENGRAISSEUR\nDestination : COOPERL ARC ATL MONTFORT   Bon n° 35776\n 1 SAISI 2 XY115 107,100\n 29 PORC (COEUR DE GAMME) 2 XY115 2542,700 1,625 4.133,12\n 2 PORC SAISIE PARTIELLE 2 XY115 169,300 1,408 238,42\n 1 LOURD P4 106,1 A 107 KG 2 XY115 103,800 1,566 162,55\n 9 LEGER P2 73 A 77,9 KG 2 XY115 666,900 1,449 966,21\n 16 LEGER P3 78 A 82,9 KG 2 XY115 1252,800 1,557 1.950,97\n 2 LEGER P3 78 A 82,9 KG CS 2 XY115 149,900 1,379 206,64\n 6 LEGER P1 45,0 A 72,9 KG 2 XY115 404,900 1,300 526,52\n 2 LEGER P1 45,0 A 72,9 KG CS 2 XY115 119,900 1,035 124,09\n Total Bon..... 5517,300 8.855,10\n % de muscle: de la gamme 62,7 du lot 62,8 + Value Technique: 10,07 cts\nDestination : COOPERL ARC ATL MONTFORT   Bon n° 35777\n 1 CREVE RESP. PARTAGEE 2 Q2ML 43,900 1,585 69,58\n 45 PORC (COEUR DE GAMME) 2 Q2ML 4036,800 1,572 6.345,90\n 2 PORC SAISIE PARTIELLE 2 Q2ML 169,300 1,446 244,88\n 1 PORC 103,1 A 105 KG 2 Q2ML 100,700 1,495 150,54\n 1 LOURD P4 106,1 A 107 KG 2 Q2ML 103,800 1,525 158,29\n 1 LOURD P4 109,1 A 110 KG 2 Q2ML 106,900 1,435 153,40\n 1 LOURD P4 111,1 A 112 KG 2 Q2ML 108,800 1,395 151,77\n 1 LOURD P4 112,1 A 113 KG 2 Q2ML 109,200 1,245 135,95\n 3 LEGER P2 73 A 77,9 KG 2 Q2ML 219,900 1,379 303,32\n 9 LEGER P3 78 A 82,9 KG 2 Q2ML 700,300 1,519 1.063,46\n 1 LEGER P1 45,0 A 72,9 KG CS 2 Q2ML 60,400 1,035 62,51\n Total Bon..... 5760,000 9.607,76\n % de muscle: de la gamme 59,9 du lot 59,9 + Value Technique: 9,93 cts\n134 : NOMBRE D'ANIMAUX POIDS TOTAL : 11277,300\nNET A PAYER E 19.465,50 E";
         let Ok(parsed) = parse_document(text) else {
             panic!("le bordereau à deux lots doit être analysé");
         };
@@ -1911,7 +1911,7 @@ mod tests {
         // reste dans le texte extrait (le libellé ENLEVEMENT DU fait partie
         // du fond de page) : "LE 11/07/26" est la date de facturation,
         // "3/07/26" seule sur sa ligne est la vraie date d'enlèvement.
-        let text = "APPORT N° 226071267848\nAPPORT DE PORCS CHARCUTIERS\nSemaine N° 26.27\n16961             LE 11/07/26\nN° TVA :       V/ID : FR06510329899\n             3/07/26\n                     NAISSEUR/ENGRAISSEUR\n Destination =    COOPERL LAMBALLE          Bon n°  10831\n 1 PORC (COEUR DE GAMME) 60 % 2 DA915 94,500 1,580 149,31\n Total bon..... 6334,700 10.569,44\nNET A PAYER 11.145,80";
+        let text = "APPORT N° 226071200002\nAPPORT DE PORCS CHARCUTIERS\nSemaine N° 26.27\n10001             LE 11/07/26\nN° TVA :       V/ID : FR00123456789\n             3/07/26\n                     NAISSEUR/ENGRAISSEUR\n Destination =    COOPERL LAMBALLE          Bon n°  10831\n 1 PORC (COEUR DE GAMME) 60 % 2 XY115 94,500 1,580 149,31\n Total bon..... 6334,700 10.569,44\nNET A PAYER 11.145,80";
         let Ok(parsed) = parse_document(text) else {
             panic!("le document d'apport doit être analysé");
         };
@@ -1925,9 +1925,9 @@ mod tests {
 
     #[test]
     fn apport_date_denlevement_a_un_chiffre() {
-        // Texte de `pdftotext -layout` (apport 226101280151) : le libellé
+        // Texte de `pdftotext -layout` (apport 226101200003) : le libellé
         // ENLEVEMENT DU est présent et le jour n'a qu'un chiffre.
-        let text = "APPORT N° 226101280151\nSemaine N° 26.41\nAPPORT DE       PORCS CHARCUTIERS\nN° COMPTE       16961                  LE 13/10/26\nENLEVEMENT DU     5/10/26\n                                      NAISSEUR/ENGRAISSEUR\n Destination : COOPERL ARC ATL MONTFORT                                        Bon n° 39661\n     50   PORC (COEUR DE GAMME)                 2                           DA914    4510,200    1,824    8.226,48\n                       Total Bon.....                                                5992,000            11.581,90\n      66    : NOMBRE D'ANIMAUX                                           POIDS TOTAL :         5992,000";
+        let text = "APPORT N° 226101200003\nSemaine N° 26.41\nAPPORT DE       PORCS CHARCUTIERS\nN° COMPTE       10001                  LE 13/10/26\nENLEVEMENT DU     5/10/26\n                                      NAISSEUR/ENGRAISSEUR\n Destination : COOPERL ARC ATL MONTFORT                                        Bon n° 39661\n     50   PORC (COEUR DE GAMME)                 2                           XY114    4510,200    1,824    8.226,48\n                       Total Bon.....                                                5992,000            11.581,90\n      66    : NOMBRE D'ANIMAUX                                           POIDS TOTAL :         5992,000";
         let parsed = parse_document(text).expect("apport analysé");
         let vente = parsed.lines.iter().find(|line| line.kind == "vente").expect("vente");
         assert_eq!(vente.date.as_deref(), Some("2026-10-05"));
@@ -1935,14 +1935,14 @@ mod tests {
 
     #[test]
     fn apport_duplicata_sans_libelle_apport_est_reconnu() {
-        let text = "D U P L I C A T A\n226071267848\nSemaine N° 26.27\nPORCS CHARCUTIERS\n16961 LE 11/07/26\n3/07/26\nNAISSEUR/ENGRAISSEUR\nBon n° 10831\n67 PORC 2 DA915 6334,700\nTotal bon..... 6334,700 10.569,44";
+        let text = "D U P L I C A T A\n226071200002\nSemaine N° 26.27\nPORCS CHARCUTIERS\n10001 LE 11/07/26\n3/07/26\nNAISSEUR/ENGRAISSEUR\nBon n° 10831\n67 PORC 2 XY115 6334,700\nTotal bon..... 6334,700 10.569,44";
         let parsed = parse_document(text).expect("duplicata Cooperl reconnu");
         let vente = parsed
             .lines
             .iter()
             .find(|line| line.kind == "vente")
             .expect("vente extraite");
-        assert_eq!(vente.reference.as_deref(), Some("226071267848"));
+        assert_eq!(vente.reference.as_deref(), Some("226071200002"));
         assert_eq!(vente.date.as_deref(), Some("2026-07-03"));
         assert_eq!(vente.quantity, Some(67.0));
         assert_eq!(vente.amount, Some(10_569.44));
@@ -1950,21 +1950,21 @@ mod tests {
 
     #[test]
     fn apport_reforme_ancien_numero_et_frappe_courte() {
-        let text = "D U P L I C A T A\nSemaine N° 26.06 12.46644\nPORCS CHARCUTIERS\n3/02/26\nNAISSEUR/ENGRAISSEUR\nBon n° 25809\n3 TRUIE VIANDE 0-125KG 2 DA9 308,000 0,698 214,98\nTotal bon..... 308,000 212,38";
+        let text = "D U P L I C A T A\nSemaine N° 26.06 12.46644\nPORCS CHARCUTIERS\n3/02/26\nNAISSEUR/ENGRAISSEUR\nBon n° 25809\n3 TRUIE VIANDE 0-125KG 2 XY1 308,000 0,698 214,98\nTotal bon..... 308,000 212,38";
         let parsed = parse_document(text).expect("réformes reconnues");
         let vente = &parsed.lines[0];
         assert_eq!(vente.reference.as_deref(), Some("1246644"));
         assert_eq!(vente.quantity, Some(3.0));
-        assert_eq!(import_test_detail(vente, "frappe"), Some("DA9"));
+        assert_eq!(import_test_detail(vente, "frappe"), Some("XY1"));
         assert_eq!(vente.amount, Some(212.38));
         assert!(is_apport_reforme(text));
     }
 
     #[test]
     fn facture_avec_total_reformes_mais_des_porcs_n_est_pas_une_reforme() {
-        let text = "Bon n° 26711\n35 PORC (COEUR DE GAMME) 2 DA914 3221,500 1,486 4.785,29\nTotal bon..... 3221,500 4.785,29\nHORS TAXES CHARCUTIERS 4.785,29\nHORS TAXES RÉFORMES 0,00";
+        let text = "Bon n° 26711\n35 PORC (COEUR DE GAMME) 2 XY114 3221,500 1,486 4.785,29\nTotal bon..... 3221,500 4.785,29\nHORS TAXES CHARCUTIERS 4.785,29\nHORS TAXES RÉFORMES 0,00";
         assert!(!is_apport_reforme(text));
-        assert!(is_apport_reforme("Bon n° 25809\n3 TRUIE VIANDE 2 DA9 308,000 0,690 212,38\nHORS TAXES RÉFORMES 212,38"));
+        assert!(is_apport_reforme("Bon n° 25809\n3 TRUIE VIANDE 2 XY1 308,000 0,690 212,38\nHORS TAXES RÉFORMES 212,38"));
     }
 
     #[tokio::test]
@@ -2013,7 +2013,7 @@ mod tests {
 
     #[test]
     fn apport_de_porcs_n_est_pas_une_reforme() {
-        let text = "Bon n° 8632\n2 PORC (COEUR DE GAMME) 57 % 2 DA9 180,400 1,430 257,97\nTotal bon..... 5067,400 8.341,49";
+        let text = "Bon n° 8632\n2 PORC (COEUR DE GAMME) 57 % 2 XY1 180,400 1,430 257,97\nTotal bon..... 5067,400 8.341,49";
         assert!(!is_apport_reforme(text));
         assert!(lots_reforme(r#"[{"reforme":true,"nb_porcs":3}]"#));
         assert!(!lots_reforme(r#"[{"nb_porcs":56}]"#));
@@ -2022,11 +2022,11 @@ mod tests {
 
     #[test]
     fn apport_avoir_garde_son_numero_et_ne_sort_aucun_porc() {
-        let text = "D U P L I C A T A\n226081272085\nSemaine N° 26.32\n**** A V O I R ****\nAPPORT DE PORCS CHARCUTIERS\n3/08/26\nAVOIR SUR APPORT NO 1230826\nBon n° 36190\nFRAIS DE RAMASSAGE CHARCUTIERS 4908,800- 0,010- 49,08\nTotal bon..... 49,08";
+        let text = "D U P L I C A T A\n226081200004\nSemaine N° 26.32\n**** A V O I R ****\nAPPORT DE PORCS CHARCUTIERS\n3/08/26\nAVOIR SUR APPORT NO 1230826\nBon n° 36190\nFRAIS DE RAMASSAGE CHARCUTIERS 4908,800- 0,010- 49,08\nTotal bon..... 49,08";
         let parsed = parse_document(text).expect("avoir d'apport reconnu");
         assert_eq!(parsed.lines.len(), 1);
         let avoir = &parsed.lines[0];
-        assert_eq!(avoir.reference.as_deref(), Some("226081272085"));
+        assert_eq!(avoir.reference.as_deref(), Some("226081200004"));
         assert_eq!(avoir.quantity, None);
         assert_eq!(avoir.amount, Some(49.08));
         assert_eq!(import_test_detail(avoir, "apport_lie"), Some("1230826"));
@@ -2125,10 +2125,10 @@ mod tests {
         // « NET A PAYER » ni « BASE H.T. » n'existe sur ce modèle (fond de
         // page image) : seuls la ligne « Semaine N° » et le tableau de TVA
         // sans en-tête portent l'information exploitable.
-        let text = "D  U  P  L  I  C  A  T  A\nSemaine N°  25.30                    14.41649\n                                                        EI  ORY EMMANUEL\n          ANIMAUX REPRODUCTEURS                         33 LA MELTIERE\n                                                        CHAPELLE-ERBREE (LA)\n           16961             LE 29/07/25\n V/ID : FR06510329899                                   35500  CHAPELLE-ERBREE (LA)\n             21/07/25                 897\n   Livré chez     ELFA ORY EMMANUEL         302 LA BASSE CHEVRIE\n      27    COCHETTE SERENIS                     2            3255,000      1,43     4.654,65\n      26    PRIME COCHETTE SERENIS               2                        197,00     5.122,00\n      26    SERVICE COCHETTE                     2                         24,00       624,00\n       1    COCHETTE SERENIS                     2             120,000\n  ***  Prix moyen reproducteurs hors transport        349,16\n      28                                                      3375,000\n      10400,65    2 5,5%        572,04    10972,69\n        16961            14.41649    MODE DE REGLEMENT =\n        29/07/25                     -------------------\n       10.400,65\n          572,04\n       10.972,69\n       10.972,69\n        11/08/25        10.972,69    VALEUR EN NOTRE TRAITE AU  11/08/25";
+        let text = "D  U  P  L  I  C  A  T  A\nSemaine N°  25.30                    12.34567\n                                                        EI  DUPONT JEAN\n          ANIMAUX REPRODUCTEURS                         33 LA MELTIERE\n                                                        CHAPELLE-ERBREE (LA)\n           10001             LE 29/07/25\n V/ID : FR00123456789                                   35500  CHAPELLE-ERBREE (LA)\n             21/07/25                 897\n   Livré chez     ELFA DUPONT JEAN         12 LIEU-DIT LES PINS\n      27    COCHETTE SERENIS                     2            3255,000      1,43     4.654,65\n      26    PRIME COCHETTE SERENIS               2                        197,00     5.122,00\n      26    SERVICE COCHETTE                     2                         24,00       624,00\n       1    COCHETTE SERENIS                     2             120,000\n  ***  Prix moyen reproducteurs hors transport        349,16\n      28                                                      3375,000\n      10400,65    2 5,5%        572,04    10972,69\n        10001            12.34567    MODE DE REGLEMENT =\n        29/07/25                     -------------------\n       10.400,65\n          572,04\n       10.972,69\n       10.972,69\n        11/08/25        10.972,69    VALEUR EN NOTRE TRAITE AU  11/08/25";
         let parsed = parse_document(text).expect("la facture génétique réelle doit être reconnue");
         let line = &parsed.lines[0];
-        assert_eq!(line.reference.as_deref(), Some("1441649"));
+        assert_eq!(line.reference.as_deref(), Some("1234567"));
         assert_eq!(line.date.as_deref(), Some("2025-07-29"));
         assert_eq!(line.quantity, Some(28.0));
         assert_eq!(line.amount, Some(10400.65));
@@ -2146,16 +2146,16 @@ mod tests {
     #[test]
     fn genetique_reconnait_un_vrai_avoir_et_le_relie_a_sa_facture() {
         // Texte réel d'un avoir Cooperl sur la même facture que le test
-        // précédent (14.41649 → 1441649). Les quantités et montants sont
+        // précédent (12.34567 → 1234567). Les quantités et montants sont
         // déjà négatifs dans le texte extrait (tiret final sur chaque
         // nombre) ; la bannière « **** A V O I R ****» a ses lettres
         // espacées par le générateur du PDF et ne matche donc jamais
         // `\bAVOIR\b`, contrairement à « AVOIR SUR FACTURE » qui, lui, est
         // en toutes lettres.
-        let text = "D  U  P  L  I  C  A  T  A\nSemaine N°  25.30                    14.41836\n                         **** A V O I R ****            EI  ORY EMMANUEL\n          ANIMAUX REPRODUCTEURS                         33 LA MELTIERE\n                                                        CHAPELLE-ERBREE (LA)\n           16961             LE 12/08/25\n V/ID : FR06510329899                                   35500  CHAPELLE-ERBREE (LA)\n             21/07/25               10750\n AVOIR SUR FACTURE NO 1441649\n ----------------------------\n      26-   PRODUIT COTISATION AUJESKY           2                          3,05        79,30-\n      27-   COCHETTE SERENIS                     2            3255,000-     1,43     4.654,65-\n       1-   COCHETTE SERENIS                     2             120,000-     1,43       171,60-\n      26-   SERVICE COCHETTE                     2                         24,00       624,00-\n      26-   PRIME COCHETTE SERENIS               2                        193,95     5.042,70-\n  ***  Prix moyen reproducteurs hors transport        352,46\n      28-                                                     3375,000-\n      10572,25-   2 5,5%        581,47-   11153,72-\n        16961            14.41836\n        12/08/25       --AVOIR--\n       10.572,25-\n          581,47-\n       11.153,72-\n       11.153,72-\n                        11.153,72-                          **** A V O I R ****";
+        let text = "D  U  P  L  I  C  A  T  A\nSemaine N°  25.30                    12.34568\n                         **** A V O I R ****            EI  DUPONT JEAN\n          ANIMAUX REPRODUCTEURS                         33 LA MELTIERE\n                                                        CHAPELLE-ERBREE (LA)\n           10001             LE 12/08/25\n V/ID : FR00123456789                                   35500  CHAPELLE-ERBREE (LA)\n             21/07/25               10750\n AVOIR SUR FACTURE NO 1234567\n ----------------------------\n      26-   PRODUIT COTISATION AUJESKY           2                          3,05        79,30-\n      27-   COCHETTE SERENIS                     2            3255,000-     1,43     4.654,65-\n       1-   COCHETTE SERENIS                     2             120,000-     1,43       171,60-\n      26-   SERVICE COCHETTE                     2                         24,00       624,00-\n      26-   PRIME COCHETTE SERENIS               2                        193,95     5.042,70-\n  ***  Prix moyen reproducteurs hors transport        352,46\n      28-                                                     3375,000-\n      10572,25-   2 5,5%        581,47-   11153,72-\n        10001            12.34568\n        12/08/25       --AVOIR--\n       10.572,25-\n          581,47-\n       11.153,72-\n       11.153,72-\n                        11.153,72-                          **** A V O I R ****";
         let parsed = parse_document(text).expect("l'avoir génétique réel doit être reconnu");
         let line = &parsed.lines[0];
-        assert_eq!(line.reference.as_deref(), Some("1441836"));
+        assert_eq!(line.reference.as_deref(), Some("1234568"));
         assert_eq!(line.quantity, Some(-28.0));
         assert_eq!(line.amount, Some(-10572.25));
         assert_eq!(
@@ -2168,9 +2168,9 @@ mod tests {
         );
         assert_eq!(
             line.details.get("facture_liee").and_then(Value::as_str),
-            Some("1441649")
+            Some("1234567")
         );
-        assert_eq!(line.label, "AVOIR — 28 cochettes (sur facture 1441649)");
+        assert_eq!(line.label, "AVOIR — 28 cochettes (sur facture 1234567)");
     }
 
     #[test]
@@ -2199,7 +2199,7 @@ mod tests {
             Some("ZZ421".into())
         );
         // Repli sur la forme historique deux lettres + trois chiffres.
-        assert_eq!(frappe_uniporc("lot DA905 pesé"), Some("DA905".into()));
+        assert_eq!(frappe_uniporc("lot XY105 pesé"), Some("XY105".into()));
         assert_eq!(frappe_uniporc("aucune estampille ici"), None);
     }
 
@@ -2207,7 +2207,7 @@ mod tests {
     fn la_synthese_lit_les_valeurs_derriere_leurs_libelles() {
         let texte = "SYNTHESE DES INDICES UNIPORC\n\
              Date d'abattage 12/02/2026\n\
-             Frappe DA905\n\
+             Frappe XY105\n\
              Nombre de porcs 148\n\
              Poids moyen carcasse 94,20\n\
              TMP moyen 61,40\n\
@@ -2215,7 +2215,7 @@ mod tests {
              92% dans la gamme\n";
         let document = parse_document(texte).expect("synthèse reconnue");
         let line = &document.lines[0];
-        assert_eq!(line.reference.as_deref(), Some("DA905"));
+        assert_eq!(line.reference.as_deref(), Some("XY105"));
         assert_eq!(import_test_detail_f64(line, "poids_moyen"), Some(94.20));
         assert_eq!(import_test_detail_f64(line, "tmp"), Some(61.40));
         assert_eq!(import_test_detail_f64(line, "plus_value"), Some(1254.30));
@@ -2257,17 +2257,17 @@ mod tests {
     }
     #[test]
     fn facture_veto_scannee_cooperl_lue_ligne_par_ligne() {
-        // Texte réel de tesseract --psm 6 sur la facture 226092028222 (scan).
+        // Texte réel de tesseract --psm 6 sur la facture 226092000005 (scan).
         let text = r#"Cooperl Arc Atlantique
 2 Ter Rue Sébastien Coupé - 22400 LAMBALLE-ARMOR
 Tél. 02 96 30 70 00 - Fax 02 96 34 77 58
 Email cooperlgp@cooperlcom Web www.cooperl.com : RCS SAINT-BRIEUC
 Société coopérative à capital variable - Agrément ministériel 10458- Siret 383 986 874 0035
-n/10 : »r60382986814 FACTURE N° 226092028222
-EI ORY EMMANUEL
+n/10 : »r60382986814 FACTURE N° 226092000005
+EI DUPONT JEAN
 FACTURE DE PRODUITS VETERINAIRES                      33 LA MELTIERE
 DOIT       CHAPELLE-ERBREE (LA)         
-N° COMPTE    16961            LE 12/09/26
+N° COMPTE    10001            LE 12/09/26
 V/ID : FRO6510329899                        35500 CHAPELLE-ERBREE (LA)     
 LIVRAISON DU                      N* BON
 IDENTIFIC.
@@ -2275,14 +2275,14 @@ ee memes [RE ee Pen
                                                            
 Pack n°? 31215                                                       
 Bon n° 24063 du 10/09/26 Mail
-Livré Chez    ELFA ORY EMMANUEL        302 LA BASSE CHEYRIE               
+Livré Chez    ELFA DUPONT JEAN        12 LIEU-DIT LES PIMS               
 1    ERYSENG PARVO   FL 25D             4    24063              32,78       32,78
 1    SUIGEN ENTERO 3 FL 50ML/25D       a    24063              99,27        99,27
  
                     
 Pack n? 31216                                                      
 Bon n° 24072 du 10/09/26 Mail                                           
-Livré £hez     ELFA ORY EMMANUEL        302 LA BASSE CHEVRIE
+Livré £hez     ELFA DUPONT JEAN        12 LIEU-DIT LES PINS
 1   VIRBAGEST FL 900ML           4   24072           99,33      99,33
                                                t                   
  
@@ -2305,7 +2305,7 @@ HORS TAXES              231,38
 TAXE
 PARAFISCALE
 YA joindre à-votre- réglement --- Merck -------«                          F          
-N° COMPTE 16961   N° PFACT. 226092028222: MODE DE REGLEMENT =       NET À PAYER          277,66€
+N° COMPTE 10001   N° PFACT. 226092000005: MODE DE REGLEMENT =       NET À PAYER          277,66€
 DATE FACT, 12/09/26                 D nn a mm mm mm mm me
 DATE ECH. 27/09/26 nowTANT     277,66 VALEUR EN NOTRE TRAITE AU 27/09/26
 ! PRELEVEMENT AUTOMATIQUE SUR V/COMPTE À L'ECHEANCE

@@ -925,10 +925,10 @@ mod tests {
     #[tokio::test]
     async fn case_avec_deux_bandes_la_plus_nombreuse_d_abord() -> anyhow::Result<()> {
         let state = super::super::documents::tests::state().await;
-        // La Berru, 17/10 : 252 porcs de B1.05 puis 28 de B2.12 dans la Case 1.
+        // second site, 17/10 : 252 porcs de B1.05 puis 28 de B2.12 dans la Case 1.
         sqlx::raw_sql(
             "INSERT INTO site(id,code) VALUES(1,'S'); \
-             INSERT INTO salle(id,site_id,nom,nb_cases) VALUES(1,1,'35G6K',2); \
+             INSERT INTO salle(id,site_id,nom,nb_cases) VALUES(1,1,'35Q2M',2); \
              INSERT INTO casesalle(id,salle_id,nom) VALUES(1,1,'Case 1'),(2,1,'Case 2'); \
              INSERT INTO bande(id,code,active) VALUES(4,'B1.05',1),(1,'B2.12',1); \
              INSERT INTO transfert(date,espece,bande_id,case_dest_id,nombre) VALUES('2026-08-10','porc',4,2,254); \
@@ -963,7 +963,7 @@ mod tests {
         // Case 2 → Case 1 (252). Avant 2.85.2 : 258−6−506 → 0, +506 = 506.
         sqlx::raw_sql(
             "INSERT INTO site(id,code) VALUES(1,'S'); \
-             INSERT INTO salle(id,site_id,nom,nb_cases) VALUES(1,1,'35G6K',2); \
+             INSERT INTO salle(id,site_id,nom,nb_cases) VALUES(1,1,'35Q2M',2); \
              INSERT INTO casesalle(id,salle_id,nom) VALUES(1,1,'Case 1'),(2,1,'Case 2'); \
              INSERT INTO bande(id,code,active) VALUES(4,'B1.05',1); \
              INSERT INTO mouvementstock(date,bande_code,nombre,libelle,est_stock) VALUES('2026-07-23','B1.05',258,'stock PS',1); \

@@ -1118,6 +1118,11 @@ pub(super) async fn parametres_maj(
     // soumettre un des *autres* formulaires de cette page (qui postent aussi
     // vers /parametres/maj mais n'ont pas de cases à cocher module_*)
     // désactiverait silencieusement les modules à chaque enregistrement.
+    // Signal d'installation anonyme : case du formulaire « Signal anonyme ».
+    if form.contains_key("signal_form") {
+        let valeur = if form.contains_key("signal_installation") { "1" } else { "0" };
+        sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('signal_installation',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(valeur).execute(&mut *tx).await?;
+    }
     let formulaire_type_elevage = form.contains_key("type_elevage");
     if formulaire_type_elevage {
         let module_genetique = form.contains_key("module_genetique");

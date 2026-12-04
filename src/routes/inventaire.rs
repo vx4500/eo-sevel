@@ -445,7 +445,7 @@ mod tests {
              CREATE TABLE transfert(id INTEGER PRIMARY KEY, date TEXT, espece TEXT, bande_id INTEGER, case_source_id INTEGER, case_dest_id INTEGER, nombre INTEGER);
              CREATE TABLE sortienourrice(transfert_id INTEGER);
              CREATE TABLE declarationmort(id INTEGER PRIMARY KEY, case_id INTEGER, date TEXT, nombre INTEGER);
-             INSERT INTO site VALUES(1,'35DA9','Basse Chevrie');
+             INSERT INTO site VALUES(1,'35XY1','Site principal');
              INSERT INTO salle VALUES(1,1,'Verraterie','verraterie',0),(2,1,'Mater 1','maternite',1),(3,1,'Engraissement 1','engraissement',2);
              INSERT INTO casesalle VALUES(10,1,'Case V'),(20,2,'Case 1'),(30,3,'Case 1');
              INSERT INTO bande VALUES(7,'B3.14');

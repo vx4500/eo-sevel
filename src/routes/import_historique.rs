@@ -311,7 +311,7 @@ fn row_to_json(index: &HashMap<String, usize>, record: &csv::StringRecord) -> Va
 
 /// Cœur du parsing, sans dépendance à axum ni à la base — donc directement
 /// testable. Détecte la ligne d'en-tête (la première ligne de l'export est
-/// parfois un intitulé de site, ex. « 35DA9 », pas les colonnes), construit
+/// parfois un intitulé de site, ex. « 35XY1 », pas les colonnes), construit
 /// l'index nom de colonne → position, puis convertit chaque ligne de
 /// données non vide en JSON déjà normalisé.
 fn parse_historique_csv(text: &str) -> AppResult<Vec<Value>> {
@@ -934,7 +934,7 @@ mod tests {
 
     // En-tête et lignes ci-dessous sont de vrais extraits d'un export
     // « historique truie » fourni par un éleveur (fichier
-    // `20260826_historique_truie_35DA9_268869.csv`), pas des données
+    // `20260826_historique_truie_35XY1_268869.csv`), pas des données
     // inventées — pour que le test protège vraiment contre une régression
     // sur ce format.
     const HEADER: &str = "N° travail;N° national;Race;N° national père;N° national mère;RFID;Bande;Rang;Mère à cochettes;Date 1ère IA;Nb. doses;Verrats;Commentaires IA;ISSF;Durée gestation;Echographie;Résultat dernière écho;Date retour;Type de retour;Commentaire retour;Date avortement;Commentaire avortement;Mise-bas théorique;Date 1ère mise-bas;Race Portée;Structure;NV;MN;NT;Mo;AD;RE;Tx perte sous la mère;Commentaire mise-bas;Date pesée;Poids total porcelet (kg);Pertes;Tx pertes sevrés par;Tx traitement sevrés par;Date dernier sevrage;Type sevrage;Nb. sevrés;Poids de portée au sevrage;Commentaire sevrage;Date entrée quarantaine;Poids entrée quarantaine;ELD entrée quarantaine;EMD entrée quarantaine;Date sortie quarantaine;Poids sortie quarantaine;ELD sortie quarantaine;EMD sortie quarantaine;ELD IA/Régumate;Date ELD IA/Régumate;ELD gestante;Date ELD gestante;ELD entrée mater.;Date ELD entrée mater.;ELD sortie mater.;Date ELD sortie mater.;ELD autre;Date ELD autre;Date réforme;Type réforme;Cause réforme;A réformer;Observation;";
@@ -948,8 +948,8 @@ mod tests {
     #[test]
     fn detecte_en_tete_apres_ligne_de_site_et_normalise_les_valeurs() {
         // La première ligne d'un vrai export est un intitulé de site
-        // (« 35DA9 »), pas les colonnes : doit être sautée sans erreur.
-        let text = format!("35DA9\n{HEADER}\n{ROW_409298}\n");
+        // (« 35XY1 »), pas les colonnes : doit être sautée sans erreur.
+        let text = format!("35XY1\n{HEADER}\n{ROW_409298}\n");
         let rows = parse_historique_csv(&text).expect("parsing ok");
         assert_eq!(rows.len(), 1);
         let row = &rows[0];

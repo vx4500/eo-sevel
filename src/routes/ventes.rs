@@ -14,8 +14,8 @@ fn normalize(reference: &str) -> String {
         .flat_map(char::to_uppercase)
         .collect()
 }
-/// Accepte la forme courte imprimée par l'abattoir (G6K07) et la forme
-/// complète proposée dans l'application (FR35G6K07), sans rapprochement flou.
+/// Accepte la forme courte imprimée par l'abattoir (Q2M07) et la forme
+/// complète proposée dans l'application (FR35Q2M07), sans rapprochement flou.
 fn short_mark(reference: &str) -> Option<&str> {
     let bytes = reference.as_bytes();
     if !(7..=9).contains(&bytes.len())
@@ -483,31 +483,31 @@ mod tests {
     #[test]
     fn marquages_courts_des_apports_et_numeros_complets() {
         let bands = vec![
-            json!({"id":1,"num_officiel":"FR35G6K07"}),
-            json!({"id":2,"num_officiel":"FR35G6KL"}),
-            json!({"id":3,"num_officiel":"FR35DA915"}),
-            json!({"id":4,"num_officiel":"FR35DA9"}),
+            json!({"id":1,"num_officiel":"FR35Q2M07"}),
+            json!({"id":2,"num_officiel":"FR35Q2ML"}),
+            json!({"id":3,"num_officiel":"FR35XY115"}),
+            json!({"id":4,"num_officiel":"FR35XY1"}),
         ];
-        for (mark, id) in [(" g6k07 ", 1), ("G6KL", 2), ("DA915", 3), ("DA9", 4)] {
+        for (mark, id) in [(" q2m07 ", 1), ("Q2ML", 2), ("XY115", 3), ("XY1", 4)] {
             assert_eq!(suggestion(Some(mark), &bands).0, Some(id));
         }
-        for mark in ["G6K", "FR44G6K07", "XX35G6K07", "35G6K07"] {
+        for mark in ["Q2M", "FR44Q2M07", "XX35Q2M07", "35Q2M07"] {
             assert_eq!(suggestion(Some(mark), &bands).0, None);
         }
-        let short = vec![json!({"id":1,"num_officiel":"G6K07"})];
-        assert_eq!(suggestion(Some("FR35G6K07"), &short).0, Some(1));
+        let short = vec![json!({"id":1,"num_officiel":"Q2M07"})];
+        assert_eq!(suggestion(Some("FR35Q2M07"), &short).0, Some(1));
         let mut ambiguous = bands.clone();
-        ambiguous.push(json!({"id":5,"num_officiel":"G6K07"}));
-        assert_eq!(suggestion(Some("G6K07"), &ambiguous).0, None);
-        let code_only = vec![json!({"id":1,"code":"FR35G6K07"})];
-        assert_eq!(suggestion(Some("G6K07"), &code_only).0, None);
+        ambiguous.push(json!({"id":5,"num_officiel":"Q2M07"}));
+        assert_eq!(suggestion(Some("Q2M07"), &ambiguous).0, None);
+        let code_only = vec![json!({"id":1,"code":"FR35Q2M07"})];
+        assert_eq!(suggestion(Some("Q2M07"), &code_only).0, None);
     }
 
     #[tokio::test]
     async fn bouton_reaffectation_inclut_abattoir_sans_doubler_les_sorties() -> anyhow::Result<()> {
         use super::super::documents::tests::{session, state};
         let state = state().await;
-        sqlx::raw_sql("INSERT INTO bande(id,code,num_officiel) VALUES(1,'B1','FR35G6K07'),(2,'B2','FR35G6KL'),(3,'B3','DA915'),(4,'B4','DA915'); INSERT INTO venteapport(id,date,num_apport,frappe,nb_porcs,montant_ht,bande_id) VALUES(1,'2026-08-03','AP1','G6K07',55,8488.41,NULL),(2,'2026-07-27','AP2','G6KL',66,9607.76,1),(3,'2026-07-27','AP3','DA915',68,8855.10,NULL),(4,'2026-08-03','AVOIR',NULL,NULL,49.08,NULL);").execute(&state.pool).await?;
+        sqlx::raw_sql("INSERT INTO bande(id,code,num_officiel) VALUES(1,'B1','FR35Q2M07'),(2,'B2','FR35Q2ML'),(3,'B3','XY115'),(4,'B4','XY115'); INSERT INTO venteapport(id,date,num_apport,frappe,nb_porcs,montant_ht,bande_id) VALUES(1,'2026-08-03','AP1','Q2M07',55,8488.41,NULL),(2,'2026-07-27','AP2','Q2ML',66,9607.76,1),(3,'2026-07-27','AP3','XY115',68,8855.10,NULL),(4,'2026-08-03','AVOIR',NULL,NULL,49.08,NULL);").execute(&state.pool).await?;
         assert!(super::super::parity::economique_rattacher_auto(
             State(state.clone()),
             Extension(session()),
@@ -601,15 +601,15 @@ mod tests {
     #[test]
     fn correspondance_exacte_et_ambiguites() {
         let bands = vec![
-            json!({"id":1,"code":"B1.01","num_officiel":"DA915"}),
-            json!({"id":2,"code":"B2.01","num_officiel":"DA9"}),
+            json!({"id":1,"code":"B1.01","num_officiel":"XY115"}),
+            json!({"id":2,"code":"B2.01","num_officiel":"XY1"}),
         ];
-        assert_eq!(suggestion(Some(" da915 "), &bands).0, Some(1));
+        assert_eq!(suggestion(Some(" xy115 "), &bands).0, Some(1));
         assert_eq!(suggestion(Some("B2.01"), &bands).0, Some(2));
         assert_eq!(suggestion(Some("DA"), &bands).0, None);
         let mut repeated = bands.clone();
-        repeated.push(json!({"id":3,"num_officiel":"DA915"}));
-        assert_eq!(suggestion(Some("DA915"), &repeated).0, None);
+        repeated.push(json!({"id":3,"num_officiel":"XY115"}));
+        assert_eq!(suggestion(Some("XY115"), &repeated).0, None);
         assert_eq!(suggestion(None, &bands).0, None);
     }
     #[tokio::test]

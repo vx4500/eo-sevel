@@ -24,6 +24,7 @@ mod sms_free;
 mod soupe;
 mod tunnel;
 mod vehicules;
+mod signal;
 mod tempo;
 mod templates;
 
@@ -200,6 +201,12 @@ async fn main() -> anyhow::Result<()> {
     let dossier_donnees = config.db_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     tokio::spawn(async move {
         routes::cameras::boucle(cameras_pool, dossier_donnees).await;
+    });
+
+    // Signal d'installation anonyme, une fois par jour (coupable dans Paramètres).
+    let signal_pool = pool.clone();
+    tokio::spawn(async move {
+        crate::signal::boucle(signal_pool).await;
     });
 
     let templates = templates::build()?;

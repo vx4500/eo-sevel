@@ -36,7 +36,7 @@ async fn jeton_valide(pool: &SqlitePool, recu: Option<&str>) -> bool {
 }
 
 fn adresse(headers: &HeaderMap) -> String {
-    let hote = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("192.168.1.186:8080");
+    let hote = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost:8080");
     format!("http://{hote}")
 }
 

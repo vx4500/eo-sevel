@@ -7,7 +7,7 @@
 
 use super::*;
 
-const URL_DEFAUT: &str = "http://192.168.1.195:251/soap/IExafeeder";
+const URL_DEFAUT: &str = "http://127.0.0.1:251/soap/IExafeeder";
 
 /// Champs d'une fiche vanne, dans l'ordre de la web-app Asserva.
 const CHAMPS_FICHE: [(&str, &str); 13] = [

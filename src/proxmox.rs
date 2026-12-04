@@ -290,7 +290,7 @@ mod tests {
     fn mise_en_forme_et_problemes() {
         assert_eq!(normaliser_adresse("192.168.1.10"), "https://192.168.1.10:8006");
         assert_eq!(normaliser_adresse("https://pve:8006/"), "https://pve:8006");
-        assert_eq!(normaliser_adresse("http://192.168.1.140:8006"), "https://192.168.1.140:8006");
+        assert_eq!(normaliser_adresse("http://192.168.1.20:8006"), "https://192.168.1.20:8006");
         assert_eq!(taille(1_610_612_736.0), "1,5 Go");
         assert_eq!(depuis(90_000.0), "1 j 1 h");
         let etat = json!({"noeuds": [{"nom": "pve", "en_ligne": true, "mem_pct": 50.0, "root_pct": 93.0,

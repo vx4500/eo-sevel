@@ -1131,7 +1131,7 @@ mod tests {
 
     /// Base en mémoire avec un petit élevage : Engr2 (régulée, 80 porcs),
     /// Engr3 (variateur Zigbee réglé à la main, vide), PS1 (une case),
-    /// 35G6K (deux cases), Mater 1.
+    /// 35Q2M (deux cases), Mater 1.
     async fn etat_test() -> anyhow::Result<(AppState, SqlitePool, String)> {
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         for m in [include_str!("../../migrations/0001_schema.sql"), include_str!("../../migrations/0005_ambiance.sql"),
@@ -1141,7 +1141,7 @@ mod tests {
         }
         sqlx::query("INSERT INTO site(id,code,nom) VALUES(1,'S1','Site test')").execute(&pool).await?;
         for (id, nom, type_salle, ordre) in [(14, "Engraissement 2", "Engraissement", 4), (15, "Engraissement 3", "Engraissement", 5),
-                                             (10, "Post-sevrage 1", "post_sevrage", 1), (4, "35G6K", "engraissement", 0), (7, "Mater 1", "maternite", 0)] {
+                                             (10, "Post-sevrage 1", "post_sevrage", 1), (4, "35Q2M", "engraissement", 0), (7, "Mater 1", "maternite", 0)] {
             sqlx::query("INSERT INTO salle(id,site_id,nom,type,nb_cases,ordre) VALUES(?,1,?,?,1,?)").bind(id).bind(nom).bind(type_salle).bind(ordre).execute(&pool).await?;
         }
         for (id, salle, nom, vanne, max) in [(137, 14, "Engraissement 2", "4-5-6", 75), (138, 15, "Engraissement 3", "7-8-9", 75), (90, 10, "PS1", "", 120),
@@ -1170,7 +1170,7 @@ mod tests {
     #[test]
     fn les_noms_courts_de_salle_se_ramenent_a_une_cle() {
         for (a, b) in [("Engraissement 2", "engr2"), ("Engraissement 2", "eng 2"), ("Engraissement 2", "E2"), ("Post-sevrage 1", "PS1"),
-                       ("Post-sevrage 1", "ps 1"), ("Mater 1", "maternité 1"), ("Mater 1", "mat1"), ("Verraterie", "verrat"), ("35G6K", "35g6k")] {
+                       ("Post-sevrage 1", "ps 1"), ("Mater 1", "maternité 1"), ("Mater 1", "mat1"), ("Verraterie", "verrat"), ("35Q2M", "35q2m")] {
             assert_eq!(cle_salle(a), cle_salle(b), "{a} / {b}");
         }
         assert_ne!(cle_salle("Engraissement 2"), cle_salle("Engraissement 3"));
@@ -1181,7 +1181,7 @@ mod tests {
     async fn une_salle_se_trouve_par_son_nom_court() -> anyhow::Result<()> {
         let (_, pool, _) = etat_test().await?;
         for (dit, attendu) in [("engr2", "Engraissement 2"), ("eng 3", "Engraissement 3"), ("PS1", "Post-sevrage 1"), ("post sevrage 1", "Post-sevrage 1"),
-                               ("mater 1", "Mater 1"), ("35g6k", "35G6K"), ("Engraissement 2", "Engraissement 2"), ("E3", "Engraissement 3")] {
+                               ("mater 1", "Mater 1"), ("35q2m", "35Q2M"), ("Engraissement 2", "Engraissement 2"), ("E3", "Engraissement 3")] {
             assert_eq!(salle_par_nom(&pool, dit).await.map(|s| s.1), Ok(attendu.to_string()), "{dit}");
         }
         let e = salle_par_nom(&pool, "Engraissement").await.unwrap_err();
@@ -1198,7 +1198,7 @@ mod tests {
         assert!(!e && t.starts_with("À CONFIRMER") && t.contains("Engraissement 3") && t.contains("B3.12"), "{t}");
         let (e, t) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"engr2","salle_destination":"eng 3","nombre":200,"confirme":true})).await;
         assert!(e && t.contains("80 porc"), "{t}");
-        let (e, t) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"engr2","salle_destination":"35G6K","nombre":20,"confirme":true})).await;
+        let (e, t) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"engr2","salle_destination":"35Q2M","nombre":20,"confirme":true})).await;
         assert!(e && t.contains("case_destination") && t.contains("Case 2"), "{t}");
         let (e, t) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"engr2","salle_destination":"mater 1","nombre":20,"confirme":true})).await;
         assert!(e && t.contains("maternité"), "{t}");
@@ -1446,17 +1446,17 @@ mod tests {
         assert!(e);
         let (e, _) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"Engraissement 5","salle_destination":"Engraissement 5","nombre":5,"confirme":true})).await;
         assert!(e);
-        let (e, _) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"Engraissement 5","salle_destination":"35G6K","nombre":5,"confirme":true})).await;
+        let (e, _) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"Engraissement 5","salle_destination":"35Q2M","nombre":5,"confirme":true})).await;
         assert!(e, "deux cases d'arrivée : il faut préciser");
         assert_eq!(transferts(&pool).await, t0);
         let (e, t) = outil(&state, &jeton, "transferer_porcs", json!({"salle_source":"Engraissement 5","salle_destination":"Engraissement 4","nombre":5,"confirme":true})).await;
         assert!(!e && t.starts_with("Enregistré"));
         assert_eq!(transferts(&pool).await, t0 + 1);
-        let (e, t) = outil(&state, &jeton, "depart_porcs", json!({"salle":"35G6K","nombre":10})).await;
+        let (e, t) = outil(&state, &jeton, "depart_porcs", json!({"salle":"35Q2M","nombre":10})).await;
         assert!(!e && t.starts_with("À CONFIRMER"));
-        let (e, _) = outil(&state, &jeton, "depart_porcs", json!({"salle":"35G6K","nombre":100000,"confirme":true})).await;
+        let (e, _) = outil(&state, &jeton, "depart_porcs", json!({"salle":"35Q2M","nombre":100000,"confirme":true})).await;
         assert!(e);
-        let (e, t) = outil(&state, &jeton, "depart_porcs", json!({"salle":"35G6K","nombre":10,"confirme":true})).await;
+        let (e, t) = outil(&state, &jeton, "depart_porcs", json!({"salle":"35Q2M","nombre":10,"confirme":true})).await;
         assert!(!e && t.starts_with("Enregistré"));
         let n: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(nombre),0) FROM transfert WHERE case_dest_id IS NULL AND note LIKE 'Départ du%' AND id>(SELECT MAX(id)-5 FROM transfert)").fetch_one(&pool).await?;
         assert_eq!(n, 10);

@@ -133,10 +133,10 @@ mod tests {
     #[test]
     fn les_points_et_espaces_sont_normalises() {
         // Les points sont remplacés par une espace, pas supprimés : « GAEC
-        // de la Basse-Chevrie » doit rester lisible, pas devenir un seul mot.
+        // de la Haute-Lande » doit rester lisible, pas devenir un seul mot.
         assert_eq!(
-            nom_instance(Some(" EARL. Basse-Chevrie \n")),
-            "EARL Basse-Chevrie"
+            nom_instance(Some(" EARL. Haute-Lande \n")),
+            "EARL Haute-Lande"
         );
     }
 

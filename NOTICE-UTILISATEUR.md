@@ -96,7 +96,7 @@ doit donc pas compter deux fois la sortie.
 
 - Au démarrage, les anciennes ventes récupèrent automatiquement le montant HT fiable conservé dans le détail de leurs lots.
 - Les apports multi-lots sont affichés lot par lot avec leur référence, effectif, poids, TMP et montant HT.
-- L'apport 226081270686 retrouve ainsi ses deux lots de 8 855,10 € et 9 607,76 €, soit 18 462,86 € HT.
+- Un apport à deux lots retrouve ainsi le montant de chacun et leur total HT.
 - L'aperçu d'import permet d'affecter chaque ligne ou chaque lot à une bande différente avant une validation unique.
 - Le menu Économie propose des vues séparées pour la génétique, l'aliment, le vétérinaire, la semence et les ventes abattoir.
 - La page Imports regroupe le dépôt, l'historique, les documents à contrôler et l'accès direct à leur intégration.

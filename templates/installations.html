@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block title %}Installations · EO_Sevel{% endblock %}{% block content %}
+<h1>Installations d’EO_Sevel</h1>
+<p class="muted">Chaque EO_Sevel envoie un signal anonyme par jour (numéro tiré au hasard, version, système). Le département est déduit de l’adresse internet, qui n’est pas gardée. Cette page n’existe que sur ton serveur.</p>
+{% if erreur %}<div class="alert">{{ erreur }}</div>{% else %}
+<section class="card"><div class="rust-grid">
+<div><b style="font-size:28px">{{ bilan.actives_7j }}</b><br><small>actives ces 7 derniers jours</small></div>
+<div><b style="font-size:28px">{{ bilan.actives_30j }}</b><br><small>actives ces 30 derniers jours</small></div>
+<div><b style="font-size:28px">{{ bilan.total }}</b><br><small>installations depuis le début</small></div>
+</div></section>
+<section class="card"><h2>Par département (30 derniers jours)</h2>{% if bilan.par_departement %}<table><thead><tr><th>Département</th><th>Installations</th></tr></thead><tbody>{% for d in bilan.par_departement %}<tr><td>{{ d.departement or 'inconnu' }}</td><td>{{ d.nombre }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Aucune installation active.</p>{% endif %}</section>
+<section class="card"><h2>Par version (30 derniers jours)</h2>{% if bilan.par_version %}<table><thead><tr><th>Version</th><th>Installations</th></tr></thead><tbody>{% for v in bilan.par_version %}<tr><td>{{ v.version }}</td><td>{{ v.nombre }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Aucune.</p>{% endif %}</section>
+<section class="card"><h2>Détail</h2>{% if bilan.installations %}<table><thead><tr><th>N°</th><th>Département</th><th>Version</th><th>Système</th><th>Premier signal</th><th>Dernier signal</th></tr></thead><tbody>{% for i in bilan.installations %}<tr><td><code>{{ i.id }}</code></td><td>{{ i.departement or (i.pays or 'inconnu') }}</td><td>{{ i.version }}</td><td>{{ i.systeme }}</td><td>{{ i.premiere }}</td><td>{{ i.derniere }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Aucun signal reçu pour l’instant.</p>{% endif %}</section>
+{% endif %}
+{% endblock %}

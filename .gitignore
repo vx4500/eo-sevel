@@ -3,3 +3,5 @@
 *.db-wal
 *.db-shm
 .agent-lock.json
+JOURNAL-AGENTS.md
+COLLABORATION-AGENTS.md

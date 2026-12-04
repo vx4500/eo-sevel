@@ -112,6 +112,7 @@ pub fn build() -> anyhow::Result<Environment<'static>> {
     env.add_template("cameras.html", include_str!("../templates/cameras.html"))?;
     env.add_template("camera_passages.html", include_str!("../templates/camera_passages.html"))?;
     env.add_template("camera_exemples.html", include_str!("../templates/camera_exemples.html"))?;
+    env.add_template("installations.html", include_str!("../templates/installations.html"))?;
     env.add_template("machine_soupe.html", include_str!("../templates/machine_soupe.html"))?;
     env.add_template(
         "sms_free.html",
