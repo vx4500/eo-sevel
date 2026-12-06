@@ -1,0 +1,43 @@
+{% extends "base.html" %}{% block title %}Visites de la page de commande · EO_Sevel{% endblock %}{% block content %}
+<p><a href="/vente-directe">← Vente directe</a></p>
+<h1>Visites de la page de commande</h1>
+<p class="muted">Chaque passage d’un client sur la page de commande. Les robots et les aperçus de liens (WhatsApp, Facebook…) ne sont pas comptés, ni une page rechargée dans la demi-heure. Les adresses des visiteurs ne sont pas gardées.</p>
+
+<div class="vv-chiffres">
+  <div class="card"><small>Aujourd’hui</small><b>{{ resume.aujourdhui }}</b><span>passage{% if resume.aujourdhui != 1 %}s{% endif %}</span></div>
+  <div class="card"><small>7 derniers jours</small><b>{{ resume.semaine }}</b><span>{{ resume.personnes_semaine }} personne{% if resume.personnes_semaine != 1 %}s{% endif %}</span></div>
+  {% if vente %}<div class="card"><small>Vente « {{ vente.nom }} »</small><b>{{ vente.passages }}</b><span>{{ vente.personnes }} personne{% if vente.personnes != 1 %}s{% endif %} · {{ vente.commandes }} commande{% if vente.commandes != 1 %}s{% endif %}</span></div>{% endif %}
+</div>
+
+<div class="vv-grille">
+<section class="card">
+  <h2>Par jour (30 jours)</h2>
+  <div class="rust-scroll"><table><thead><tr><th>Jour</th><th>Passages</th><th>Personnes</th><th>Commandes</th></tr></thead><tbody>
+  {% for j in jours %}<tr{% if not j.passages and not j.commandes %} class="vv-vide"{% endif %}><td>{{ j.jour|date_fr }}</td><td>{% if j.passages %}<b>{{ j.passages }}</b>{% else %}—{% endif %}</td><td>{{ j.personnes or '—' }}</td><td>{{ j.commandes or '—' }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="card">
+  <h2>D’où viennent-ils ? (30 jours)</h2>
+  {% if sources %}<table><thead><tr><th>Arrivés par</th><th>Passages</th><th>Personnes</th></tr></thead><tbody>
+  {% for s in sources %}<tr><td>{% if s.source == 'e-mail' %}📧 lien de l’e-mail{% elif s.source == 'SMS' %}📱 lien du SMS{% else %}🔗 autre (lien partagé, favori…){% endif %}</td><td>{{ s.passages }}</td><td>{{ s.personnes }}</td></tr>{% endfor %}
+  </tbody></table>
+  <table><thead><tr><th>Appareil</th><th>Passages</th></tr></thead><tbody>
+  {% for a in appareils %}<tr><td>{{ a.appareil }}</td><td>{{ a.passages }}</td></tr>{% endfor %}
+  </tbody></table>{% else %}<p class="muted">Pas encore de passage.</p>{% endif %}
+  <p class="muted">Les liens des annonces envoyées par e-mail et par SMS sont marqués pour savoir d’où vient chaque passage.</p>
+</section>
+</div>
+
+<section class="card">
+  <h2>Derniers passages</h2>
+  {% if derniers %}<div class="rust-scroll"><table><thead><tr><th>Quand</th><th>Arrivé par</th><th>Appareil</th><th>Visiteur</th></tr></thead><tbody>
+  {% for p in derniers %}<tr><td>{{ p.vu_le[8:10] }}/{{ p.vu_le[5:7] }} à {{ p.vu_le[11:16] }}</td><td>{{ p.source }}</td><td>{{ p.appareil }}</td><td>{% if p.numero > 1 %}revenu ({{ p.numero }}ᵉ passage){% else %}nouveau{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>{% else %}<p class="muted">Pas encore de passage.</p>{% endif %}
+</section>
+<style>
+.vv-chiffres{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0}
+.vv-chiffres .card{display:flex;flex-direction:column;gap:2px;margin:0}.vv-chiffres b{font-size:30px;line-height:1.1}.vv-chiffres span{opacity:.75}
+.vv-grille{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:start}
+.vv-vide td{opacity:.5}
+</style>
+{% endblock %}

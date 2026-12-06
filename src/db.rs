@@ -408,6 +408,10 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0038_options_vente_directe.sql"))
         .execute(pool)
         .await?;
+    // (2.107) Passages sur la page de commande publique.
+    sqlx::raw_sql(include_str!("../migrations/0039_visite_commande.sql"))
+        .execute(pool)
+        .await?;
     // (2.100.0) Couleurs EDF Tempo pour l'encart du plan.
     sqlx::raw_sql(crate::tempo::TABLE_SQL).execute(pool).await?;
     // Photos déposées à la main pour apprendre les véhicules (page Exemples) :

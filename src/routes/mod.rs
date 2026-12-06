@@ -715,6 +715,7 @@ pub fn router(state: AppState) -> Router {
             post(vente_directe::tout_disponible),
         )
         .route("/vente-directe/annonce", get(vente_directe::annonce_page))
+        .route("/vente-directe/visites", get(vente_directe::visites_page))
         .route(
             "/vente-directe/annonce/enregistrer",
             post(vente_directe::annonce_enregistrer),
@@ -11843,6 +11844,7 @@ async fn vente_directe(
         json!(vente_directe::adresse_publique_configuree(&state.pool).await?),
     );
     ctx.insert("flash_inventaire".into(), json!(query.contains_key("inventaire")));
+    ctx.insert("visites".into(), vente_directe::resume_visites(&state.pool).await?);
     render(&state, "vente_directe.html", Value::Object(ctx))
 }
 async fn vente_directe_commandes(
@@ -12916,8 +12918,12 @@ async fn commande_client_modifier(
 
 async fn commande_page(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Html<String>> {
+    if let Err(e) = vente_directe::noter_visite(&state.pool, &headers, &query).await {
+        tracing::warn!("visite de la page de commande non notée : {e:?}");
+    }
     if !module_actif(&state.pool, "module_vente_directe", true).await? {
         return render(
             &state,

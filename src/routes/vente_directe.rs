@@ -615,7 +615,7 @@ pub(super) async fn annonce_page(
     ctx.insert(
         "texte_sms".into(),
         json!(match (&active, &lien) {
-            (Some((_, nom, limite, ..)), Some(l)) => texte_sms_defaut(nom, limite.as_deref(), l),
+            (Some((_, nom, limite, ..)), Some(l)) => texte_sms_defaut(nom, limite.as_deref(), &format!("{l}?v=sms")),
             _ => String::new(),
         }),
     );
@@ -897,7 +897,7 @@ pub(super) async fn annonce_envoyer(
         };
         let contenu = contenu_annonce(
             &annonce.message,
-            &annonce.lien_commande,
+            &format!("{}?v=mail", annonce.lien_commande),
             Some(&format!("{}/desinscription/{token}", annonce.base)),
         );
         let result = parity::brevo_send(&settings, "email", &email, &nom, &annonce.sujet, &contenu).await;
@@ -938,6 +938,151 @@ pub(super) async fn annonce_envoyer(
         "/vente-directe/annonce?envoyes={envoyes}&echecs={echecs}&sms_envoyes={sms_envoyes}&sms_echecs={sms_echecs}"
     ))
     .into_response())
+}
+
+/// Robots, aperçus de liens (WhatsApp, Facebook, messageries) et outils :
+/// ce ne sont pas des visites de clients.
+fn est_robot(ua: &str) -> bool {
+    let ua = ua.to_ascii_lowercase();
+    ua.is_empty()
+        || [
+            "bot", "crawl", "spider", "preview", "facebookexternalhit", "whatsapp", "curl", "wget",
+            "python", "headless", "slurp", "go-http", "okhttp", "java/", "monitor",
+        ]
+        .iter()
+        .any(|m| ua.contains(m))
+}
+
+/// (2.107) Note un passage sur la page de commande publique. Le visiteur
+/// n'est gardé que sous forme d'empreinte (adresse IP + navigateur hachés).
+/// Une page rechargée dans la demi-heure ne compte pas deux fois.
+pub(super) async fn noter_visite(
+    pool: &SqlitePool,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> AppResult<bool> {
+    use sha2::Digest as _;
+    // Retour après une commande ou une erreur : même visite.
+    if query.contains_key("ok") || query.contains_key("err") {
+        return Ok(false);
+    }
+    let get = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let ua = get("user-agent");
+    if est_robot(&ua) || get("purpose").contains("prefetch") || get("sec-purpose").contains("prefetch") {
+        return Ok(false);
+    }
+    let ip = [
+        get("cf-connecting-ip"),
+        get("x-forwarded-for").split(',').next().unwrap_or("").trim().to_string(),
+        get("x-real-ip"),
+    ]
+    .into_iter()
+    .find(|v| !v.is_empty())
+    .unwrap_or_default();
+    let visiteur = hex::encode(sha2::Sha256::digest(format!("eo-visite|{ip}|{ua}").as_bytes()))[..16].to_string();
+    let l = ua.to_ascii_lowercase();
+    let appareil = if l.contains("ipad") || l.contains("tablet") {
+        "tablette"
+    } else if l.contains("mobile") || l.contains("android") || l.contains("iphone") {
+        "téléphone"
+    } else {
+        "ordinateur"
+    };
+    let source = match query.get("v").map(String::as_str) {
+        Some("mail") => "e-mail",
+        Some("sms") => "SMS",
+        _ => "direct",
+    };
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM visitecommande WHERE visiteur=? AND vu_le>=datetime('now','localtime','-30 minutes')",
+    )
+    .bind(&visiteur)
+    .fetch_one(pool)
+    .await?;
+    if recent > 0 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO visitecommande(vu_le,visiteur,source,appareil,session_vente_id) VALUES(datetime('now','localtime'),?,?,?,(SELECT id FROM sessionventedirecte WHERE active=1 ORDER BY id DESC LIMIT 1))",
+    )
+    .bind(&visiteur)
+    .bind(source)
+    .bind(appareil)
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM visitecommande WHERE vu_le<datetime('now','localtime','-400 days')")
+        .execute(pool)
+        .await?;
+    Ok(true)
+}
+
+/// Chiffres courts pour l'accueil de la vente directe.
+pub(super) async fn resume_visites(pool: &SqlitePool) -> AppResult<Value> {
+    let (aujourdhui, semaine, personnes): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(date(vu_le)=date('now','localtime')),0),\
+         COALESCE(SUM(vu_le>=datetime('now','localtime','-7 days')),0),\
+         COUNT(DISTINCT CASE WHEN vu_le>=datetime('now','localtime','-7 days') THEN visiteur END) FROM visitecommande",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(json!({"aujourdhui":aujourdhui,"semaine":semaine,"personnes_semaine":personnes}))
+}
+
+pub(super) async fn visites_page(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+) -> AppResult<Html<String>> {
+    require_writer(&session)?;
+    let pool = &state.pool;
+    let jours = generic_rows(
+        pool,
+        "WITH RECURSIVE j(d) AS (SELECT date('now','localtime') UNION ALL SELECT date(d,'-1 day') FROM j WHERE d>date('now','localtime','-29 days')) \
+         SELECT j.d AS jour,(SELECT COUNT(*) FROM visitecommande v WHERE date(v.vu_le)=j.d) AS passages,\
+         (SELECT COUNT(DISTINCT v.visiteur) FROM visitecommande v WHERE date(v.vu_le)=j.d) AS personnes,\
+         (SELECT COUNT(*) FROM commandeventedirecte c WHERE date(c.cree_le)=j.d AND c.statut<>'annulee') AS commandes FROM j ORDER BY j.d DESC",
+    )
+    .await?;
+    let sources = generic_rows(
+        pool,
+        "SELECT source,COUNT(*) AS passages,COUNT(DISTINCT visiteur) AS personnes FROM visitecommande WHERE vu_le>=datetime('now','localtime','-30 days') GROUP BY source ORDER BY passages DESC",
+    )
+    .await?;
+    let appareils = generic_rows(
+        pool,
+        "SELECT appareil,COUNT(*) AS passages FROM visitecommande WHERE vu_le>=datetime('now','localtime','-30 days') GROUP BY appareil ORDER BY passages DESC",
+    )
+    .await?;
+    let derniers = generic_rows(
+        pool,
+        "SELECT v.vu_le,v.source,v.appareil,(SELECT COUNT(*) FROM visitecommande w WHERE w.visiteur=v.visiteur AND w.id<=v.id) AS numero FROM visitecommande v ORDER BY v.id DESC LIMIT 100",
+    )
+    .await?;
+    let vente = generic_rows(
+        pool,
+        "SELECT s.id,s.nom,(SELECT COUNT(*) FROM visitecommande v WHERE v.session_vente_id=s.id) AS passages,\
+         (SELECT COUNT(DISTINCT v.visiteur) FROM visitecommande v WHERE v.session_vente_id=s.id) AS personnes,\
+         (SELECT COUNT(*) FROM commandeventedirecte c WHERE c.session_vente_id=s.id AND c.statut<>'annulee') AS commandes \
+         FROM sessionventedirecte s WHERE s.active=1 ORDER BY s.id DESC LIMIT 1",
+    )
+    .await?
+    .into_iter()
+    .next()
+    .unwrap_or(Value::Null);
+    let mut ctx = context(&session);
+    ctx.insert("resume".into(), resume_visites(pool).await?);
+    ctx.insert("jours".into(), Value::Array(jours));
+    ctx.insert("sources".into(), Value::Array(sources));
+    ctx.insert("appareils".into(), Value::Array(appareils));
+    ctx.insert("derniers".into(), Value::Array(derniers));
+    ctx.insert("vente".into(), vente);
+    render(&state, "vente_directe_visites.html", Value::Object(ctx))
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,7 +1331,51 @@ mod tests {
             .execute(&state.pool)
             .await
             .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0039_visite_commande.sql"))
+            .execute(&state.pool)
+            .await
+            .unwrap();
         state
+    }
+
+    fn navigateur(ip: &'static str, ua: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static(ip));
+        headers.insert("user-agent", HeaderValue::from_static(ua));
+        headers
+    }
+
+    #[tokio::test]
+    async fn passages_sur_la_page_de_commande_comptes() {
+        let state = vente().await;
+        ouvrir_vente(&state).await;
+        let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148 Safari/604.1";
+        let pc = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0 Safari/537.36";
+        let q = |v: &[(&str, &str)]| v.iter().map(|(k, x)| (k.to_string(), x.to_string())).collect::<HashMap<_, _>>();
+        // Client arrivé par le SMS, puis qui recharge : un seul passage.
+        let _ = commande_page(State(state.clone()), navigateur("1.2.3.4", iphone), Query(q(&[("v", "sms")]))).await.unwrap();
+        let _ = commande_page(State(state.clone()), navigateur("1.2.3.4", iphone), Query(q(&[("v", "sms")]))).await.unwrap();
+        // Retour après la commande : pas un nouveau passage.
+        let _ = commande_page(State(state.clone()), navigateur("5.6.7.8", pc), Query(q(&[("ok", "1")]))).await.unwrap();
+        // Un autre client sur ordinateur, par l'e-mail.
+        let _ = commande_page(State(state.clone()), navigateur("5.6.7.8", pc), Query(q(&[("v", "mail")]))).await.unwrap();
+        // Aperçu WhatsApp et robot : ignorés.
+        let _ = commande_page(State(state.clone()), navigateur("9.9.9.9", "WhatsApp/2.23.20.0"), Query(HashMap::new())).await.unwrap();
+        let _ = commande_page(State(state.clone()), navigateur("9.9.9.8", "Mozilla/5.0 (compatible; Googlebot/2.1)"), Query(HashMap::new())).await.unwrap();
+        let lignes: Vec<(String, String, Option<i64>)> =
+            sqlx::query_as("SELECT source,appareil,session_vente_id FROM visitecommande ORDER BY id").fetch_all(&state.pool).await.unwrap();
+        assert_eq!(lignes.len(), 2);
+        assert_eq!((lignes[0].0.as_str(), lignes[0].1.as_str()), ("SMS", "téléphone"));
+        assert_eq!((lignes[1].0.as_str(), lignes[1].1.as_str()), ("e-mail", "ordinateur"));
+        assert!(lignes.iter().all(|l| l.2.is_some()), "rattaché à la vente en cours");
+        let ip_gardee: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM visitecommande WHERE visiteur LIKE '%1.2.3.4%'").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(ip_gardee, 0, "l’adresse IP n’est pas gardée en clair");
+        let resume = resume_visites(&state.pool).await.unwrap();
+        assert_eq!(resume["aujourdhui"], 2);
+        assert_eq!(resume["personnes_semaine"], 2);
+        let page = visites_page(State(state.clone()), Extension(session())).await.unwrap().0;
+        assert!(page.contains("lien du SMS") && page.contains("lien de l’e-mail"));
+        assert!(page.contains("téléphone"));
     }
 
     fn headers_publics() -> HeaderMap {
@@ -1246,7 +1435,7 @@ mod tests {
         let limites: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM produitventedirecte WHERE quantite_disponible IS NOT NULL")
             .fetch_one(&state.pool).await.unwrap();
         assert_eq!(limites, 0);
-        let page = commande_page(State(state.clone()), Query(HashMap::new())).await.unwrap().0;
+        let page = commande_page(State(state.clone()), HeaderMap::new(), Query(HashMap::new())).await.unwrap().0;
         assert!(page.contains("Filet mignon"), "un produit à 0 doit être proposé avant l’inventaire");
 
         // Grosse commande acceptée sans limite.
@@ -1273,7 +1462,7 @@ mod tests {
         assert_eq!(location(&r), "/commande?err=stock-insuffisant");
         let r = commander(&state, &[("nom_client", "Bob"), ("telephone", "0611111111"), ("q_1", "5")]).await;
         assert!(location(&r).starts_with("/commande/confirmation/"));
-        let page = commande_page(State(state.clone()), Query(HashMap::new())).await.unwrap().0;
+        let page = commande_page(State(state.clone()), HeaderMap::new(), Query(HashMap::new())).await.unwrap().0;
         assert!(!page.contains("Filet mignon"), "un produit épuisé après inventaire n’est plus proposé");
 
         // Retour à « tout disponible ».
@@ -1562,7 +1751,7 @@ mod tests {
         assert!(admin.contains(&format!("name=\"nom_{vide}\"")));
 
         ouvrir_vente(&state).await;
-        let page = commande_page(State(state.clone()), Query(HashMap::new())).await.unwrap().0;
+        let page = commande_page(State(state.clone()), HeaderMap::new(), Query(HashMap::new())).await.unwrap().0;
         assert!(page.contains(&format!("name=\"opt_1_{vide}\"")) && page.contains("Mise sous vide"), "le client voit l’option");
 
         // 10 kg de côte échine à 12 €/kg avec la mise sous vide : 120 + 1 = 121 €.

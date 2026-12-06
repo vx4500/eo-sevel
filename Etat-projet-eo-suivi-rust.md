@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.106.0** — Annonce de vente directe : SMS seulement, sans renvoyer l’e-mail.
+Version actuelle : **2.107.0** — Visites de la page de commande de vente directe.
 
+
+Version Rust 2.107.0 : migrations/0039_visite_commande.sql (table visitecommande : vu_le, visiteur = empreinte sha256 IP+navigateur sur 16 caractères, source direct/e-mail/SMS, appareil, session_vente_id ; purge 400 jours). src/routes/vente_directe.rs — noter_visite appelée par GET /commande (robots, aperçus de liens, prefetch, ?ok/?err et rechargement < 30 min ignorés), resume_visites (accueil Vente directe, étape 3), page /vente-directe/visites (par jour sur 30 jours avec commandes, sources, appareils, 100 derniers passages). Liens des annonces marqués ?v=mail (e-mail) et ?v=sms (texte SMS proposé).
 
 Version Rust 2.106.0 : src/routes/vente_directe.rs — annonce : case « SMS seulement » (sms_seuls=1 avec sms=1 : aucun e-mail, nb_attendu non vérifié ; sms_seuls sans sms refusé) ; texte SMS proposé terminé par « Stop SMS : dites-le-nous. ». Cas d’usage : 06/12/2026, 21 e-mails partis, 44 SMS refusés par Brevo faute de crédits SMS.
 

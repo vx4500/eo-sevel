@@ -48,6 +48,7 @@
     <small>3 · Prévenir les clients</small>
     {% if vente.annonce_envoyee_le %}<b class="vd-ok">Annonce envoyée</b><p>Le {{ vente.annonce_envoyee_le|date_fr }}.</p>{% else %}<b>Pas encore annoncée</b><p>Envoyez un e-mail aux clients pour dire que les commandes sont ouvertes.</p>{% endif %}
     <a class="button{% if vente.annonce_envoyee_le %} ghost{% endif %}" href="/vente-directe/annonce">📧 Préparer l’annonce</a>
+    <p><a href="/vente-directe/visites">👀 Page de commande : {{ visites.aujourdhui }} passage{% if visites.aujourdhui != 1 %}s{% endif %} aujourd’hui, {{ visites.semaine }} en 7 jours</a></p>
   </div>
 </div>
 
