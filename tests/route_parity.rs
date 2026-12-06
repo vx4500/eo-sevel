@@ -153,6 +153,10 @@ fn la_version_224_gere_la_file_ia_et_la_capacite_de_verraterie() {
     assert!(routes.contains("Sortie maternité"));
     assert!(routes.contains("Retour IA"));
     assert!(template.contains("action=\"/truies/affecter-bande\""));
+    let truies = std::fs::read_to_string("templates/truies.html").unwrap();
+    assert!(truies.contains("<select name=\"bande_code\" required><option value=\"\">Choisir…</option>"));
+    assert!(truies.contains("<option value=\"aucune\">Retirer de la bande</option>"));
+    assert!(truies.contains("formnovalidate"));
     assert!(template.contains("Occupation actuelle"));
     assert!(template.contains("Places disponibles"));
     assert!(navigation.contains(">Inséminations<"));

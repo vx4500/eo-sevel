@@ -1627,6 +1627,17 @@ pub(crate) async fn bande_pour_ia(
     .await?)
 }
 
+/// Bande d'une truie pour un nouvel événement : celle de sa fiche, sinon
+/// celle de l'IA ou de l'écho du cycle en cours (depuis le dernier sevrage ou
+/// la dernière mise-bas). Sans ce repli, une truie sortie de sa bande par
+/// erreur faisait sa mise-bas « sans bande » (409556, 01/12/2026) et la
+/// portée n'apparaissait pas en maternité. `?1` = id de la truie.
+pub(crate) const SQL_BANDE_TRUIE: &str = "SELECT COALESCE(\
+ (SELECT b.id FROM truie t JOIN bande b ON b.code=t.bande_code WHERE t.id=?1 ORDER BY b.active DESC,b.id DESC LIMIT 1),\
+ (SELECT e.bande_id FROM evenement e WHERE e.truie_id=?1 AND e.type IN ('ia','echo','echographie') AND e.bande_id IS NOT NULL \
+  AND e.date>COALESCE((SELECT MAX(x.date) FROM evenement x WHERE x.truie_id=?1 AND x.type IN ('sevrage','mise_bas')),'0000-00-00') \
+  ORDER BY e.date DESC,e.id DESC LIMIT 1))";
+
 /// Quand une truie est affectée à une bande, ses IA, chaleurs et échos du
 /// cycle en cours restés sans bande y sont rattachés.
 pub(crate) async fn rattacher_cycle_a_la_bande(
@@ -2359,6 +2370,27 @@ mod sevrage_tests {
     use crate::config::Config;
     use minijinja::Environment;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn truie_sans_bande_garde_la_bande_de_son_ia() -> AppResult<()> {
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql")).execute(&pool).await?;
+        sqlx::raw_sql(
+            "INSERT INTO bande(id,code,active) VALUES(1,'B1.25',1),(2,'B1.47',1);\
+             INSERT INTO truie(id,num_travail,statut,rang,reformee,mere_cochette) VALUES(1,'409357','active',3,0,0);\
+             INSERT INTO evenement(type,date,truie_id,bande_id,suivi_actif) VALUES('mise_bas','2026-10-14',1,1,0),('sevrage','2026-11-11',1,1,0),('ia','2026-11-16',1,2,0);",
+        ).execute(&pool).await?;
+        let bande: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(SQL_BANDE_TRUIE).bind(1).fetch_optional(&pool).await?.flatten();
+        assert_eq!(bande, Some(2), "sans bande sur la fiche, l'IA du cycle donne la bande");
+        sqlx::query("UPDATE truie SET bande_code='B1.25' WHERE id=1").execute(&pool).await?;
+        let bande: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(SQL_BANDE_TRUIE).bind(1).fetch_optional(&pool).await?.flatten();
+        assert_eq!(bande, Some(1), "la bande de la fiche reste prioritaire");
+        // Après la mise-bas suivante, l'ancienne IA ne compte plus.
+        sqlx::raw_sql("UPDATE truie SET bande_code=NULL WHERE id=1; INSERT INTO evenement(type,date,truie_id,bande_id,suivi_actif) VALUES('mise_bas','2027-03-10',1,2,0);").execute(&pool).await?;
+        let bande: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(SQL_BANDE_TRUIE).bind(1).fetch_optional(&pool).await?.flatten();
+        assert_eq!(bande, None);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn api_truies_sevrage_and_estimate_return_expected_values() -> AppResult<()> {
@@ -4241,7 +4273,13 @@ async fn truies_affecter_bande(
     if ids.is_empty() {
         return Err(AppError::Invalid("Sélectionne au moins une truie".into()));
     }
-    let bande_code = form_text(&form, "bande_code");
+    // Retirer de la bande doit être un choix explicite (« aucune ») : un menu
+    // laissé vide retirait toutes les truies cochées de leur bande.
+    let bande_code = match form_text(&form, "bande_code").as_deref() {
+        None => return Err(AppError::Invalid("Choisissez une bande, ou « Retirer de la bande »".into())),
+        Some("aucune") => None,
+        Some(code) => Some(code.to_string()),
+    };
     if let Some(code) = bande_code.as_deref() {
         let exists: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM bande WHERE code=? AND active=1")
@@ -5071,8 +5109,8 @@ async fn evenement_ajouter(
     let mut band_id = form_i64(&form, "bande_id");
     if band_id.is_none() {
         if let Some(sow_id) = sow_id {
-            band_id = sqlx::query_scalar("SELECT b.id FROM truie t JOIN bande b ON b.code=t.bande_code WHERE t.id=? ORDER BY b.active DESC,b.id DESC LIMIT 1")
-                .bind(sow_id).fetch_optional(&state.pool).await?;
+            band_id = sqlx::query_scalar::<_, Option<i64>>(SQL_BANDE_TRUIE)
+                .bind(sow_id).fetch_optional(&state.pool).await?.flatten();
         }
     }
     let note = if kind == "chaleur" {
@@ -6114,7 +6152,7 @@ async fn truies_imprimer(
     verify_csrf(&session, &form)?;
     let ids = form_selected_ids(&form, "truie_");
     let rows = if ids.is_empty() {
-        let code = form_text(&form, "bande_code").ok_or_else(|| {
+        let code = form_text(&form, "bande_code").filter(|c| c != "aucune").ok_or_else(|| {
             AppError::Invalid("Cochez des truies ou sélectionnez une bande".into())
         })?;
         // Bande en cours : ses truies actuelles. Bande terminée (plus aucune

@@ -434,6 +434,52 @@ async fn destinataires_annonce(
         .collect())
 }
 
+/// Clients qui ont accepté les SMS (une fois par numéro), avec leur numéro
+/// au format international attendu par Brevo (33…). Numéro illisible : `None`.
+async fn destinataires_sms(pool: &SqlitePool) -> AppResult<Vec<(i64, String, String, Option<String>)>> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id,nom,trim(telephone) FROM clientventedirecte
+         WHERE newsletter_sms=1 AND trim(COALESCE(telephone,''))<>'' AND desinscrit_le IS NULL
+         ORDER BY nom COLLATE NOCASE,id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut seen = HashSet::new();
+    Ok(rows
+        .into_iter()
+        .map(|(id, nom, tel)| {
+            let inter = telephone_international(&tel);
+            (id, nom, tel, inter)
+        })
+        .filter(|(_, _, tel, inter)| seen.insert(inter.clone().unwrap_or_else(|| tel.clone())))
+        .collect())
+}
+
+/// « 06 12 34 56 78 », « +33 6… », « 0033 6… » → « 33612345678 ».
+pub(super) fn telephone_international(tel: &str) -> Option<String> {
+    let plus = tel.trim_start().starts_with('+');
+    let chiffres: String = tel.chars().filter(|c| c.is_ascii_digit()).collect();
+    let inter = if plus {
+        chiffres
+    } else if let Some(reste) = chiffres.strip_prefix("00") {
+        reste.to_string()
+    } else if chiffres.len() == 10 && chiffres.starts_with('0') {
+        format!("33{}", &chiffres[1..])
+    } else {
+        return None;
+    };
+    (inter.len() >= 10 && inter.len() <= 15 && !inter.starts_with('0')).then_some(inter)
+}
+
+fn texte_sms_defaut(nom_vente: &str, limite: Option<&str>, lien: &str) -> String {
+    let mut text = format!("Commandes de porc ouvertes : {nom_vente}.");
+    if let Some(d) = limite.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
+        text.push_str(&format!(" Jusqu’au {}.", d.format("%d/%m")));
+    }
+    text.push_str(&format!(" Commandez ici : {lien}"));
+    text
+}
+
 fn texte_annonce_defaut(nom_vente: &str, limite: Option<&str>, livraison: Option<&str>) -> String {
     let fr = |d: &str| {
         NaiveDate::parse_from_str(d, "%Y-%m-%d")
@@ -554,6 +600,27 @@ pub(super) async fn annonce_page(
     ctx.insert("essai".into(), json!(query.get("essai")));
     ctx.insert("texte_enregistre".into(), json!(texte_enregistre));
     ctx.insert("flash_annonce".into(), json!(query.get("fait")));
+    let sms = destinataires_sms(&state.pool).await?;
+    let sms_pret = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM reglagecommunicationventedirecte WHERE id=1 AND trim(COALESCE(sms_sender,''))<>''",
+    )
+    .fetch_one(&state.pool)
+    .await?
+        > 0;
+    ctx.insert(
+        "destinataires_sms".into(),
+        json!(sms.iter().map(|(_, nom, tel, inter)| json!({"nom":nom,"telephone":tel,"valide":inter.is_some()})).collect::<Vec<_>>()),
+    );
+    ctx.insert("sms_pret".into(), json!(sms_pret));
+    ctx.insert(
+        "texte_sms".into(),
+        json!(match (&active, &lien) {
+            (Some((_, nom, limite, ..)), Some(l)) => texte_sms_defaut(nom, limite.as_deref(), l),
+            _ => String::new(),
+        }),
+    );
+    ctx.insert("sms_envoyes".into(), json!(query.get("sms_envoyes")));
+    ctx.insert("sms_echecs".into(), json!(query.get("sms_echecs")));
     ctx.insert("ajoutees".into(), json!(query.get("ajoutees")));
     render(&state, "vente_directe_annonce.html", Value::Object(ctx))
 }
@@ -783,7 +850,24 @@ pub(super) async fn annonce_envoyer(
             "La liste des destinataires a changé : rechargez la page et vérifiez avant d’envoyer.".into(),
         ));
     }
-    if destinataires.is_empty() {
+    // SMS en plus de l'e-mail : case cochée, texte, et liste identique à
+    // celle vue à l'écran.
+    let avec_sms = form.get("sms").map(String::as_str) == Some("1");
+    let sms = if avec_sms { destinataires_sms(&state.pool).await? } else { Vec::new() };
+    let texte_sms = if avec_sms {
+        let texte = form_text(&form, "texte_sms")
+            .filter(|v| v.chars().count() <= 480)
+            .ok_or_else(|| AppError::Invalid("Texte du SMS obligatoire (480 caractères maximum).".into()))?;
+        if form_i64(&form, "nb_sms_attendu") != Some(sms.len() as i64) {
+            return Err(AppError::Invalid(
+                "La liste des SMS a changé : rechargez la page et vérifiez avant d’envoyer.".into(),
+            ));
+        }
+        texte
+    } else {
+        String::new()
+    };
+    if destinataires.is_empty() && sms.is_empty() {
         return Err(AppError::Invalid("Aucun destinataire.".into()));
     }
     let settings = parity::comm_settings(&state.pool).await?;
@@ -817,6 +901,19 @@ pub(super) async fn annonce_envoyer(
             echecs += 1;
         }
     }
+    let (mut sms_envoyes, mut sms_echecs) = (0, 0);
+    for (client_id, nom, tel, inter) in sms {
+        let result = match inter {
+            Some(numero) => parity::brevo_send(&settings, "sms", &numero, &nom, "", &texte_sms).await,
+            None => Err(format!("Numéro de téléphone illisible : {tel}")),
+        };
+        parity::log_message(&state.pool, Some(client_id), "sms", "annonce_ouverture", &tel, &texte_sms, &result).await?;
+        if result.is_ok() {
+            sms_envoyes += 1;
+        } else {
+            sms_echecs += 1;
+        }
+    }
     sqlx::query("UPDATE sessionventedirecte SET annonce_envoyee_le=CURRENT_TIMESTAMP WHERE id=?")
         .bind(annonce.session_id)
         .execute(&state.pool)
@@ -826,11 +923,14 @@ pub(super) async fn annonce_envoyer(
         &session.nom,
         "annonce",
         "vente_directe",
-        &format!("{envoyes} envoyé(s), {echecs} échec(s)"),
+        &format!("{envoyes} e-mail(s) envoyé(s), {echecs} échec(s) ; {sms_envoyes} SMS envoyé(s), {sms_echecs} échec(s)"),
         "/vente-directe/annonce",
     )
     .await;
-    Ok(Redirect::to(&format!("/vente-directe/annonce?envoyes={envoyes}&echecs={echecs}")).into_response())
+    Ok(Redirect::to(&format!(
+        "/vente-directe/annonce?envoyes={envoyes}&echecs={echecs}&sms_envoyes={sms_envoyes}&sms_echecs={sms_echecs}"
+    ))
+    .into_response())
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,6 +1372,49 @@ mod tests {
         // Désinscription : le client ne reçoit plus rien.
         let _ = parity::desinscription(State(state.clone()), Path("t11".into())).await.unwrap();
         assert_eq!(destinataires_annonce(&state.pool, true).await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn numeros_mis_au_format_international() {
+        assert_eq!(telephone_international("06 12 34 56 78").as_deref(), Some("33612345678"));
+        assert_eq!(telephone_international("+33 6 12 34 56 78").as_deref(), Some("33612345678"));
+        assert_eq!(telephone_international("0033612345678").as_deref(), Some("33612345678"));
+        assert_eq!(telephone_international("06"), None);
+    }
+
+    #[tokio::test]
+    async fn annonce_part_aussi_par_sms_aux_clients_d_accord() {
+        let state = vente().await;
+        ouvrir_vente(&state).await;
+        sqlx::raw_sql(
+            "INSERT INTO clientventedirecte(id,nom,email,telephone,newsletter_email,newsletter_sms,token_desinscription) VALUES
+               (10,'Accord','accord@example.fr','06 11 22 33 44',1,1,'t10'),
+               (11,'SansSms','sanssms@example.fr','0655667788',1,0,'t11'),
+               (12,'Doublon',NULL,'+33 6 11 22 33 44',0,1,'t12');",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        let sms = destinataires_sms(&state.pool).await.unwrap();
+        assert_eq!(sms.len(), 1, "un seul numéro ayant accepté, doublon compris");
+        parity::vider_envois_de_test();
+        let base = [("sujet", "Commandes ouvertes"), ("message", "Bonjour"), ("nb_attendu", "2"), ("confirmer", "1"), ("sms", "1"), ("texte_sms", "Commandes ouvertes")];
+        // Liste SMS différente de celle affichée : rien ne part.
+        let mut faux = base.to_vec();
+        faux.push(("nb_sms_attendu", "3"));
+        assert!(annonce_envoyer(State(state.clone()), Extension(session()), headers_publics(), Form(form(&faux))).await.is_err());
+        assert!(parity::envois_de_test().is_empty());
+        let mut ok = base.to_vec();
+        ok.push(("nb_sms_attendu", "1"));
+        annonce_envoyer(State(state.clone()), Extension(session()), headers_publics(), Form(form(&ok))).await.unwrap();
+        let mut to: Vec<_> = parity::envois_de_test().iter().map(|e| e.0.clone()).collect();
+        to.sort();
+        assert_eq!(to, vec!["33611223344", "accord@example.fr", "sanssms@example.fr"]);
+        // Sans la case SMS : e-mails seulement.
+        parity::vider_envois_de_test();
+        let sans = [("sujet", "Rappel"), ("message", "Bonjour"), ("nb_attendu", "2"), ("confirmer", "1")];
+        annonce_envoyer(State(state.clone()), Extension(session()), headers_publics(), Form(form(&sans))).await.unwrap();
+        assert!(parity::envois_de_test().iter().all(|e| e.0.contains('@')));
     }
 
     #[tokio::test]

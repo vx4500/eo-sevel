@@ -10,12 +10,11 @@ fn require_admin(session: &SessionData) -> AppResult<()> {
 }
 
 async fn sow_band(pool: &SqlitePool, sow_id: i64) -> AppResult<Option<i64>> {
-    Ok(sqlx::query_scalar(
-        "SELECT b.id FROM truie t JOIN bande b ON b.code=t.bande_code WHERE t.id=? ORDER BY b.active DESC,b.id DESC LIMIT 1",
-    )
-    .bind(sow_id)
-    .fetch_optional(pool)
-    .await?)
+    Ok(sqlx::query_scalar::<_, Option<i64>>(super::SQL_BANDE_TRUIE)
+        .bind(sow_id)
+        .fetch_optional(pool)
+        .await?
+        .flatten())
 }
 
 fn required_date(form: &HashMap<String, String>) -> AppResult<String> {

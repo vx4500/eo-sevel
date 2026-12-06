@@ -3,6 +3,7 @@
 <h1>Prévenir les clients que les commandes sont ouvertes</h1>
 
 {% if envoyes is not none %}<div class="alert">✓ Annonce envoyée à {{ envoyes }} client{% if envoyes != '1' %}s{% endif %}{% if echecs and echecs != '0' %} — <b>{{ echecs }} échec{% if echecs != '1' %}s{% endif %}</b> (voir l’historique dans <a href="/vente-directe/communications">Communications</a>){% endif %}.</div>{% endif %}
+{% if sms_envoyes is not none and (sms_envoyes != '0' or sms_echecs != '0') %}<div class="alert">✓ SMS envoyé à {{ sms_envoyes }} client{% if sms_envoyes != '1' %}s{% endif %}{% if sms_echecs and sms_echecs != '0' %} — <b>{{ sms_echecs }} échec{% if sms_echecs != '1' %}s{% endif %}</b> (voir l’historique dans <a href="/vente-directe/communications">Communications</a>){% endif %}.</div>{% endif %}
 {% if flash_annonce == 'enregistre' %}<div class="alert">✓ Texte enregistré. Il sera repris la prochaine fois que vous ouvrirez cette page.</div>{% elif flash_annonce == 'reinitialise' %}<div class="alert">✓ Texte proposé remis.</div>{% elif flash_annonce == 'retire' %}<div class="alert">✓ Adresse retirée de la liste.</div>{% endif %}
 {% if ajoutees %}<div class="alert">✓ {{ ajoutees }} adresse{% if ajoutees != '1' %}s{% endif %} ajoutée{% if ajoutees != '1' %}s{% endif %} à la liste.</div>{% endif %}
 {% if essai %}<div class="alert">✓ E-mail d’essai envoyé à {{ expediteur }}. Vérifiez-le avant l’envoi aux clients.</div>{% endif %}
@@ -55,8 +56,16 @@
       <button type="submit" formaction="/vente-directe/annonce/essai" formnovalidate class="ghost" {% if not brevo_pret or not adresse %}disabled{% endif %}>M’envoyer un essai{% if expediteur %} ({{ expediteur }}){% endif %}</button>
     </div>
     <h2>3 · Envoyer</h2>
-    <label class="an-case"><input type="checkbox" name="confirmer" value="1" required> J’ai relu le message et je confirme l’envoi à {{ destinataires|length }} client{% if destinataires|length != 1 %}s{% endif %}</label>
-    <button type="submit" {% if not destinataires or not brevo_pret or not adresse %}disabled{% endif %}>📧 Envoyer l’annonce à {{ destinataires|length }} client{% if destinataires|length != 1 %}s{% endif %}</button>
+    <fieldset class="an-sms">
+      <label class="an-case"><input type="checkbox" name="sms" value="1" id="an-sms" {% if not destinataires_sms or not sms_pret %}disabled{% endif %} onchange="document.getElementById('an-sms-texte').hidden=!this.checked"> Envoyer aussi par SMS aux {{ destinataires_sms|length }} client{% if destinataires_sms|length != 1 %}s{% endif %} qui ont accepté les SMS</label>
+      <input type="hidden" name="nb_sms_attendu" value="{{ destinataires_sms|length }}">
+      {% if not sms_pret %}<small class="muted">Renseignez l’expéditeur SMS dans <a href="/vente-directe/communications">Communications</a> pour activer l’envoi par SMS.</small>
+      {% elif not destinataires_sms %}<small class="muted">Aucun client n’a accepté les SMS : cochez « SMS » sur leur fiche dans <a href="/vente-directe/communications">Communications</a>.</small>
+      {% else %}<small class="muted">{% for d in destinataires_sms %}{{ d.nom }} ({{ d.telephone }}{% if not d.valide %} — numéro illisible, ne partira pas{% endif %}){% if not loop.last %}, {% endif %}{% endfor %}. SMS payants chez Brevo.</small>{% endif %}
+      <label id="an-sms-texte" hidden>Texte du SMS <small class="muted">(160 caractères = 1 SMS ; au-delà, 2 ou 3 SMS facturés)</small><textarea name="texte_sms" rows="3" maxlength="480" oninput="this.nextElementSibling.textContent=this.value.length+' caractères'">{{ texte_sms }}</textarea><small class="muted">{{ texte_sms|length }} caractères</small></label>
+    </fieldset>
+    <label class="an-case"><input type="checkbox" name="confirmer" value="1" required> J’ai relu le message et je confirme l’envoi à {{ destinataires|length }} client{% if destinataires|length != 1 %}s{% endif %} (et par SMS si la case est cochée)</label>
+    <button type="submit" {% if (not destinataires and not destinataires_sms) or not brevo_pret or not adresse %}disabled{% endif %}>📧 Envoyer l’annonce à {{ destinataires|length }} client{% if destinataires|length != 1 %}s{% endif %}</button>
   </form>
 </section>
 </div>
@@ -71,6 +80,7 @@ label.an-case{display:flex;flex-direction:row;gap:10px;align-items:flex-start;fo
 .an-liste li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(127,127,127,.15)}
 .an-liste form{margin:0}.an-retirer{padding:2px 8px}
 .an-ajout{margin-top:10px}.an-ajout form{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.an-sms{border:1px solid rgba(127,127,127,.3);border-radius:10px;padding:10px;margin:0 0 12px;display:flex;flex-direction:column;gap:6px}
 .an-apercu{border:1px dashed rgba(127,127,127,.5);border-radius:10px;padding:14px;margin-top:10px;background:#fff;color:#222}
 </style>
 {% endblock %}
