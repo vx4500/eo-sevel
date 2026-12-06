@@ -476,7 +476,7 @@ fn texte_sms_defaut(nom_vente: &str, limite: Option<&str>, lien: &str) -> String
     if let Some(d) = limite.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
         text.push_str(&format!(" Jusqu’au {}.", d.format("%d/%m")));
     }
-    text.push_str(&format!(" Commandez ici : {lien}"));
+    text.push_str(&format!(" Commandez ici : {lien} Stop SMS : dites-le-nous."));
     text
 }
 
@@ -844,8 +844,15 @@ pub(super) async fn annonce_envoyer(
         ));
     }
     let anciens = form.get("anciens").map(String::as_str) == Some("1");
-    let destinataires = destinataires_annonce(&state.pool, anciens).await?;
-    if form_i64(&form, "nb_attendu") != Some(destinataires.len() as i64) {
+    // « SMS seulement » : l'e-mail est déjà parti, on ne le renvoie pas.
+    let sms_seuls = form.get("sms_seuls").map(String::as_str) == Some("1");
+    if sms_seuls && form.get("sms").map(String::as_str) != Some("1") {
+        return Err(AppError::Invalid(
+            "« SMS seulement » : cochez aussi « Envoyer par SMS ».".into(),
+        ));
+    }
+    let destinataires = if sms_seuls { Vec::new() } else { destinataires_annonce(&state.pool, anciens).await? };
+    if !sms_seuls && form_i64(&form, "nb_attendu") != Some(destinataires.len() as i64) {
         return Err(AppError::Invalid(
             "La liste des destinataires a changé : rechargez la page et vérifiez avant d’envoyer.".into(),
         ));
@@ -1415,6 +1422,20 @@ mod tests {
         let sans = [("sujet", "Rappel"), ("message", "Bonjour"), ("nb_attendu", "2"), ("confirmer", "1")];
         annonce_envoyer(State(state.clone()), Extension(session()), headers_publics(), Form(form(&sans))).await.unwrap();
         assert!(parity::envois_de_test().iter().all(|e| e.0.contains('@')));
+        // SMS seulement : aucun e-mail renvoyé.
+        parity::vider_envois_de_test();
+        let mut seuls = ok.clone();
+        seuls.push(("sms_seuls", "1"));
+        annonce_envoyer(State(state.clone()), Extension(session()), headers_publics(), Form(form(&seuls))).await.unwrap();
+        let to: Vec<_> = parity::envois_de_test().iter().map(|e| e.0.clone()).collect();
+        assert_eq!(to, vec!["33611223344"]);
+        // « SMS seulement » sans la case SMS : refusé, rien ne part.
+        parity::vider_envois_de_test();
+        let mut incoherent = sans.to_vec();
+        incoherent.push(("sms_seuls", "1"));
+        assert!(annonce_envoyer(State(state.clone()), Extension(session()), headers_publics(), Form(form(&incoherent))).await.is_err());
+        assert!(parity::envois_de_test().is_empty());
+        assert!(texte_sms_defaut("Vente", None, "https://x").contains("Stop SMS"));
     }
 
     #[tokio::test]

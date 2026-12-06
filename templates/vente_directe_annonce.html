@@ -43,7 +43,7 @@
 
 <section class="card">
   <h2>2 · Message</h2>
-  <form method="post" action="/vente-directe/annonce/envoyer" id="an-form" onsubmit="if(event.submitter && event.submitter.hasAttribute('formaction')) return true; return confirm('Envoyer maintenant cet e-mail à {{ destinataires|length }} client(s) ? Cet envoi est définitif.')">
+  <form method="post" action="/vente-directe/annonce/envoyer" id="an-form" onsubmit="if(event.submitter && event.submitter.hasAttribute('formaction')) return true; return confirm(document.getElementById('an-sms-seuls').checked ? 'Envoyer maintenant le SMS seulement, sans renvoyer l’e-mail ? Cet envoi est définitif.' : 'Envoyer maintenant cet e-mail à {{ destinataires|length }} client(s) ? Cet envoi est définitif.')">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <input type="hidden" name="anciens" value="{% if anciens %}1{% else %}0{% endif %}">
     <input type="hidden" name="nb_attendu" value="{{ destinataires|length }}">
@@ -57,8 +57,9 @@
     </div>
     <h2>3 · Envoyer</h2>
     <fieldset class="an-sms">
-      <label class="an-case"><input type="checkbox" name="sms" value="1" id="an-sms" {% if not destinataires_sms or not sms_pret %}disabled{% endif %} onchange="document.getElementById('an-sms-texte').hidden=!this.checked"> Envoyer aussi par SMS aux {{ destinataires_sms|length }} client{% if destinataires_sms|length != 1 %}s{% endif %} qui ont accepté les SMS</label>
+      <label class="an-case"><input type="checkbox" name="sms" value="1" id="an-sms" {% if not destinataires_sms or not sms_pret %}disabled{% endif %} onchange="document.getElementById('an-sms-texte').hidden=!this.checked;document.getElementById('an-sms-seuls-l').hidden=!this.checked;if(!this.checked)document.getElementById('an-sms-seuls').checked=false"> Envoyer aussi par SMS aux {{ destinataires_sms|length }} client{% if destinataires_sms|length != 1 %}s{% endif %} qui ont accepté les SMS</label>
       <input type="hidden" name="nb_sms_attendu" value="{{ destinataires_sms|length }}">
+      <label class="an-case" id="an-sms-seuls-l" hidden><input type="checkbox" name="sms_seuls" value="1" id="an-sms-seuls"> SMS seulement : ne pas renvoyer l’e-mail (utile si l’e-mail est déjà parti)</label>
       {% if not sms_pret %}<small class="muted">Renseignez l’expéditeur SMS dans <a href="/vente-directe/communications">Communications</a> pour activer l’envoi par SMS.</small>
       {% elif not destinataires_sms %}<small class="muted">Aucun client n’a accepté les SMS : cochez « SMS » sur leur fiche dans <a href="/vente-directe/communications">Communications</a>.</small>
       {% else %}<small class="muted">{% for d in destinataires_sms %}{{ d.nom }} ({{ d.telephone }}{% if not d.valide %} — numéro illisible, ne partira pas{% endif %}){% if not loop.last %}, {% endif %}{% endfor %}. SMS payants chez Brevo.</small>{% endif %}

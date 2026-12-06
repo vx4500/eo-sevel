@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.105.0** — Annonce de vente directe aussi par SMS ; truies gardées dans leur bande.
+Version actuelle : **2.106.0** — Annonce de vente directe : SMS seulement, sans renvoyer l’e-mail.
 
+
+Version Rust 2.106.0 : src/routes/vente_directe.rs — annonce : case « SMS seulement » (sms_seuls=1 avec sms=1 : aucun e-mail, nb_attendu non vérifié ; sms_seuls sans sms refusé) ; texte SMS proposé terminé par « Stop SMS : dites-le-nous. ». Cas d’usage : 06/12/2026, 21 e-mails partis, 44 SMS refusés par Brevo faute de crédits SMS.
 
 Version Rust 2.105.0 : src/routes/vente_directe.rs — annonce de l’ouverture des commandes : case « Envoyer aussi par SMS » (clients newsletter_sms=1, numéro mis au format 33…, une fois par numéro, nb_sms_attendu vérifié, envoi Brevo transactionalSMS, journal). src/routes/mod.rs — SQL_BANDE_TRUIE : bande de la fiche, sinon bande de l’IA/écho du cycle en cours (mise-bas, événements, parity::sow_band) ; page Truies : menu Bande « Choisir… » obligatoire, retrait explicite « aucune » (un menu laissé vide retirait les truies cochées de leur bande, 29 truies le 04/12/2026).
 
