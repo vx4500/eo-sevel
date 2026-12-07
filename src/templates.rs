@@ -49,6 +49,10 @@ pub fn build() -> anyhow::Result<Environment<'static>> {
         "feuille_mise_bas.html",
         include_str!("../templates/feuille_mise_bas.html"),
     )?;
+    env.add_template(
+        "fiches_suivi_mise_bas.html",
+        include_str!("../templates/fiches_suivi_mise_bas.html"),
+    )?;
     env.add_global("demo_portal", crate::demo_portal::enabled());
     env.add_global("demo_public", crate::demo_portal::public());
     env.add_template(

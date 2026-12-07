@@ -49,6 +49,7 @@ pub(crate) mod documents;
 mod factures;
 mod factures_csv;
 mod feuille_mise_bas;
+mod fiches_suivi;
 mod genetique_import;
 mod gte_periode;
 mod historique_truie;
@@ -340,6 +341,7 @@ pub fn router(state: AppState) -> Router {
         .route("/export/mise-bas/{id}", get(export_mise_bas))
         .route("/bande/{id}/fiche-mise-bas", get(fiche_mise_bas))
         .route("/bande/{id}/feuille-mise-bas", get(feuille_mise_bas::page))
+        .route("/bande/{id}/fiches-suivi-mise-bas", get(fiches_suivi::page))
         .route("/maternite", get(maternite))
         .route(
             "/maternite/bande/{band_id}/adoption",

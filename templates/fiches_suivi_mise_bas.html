@@ -1,0 +1,58 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Fiches de suivi mise-bas · {{ bande.code }} · EO_Sevel</title>
+<style>
+*{box-sizing:border-box}body{font-family:'DejaVu Sans',Arial,sans-serif;color:#1d2a22;background:#e9eeeb;margin:0;font-size:10px}
+.controls{max-width:900px;margin:16px auto;padding:14px;background:#fff;border-radius:8px;font-size:14px}.controls a,.controls button{display:inline-block;margin:4px 8px 4px 0;padding:9px 12px;font:inherit}.controls button{cursor:pointer;background:#173f32;color:#fff;border:0;border-radius:5px}
+.page{width:210mm;min-height:297mm;margin:10px auto;background:#fff;padding:8mm 9mm;position:relative}
+.top{background:#2f5d3a;color:#fff;border-radius:8px;padding:6px 12px;display:flex;justify-content:space-between;align-items:center}.top h1{font-size:26px;margin:0;line-height:1.05}.top small{opacity:.85}.top .d{text-align:right;font-size:10.5px}
+.tus{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:5px 0}.tu{border:1px solid #d6ddd7;border-radius:6px;padding:3px 7px}.tu small{display:block;color:#5d6b60;font-size:8px;text-transform:uppercase}.tu b{font-size:16px}.tu span{font-size:8px;color:#777;margin-left:5px}
+.vert{border-left:5px solid #3b8f4c}.rouge{border-left:5px solid #c0392b}
+h2{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;border-bottom:1.5px solid #2f5d3a;color:#2f5d3a;margin:6px 0 3px;padding-bottom:1px}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.graphe{position:relative;height:62px;display:flex;gap:10px;align-items:flex-end;border-bottom:1px solid #999;margin-top:10px}.graphe .p{flex:1;display:flex;gap:2px;align-items:flex-end;height:100%;justify-content:center}
+.graphe .b{width:14px;position:relative}.graphe .b i{position:absolute;top:-11px;left:-3px;right:-3px;text-align:center;font-style:normal;font-size:8px;font-weight:bold}
+.nt{background:#b8d0bd}.nv{background:#2f5d3a}.sv{background:#c98b2e}.moy{position:absolute;left:0;right:0;border-top:1px dashed #b03a2e}
+.etq{display:flex;gap:10px;font-size:7.5px;color:#555}.etq span{flex:1;text-align:center}.leg{font-size:7.5px;color:#555}
+.pt{font-size:9px;line-height:1.45}
+.bxs{display:grid;gap:4px}.bx{border:1.3px solid #333;border-radius:4px;height:34px;padding:1px 5px}.bx small{font-size:7.5px;text-transform:uppercase;font-weight:bold}
+.ck{display:inline-block;margin-right:7px;white-space:nowrap}.ck:before{content:'';display:inline-block;width:9px;height:9px;border:1.2px solid #333;margin-right:3px;vertical-align:-1px;border-radius:2px}
+.ligne{margin:3px 0;font-size:9px}.ligne u{display:inline-block;border-bottom:1px solid #333;min-width:160px;text-decoration:none}
+table{border-collapse:collapse;width:100%}.lg td,.lg th{border:1px solid #888;height:19px;font-size:8.5px;padding:1px 3px;text-align:left}.lg th{background:#eef3ef;font-weight:bold}
+.pied{position:absolute;bottom:5mm;left:9mm;right:9mm;font-size:7.5px;color:#888;display:flex;justify-content:space-between}
+@page{size:A4;margin:0}
+@media print{body{background:#fff}.controls{display:none!important}.page{margin:0;break-after:page;page-break-after:always;height:297mm;overflow:hidden}.page:last-child{break-after:auto;page-break-after:auto}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style></head><body>
+<div class="controls"><strong>Bande {{ bande.code }} · {{ fiches|length }} truie(s)</strong><p>Une page A4 par truie, à imprimer avant les mises-bas et à remplir au stylo. Impression à 100 %, sans en-têtes ni pieds de page du navigateur.</p><button onclick="window.print()">Imprimer les fiches</button><a href="/bande/{{ bande.id }}">Retour à la bande</a>{% if not fiches %}<p>Aucune truie dans cette bande.</p>{% endif %}</div>
+{% for t in fiches %}
+<div class="page">
+<div class="top"><div><small>Suivi de mise-bas · bande {{ t.bande_code or bande.code }}</small><h1>{{ t.num_travail }}</h1><small>{{ t.num_national or '' }} · portée n° {{ t.portee_a_venir }}{% if t.salle %} · {{ t.salle }}{% if t.case_nom %} case {{ t.case_nom }}{% endif %}{% endif %}</small></div>
+<div class="d"><b style="font-size:14px">{{ t.situation.etat }}</b>{% if t.situation.detail %} — {{ t.situation.detail }}{% endif %}{% for d in t.situation.dates %}<br><b>{{ d.nom }}</b> : {{ d.date|date_fr }}{% endfor %}</div></div>
+<div class="tus">{% for u in t.tuiles %}<div class="tu {{ u.couleur }}"><small>{{ u.nom }}</small><b>{{ u.truie if u.truie is not none else '—' }}</b><span>élevage {{ u.elevage if u.elevage is not none else '—' }}</span></div>{% endfor %}</div>
+<div class="g2"><div><h2>Portées précédentes</h2>
+{% if t.barres %}<div class="graphe">{% if t.h_moyenne %}<div class="moy" style="bottom:{{ t.h_moyenne }}%"></div>{% endif %}{% for b in t.barres %}<div class="p">{% if b.nt is not none %}<div class="b nt" style="height:{{ b.h_nt }}%"><i>{{ b.nt }}</i></div>{% endif %}{% if b.nv is not none %}<div class="b nv" style="height:{{ b.h_nv }}%"><i>{{ b.nv }}</i></div>{% endif %}{% if b.sevres is not none %}<div class="b sv" style="height:{{ b.h_sevres }}%"><i>{{ b.sevres }}</i></div>{% endif %}</div>{% endfor %}</div>
+<div class="etq">{% for b in t.barres %}<span>P{{ b.rang }} · {{ b.date|date_fr }}</span>{% endfor %}</div>
+<div class="leg">■ nés totaux <span style="color:#2f5d3a">■</span> nés vivants <span style="color:#c98b2e">■</span> sevrés · pointillé : nés vivants moyens de l’élevage ({{ elevage.nv }})</div>
+{% else %}<p class="pt">Première mise-bas : pas de portée précédente.</p>{% endif %}</div>
+<div><h2>Origine et santé</h2><div class="pt">Née le <b>{{ t.date_naissance|date_fr if t.date_naissance else '—' }}</b>{% if t.age %} ({{ t.age }}){% endif %} · {{ t.race or '—' }}<br>Père {{ t.pere_national or '—' }} · Mère {{ t.mere_national or '—' }}<br>Puce {{ t.rfid or '—' }}<br>Lard dorsal : {% for m in t.eld %}{{ m.date|date_fr }} <b>{{ m.eld }}</b>{% if not loop.last %} · {% endif %}{% else %}—{% endfor %}<br>Traitements : {% for x in t.traitements %}{{ x.date|date_fr }} {{ x.produit or '' }}{% if not loop.last %} · {% endif %}{% else %}aucun{% endfor %}<br>Dernière portée : {% if t.derniere %}NT {{ t.derniere.nt if t.derniere.nt is not none else '—' }} · NV {{ t.derniere.nv if t.derniere.nv is not none else '—' }} · sevrés {{ t.derniere.sevres if t.derniere.sevres is not none else '—' }}{% if t.derniere.ad %} · adoptés +{{ t.derniere.ad }}{% endif %}{% if t.derniere.re %} · retirés −{{ t.derniere.re }}{% endif %}{% else %}—{% endif %}</div></div></div>
+<h2>Entrée en maternité</h2>
+<div class="bxs" style="grid-template-columns:1fr 1.3fr 1fr 1fr"><div class="bx"><small>Date</small></div><div class="bx"><small>Salle · case</small></div><div class="bx"><small>Lard dorsal (mm)</small></div><div class="bx"><small>Poids (kg)</small></div></div>
+<div class="ligne">État : <span class="ck">maigre</span><span class="ck">correct</span><span class="ck">grasse</span> &nbsp; Vaccin / traitement : <u></u></div>
+<h2>Mise-bas</h2>
+<div class="bxs" style="grid-template-columns:repeat(4,1fr)"><div class="bx"><small>Date</small></div><div class="bx"><small>Heure début</small></div><div class="bx"><small>Heure fin</small></div><div class="bx"><small>Durée</small></div></div>
+<div class="ligne">Induction : <span class="ck">non</span><span class="ck">oui</span> &nbsp; Aide / fouille : <span class="ck">non</span><span class="ck">oui</span> &nbsp; Délivrance complète : <span class="ck">oui</span><span class="ck">non</span> &nbsp; Ocytocine : <span class="ck">non</span><span class="ck">oui</span></div>
+<div class="bxs" style="grid-template-columns:repeat(8,1fr)"><div class="bx"><small>Nés totaux</small></div><div class="bx"><small>Nés vivants</small></div><div class="bx"><small>Mort-nés</small></div><div class="bx"><small>Momifiés</small></div><div class="bx"><small>Chétifs</small></div><div class="bx"><small>Écartés</small></div><div class="bx"><small>Poids portée</small></div><div class="bx"><small>Tétines</small></div></div>
+<div class="g2">
+<div><h2>Adoptions</h2><table class="lg"><thead><tr><th style="width:20%">Date</th><th style="width:13%">+</th><th style="width:13%">−</th><th>Truie d’origine / de destination</th></tr></thead><tbody>{% for i in range(4) %}<tr><td></td><td></td><td></td><td></td></tr>{% endfor %}</tbody></table></div>
+<div><h2>La truie après la mise-bas</h2><table class="lg"><thead><tr><th style="width:8%"></th><th style="width:16%">T °C</th><th>Appétit</th><th style="width:30%">Traitement</th></tr></thead><tbody>{% for j in ['J1','J2','J3'] %}<tr><th>{{ j }}</th><td></td><td><span class="ck">bon</span><span class="ck">moyen</span><span class="ck">nul</span></td><td></td></tr>{% endfor %}</tbody></table></div>
+</div>
+<div class="g2">
+<div><h2>Soins des porcelets</h2><table class="lg"><thead><tr><th style="width:36%">Soin</th><th style="width:22%">Date</th><th style="width:12%">Nb</th><th>Remarque</th></tr></thead><tbody>{% for s in ['Fer','Queues','Dents','Castration','Vaccin','Anticoccidien'] %}<tr><td><b>{{ s }}</b></td><td></td><td></td><td></td></tr>{% endfor %}</tbody></table></div>
+<div><h2>Sevrage</h2><div class="bxs" style="grid-template-columns:1fr 1fr"><div class="bx"><small>Date</small></div><div class="bx"><small>Nb sevrés</small></div><div class="bx"><small>Poids total (kg)</small></div><div class="bx"><small>Lard dorsal truie</small></div></div>
+<div class="ligne">Truie : <span class="ck">à garder</span><span class="ck">à réformer</span> Motif : <u style="min-width:90px"></u></div>
+<div class="ligne">Truie vers : <u style="min-width:200px"></u></div></div>
+</div>
+<h2>Pertes de porcelets (J0 à J28)</h2>
+<table class="lg"><thead><tr><th style="width:12%">Date</th><th style="width:7%">Jour</th><th style="width:7%">Nb</th><th style="width:10%">Écrasé</th><th style="width:10%">Chétif</th><th style="width:10%">Diarrhée</th><th style="width:10%">Autre</th><th>Remarque · traitement</th></tr></thead><tbody>{% for i in range(13) %}<tr><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>{% endfor %}</tbody></table>
+<div class="pied"><span>EO_Sevel · fiche de suivi de mise-bas · truie {{ t.num_travail }}</span><span>édité le {{ today|date_fr }}</span></div>
+</div>
+{% endfor %}
+</body></html>

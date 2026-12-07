@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.107.0** — Visites de la page de commande de vente directe.
+Version actuelle : **2.108.0** — Fiches de suivi de mise-bas par truie, imprimées depuis la bande.
 
+
+Version Rust 2.108.0 : src/routes/fiches_suivi.rs + templates/fiches_suivi_mise_bas.html — GET /bande/{id}/fiches-suivi-mise-bas (interdit au rôle engraisseur) : une page A4 par truie non réformée de la bande (bande_code ou événements de la bande). Pré-rempli : situation (série d'IA après la dernière mise-bas/sevrage, écho, entrée maternité IA+110, mise-bas prévue IA+115), moyennes NT/NV/MN/sevrés comparées à l'élevage, barres des portées précédentes, origine, 4 derniers lard dorsal, 3 derniers traitements. Cases à remplir : entrée maternité, mise-bas, adoptions, truie J1-J3, soins porcelets, sevrage, pertes J0-J28. Liens sur la page Bande (menu Actions) et la page Maternité.
 
 Version Rust 2.107.0 : migrations/0039_visite_commande.sql (table visitecommande : vu_le, visiteur = empreinte sha256 IP+navigateur sur 16 caractères, source direct/e-mail/SMS, appareil, session_vente_id ; purge 400 jours). src/routes/vente_directe.rs — noter_visite appelée par GET /commande (robots, aperçus de liens, prefetch, ?ok/?err et rechargement < 30 min ignorés), resume_visites (accueil Vente directe, étape 3), page /vente-directe/visites (par jour sur 30 jours avec commandes, sources, appareils, 100 derniers passages). Liens des annonces marqués ?v=mail (e-mail) et ?v=sms (texte SMS proposé).
 
