@@ -555,8 +555,9 @@ pub(super) async fn supprimer(
 // pas de détecteur lisible : une image de son flux est analysée toutes les
 // 5 s. Les caméras sont traitées l'une après l'autre, jamais en parallèle.
 // Une photo est gardée quand une personne est vue, ou un véhicule ou un
-// animal qui n'était pas déjà là à l'analyse précédente (un camion garé ne
-// fait qu'une photo, à son arrivée) ; au plus une toutes les 30 s par
+// animal qui n'était pas déjà là dans les 10 dernières minutes (un camion
+// garé ne fait qu'une photo, à son arrivée, même si la nuit le détecteur le
+// perd une analyse sur deux) ; au plus une toutes les 30 s par
 // caméra, pendant 30 jours. Le SMS ne part que pour une personne.
 
 /// Analyse au plus toutes les 2 s pendant un mouvement (Reolink).
@@ -570,6 +571,9 @@ const PAUSE_SMS: StdDuration = StdDuration::from_secs(600);
 /// Au-delà de ce recouvrement, un véhicule ou un animal est « le même,
 /// toujours au même endroit » que celui de l'analyse précédente.
 const MEME_PLACE: f32 = 0.6;
+/// Un véhicule ou un animal plus revu à sa place depuis ce délai est oublié :
+/// s'il revient, il refait une photo.
+const OUBLI_DEJA_LA: StdDuration = StdDuration::from_secs(600);
 /// Durée de conservation des photos.
 const JOURS_GARDES: i64 = 30;
 /// Les photos gardées sont réduites à cette largeur.
@@ -720,8 +724,8 @@ struct Suivi {
     derniere_photo: Option<Instant>,
     dernier_sms: Option<Instant>,
     en_panne: bool,
-    /// Véhicules et animaux vus à la dernière analyse retenue.
-    deja_la: Vec<crate::detection::Boite>,
+    /// Véhicules et animaux vus récemment, avec l'heure où ils ont été revus.
+    deja_la: Vec<(crate::detection::Boite, Instant)>,
 }
 
 impl Suivi {
@@ -766,12 +770,24 @@ async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
 
 /// Ce qui mérite une photo : les personnes, et les véhicules ou animaux qui
 /// n'étaient pas à la même place à l'analyse précédente.
-fn nouveautes(objets: &[crate::detection::Boite], deja_la: &[crate::detection::Boite]) -> bool {
+fn nouveautes(objets: &[crate::detection::Boite], deja_la: &[(crate::detection::Boite, Instant)]) -> bool {
     use crate::detection::{recouvrement, Genre};
     objets.iter().any(|o| {
         o.genre == Genre::Personne
-            || !deja_la.iter().any(|d| d.genre == o.genre && recouvrement(d, o) > MEME_PLACE)
+            || !deja_la.iter().any(|(d, _)| d.genre == o.genre && recouvrement(d, o) > MEME_PLACE)
     })
+}
+
+/// Note les véhicules et animaux de cette analyse comme « déjà là » et oublie
+/// ceux qui n'ont pas été revus depuis OUBLI_DEJA_LA. Un camion garé que le
+/// détecteur perd sur une image (la nuit) reste donc connu.
+fn retenir(deja_la: &mut Vec<(crate::detection::Boite, Instant)>, objets: &[crate::detection::Boite], maintenant: Instant) {
+    use crate::detection::{recouvrement, Genre};
+    for o in objets.iter().filter(|o| o.genre != Genre::Personne) {
+        deja_la.retain(|(d, _)| !(d.genre == o.genre && recouvrement(d, o) > MEME_PLACE));
+        deja_la.push((*o, maintenant));
+    }
+    deja_la.retain(|(_, vu)| maintenant.saturating_duration_since(*vu) < OUBLI_DEJA_LA);
 }
 
 /// Boucle de détection, lancée au démarrage du serveur.
@@ -875,11 +891,11 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
         // Ce qui est nouveau pendant la pause reste « nouveau » jusqu'à la
         // prochaine photo ; sinon on note ce qui est en place.
         if !a_garder {
-            suivi.deja_la = objets.iter().filter(|o| o.genre != crate::detection::Genre::Personne).copied().collect();
+            retenir(&mut suivi.deja_la, &objets, Instant::now());
         }
         return Ok(());
     }
-    suivi.deja_la = objets.iter().filter(|o| o.genre != crate::detection::Genre::Personne).copied().collect();
+    retenir(&mut suivi.deja_la, &objets, Instant::now());
     suivi.derniere_photo = Some(Instant::now());
     let maintenant = Local::now();
     enregistrer_passage(pool, dossier, suivi.camera.id, &maintenant, jpeg, &objets).await?;
@@ -1442,11 +1458,24 @@ mod tests {
         let camion = Boite { x: 0.5, y: 0.4, l: 0.3, h: 0.3, score: 0.9, genre: Genre::Vehicule, nom: "camion" };
         let bouge = Boite { x: 0.1, ..camion };
         let personne = Boite { genre: Genre::Personne, nom: "personne", ..camion };
-        assert!(nouveautes(&[camion], &[]), "arrivée du camion");
-        assert!(!nouveautes(&[camion], &[camion]), "toujours garé au même endroit");
-        assert!(nouveautes(&[bouge], &[camion]), "il a bougé");
-        assert!(nouveautes(&[camion, personne], &[camion]), "une personne compte toujours");
-        assert!(!nouveautes(&[], &[camion]));
+        let t0 = Instant::now();
+        let mut deja_la = Vec::new();
+        assert!(nouveautes(&[camion], &deja_la), "arrivée du camion");
+        retenir(&mut deja_la, &[camion], t0);
+        assert!(!nouveautes(&[camion], &deja_la), "toujours garé au même endroit");
+        assert!(nouveautes(&[bouge], &deja_la), "il a bougé");
+        assert!(nouveautes(&[camion, personne], &deja_la), "une personne compte toujours");
+        assert!(!nouveautes(&[], &deja_la));
+        // La nuit, le détecteur perd le camion sur une image puis le retrouve :
+        // pas de nouvelle photo.
+        retenir(&mut deja_la, &[], t0 + StdDuration::from_secs(60));
+        assert!(!nouveautes(&[camion], &deja_la), "camion perdu une fois, toujours connu");
+        retenir(&mut deja_la, &[camion], t0 + StdDuration::from_secs(120));
+        assert_eq!(deja_la.len(), 1, "pas de doublon");
+        // Plus revu pendant 10 minutes : oublié, son retour refait une photo.
+        retenir(&mut deja_la, &[], t0 + StdDuration::from_secs(120) + OUBLI_DEJA_LA);
+        assert!(deja_la.is_empty());
+        assert!(nouveautes(&[camion], &deja_la), "retour après 10 min");
         let (_, resume) = boites_et_resume(Some(r#"[{"x":0,"y":0,"l":0.1,"h":0.1},{"x":0.5,"y":0,"l":0.1,"h":0.1}]"#));
         assert_eq!(resume, "2 personnes", "anciens passages sans genre");
     }

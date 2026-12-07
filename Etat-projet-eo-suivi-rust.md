@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.0** — Fiches de suivi de mise-bas par truie, imprimées depuis la bande.
+Version actuelle : **2.108.1** — Caméras : véhicule garé photographié une seule fois, même la nuit ; fiche de mise-bas « Déclenchée plus tôt ».
 
+
+Version Rust 2.108.1 : src/routes/cameras.rs — Suivi.deja_la garde (Boite, Instant) ; retenir() met à jour les véhicules/animaux revus et oublie ceux non revus depuis OUBLI_DEJA_LA (10 min). Corrige les photos répétées d'un fourgon garé la nuit (score autour du seuil 0,5, perdu une analyse sur deux). templates/fiches_suivi_mise_bas.html : « Induction » devient « Déclenchée plus tôt ».
 
 Version Rust 2.108.0 : src/routes/fiches_suivi.rs + templates/fiches_suivi_mise_bas.html — GET /bande/{id}/fiches-suivi-mise-bas (interdit au rôle engraisseur) : une page A4 par truie non réformée de la bande (bande_code ou événements de la bande). Pré-rempli : situation (série d'IA après la dernière mise-bas/sevrage, écho, entrée maternité IA+110, mise-bas prévue IA+115), moyennes NT/NV/MN/sevrés comparées à l'élevage, barres des portées précédentes, origine, 4 derniers lard dorsal, 3 derniers traitements. Cases à remplir : entrée maternité, mise-bas, adoptions, truie J1-J3, soins porcelets, sevrage, pertes J0-J28. Liens sur la page Bande (menu Actions) et la page Maternité.
 
