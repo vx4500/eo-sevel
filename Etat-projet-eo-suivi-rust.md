@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.2** — Caméras extérieures : la nuit, les taches collées à l'objectif ne passent plus pour des personnes ou des voitures.
+Version actuelle : **2.108.3** — Alerte « nettoyer l'objectif » (toile d'araignée) ; bons d'apport oubliés reliés aux porcs du quai.
 
+
+Version Rust 2.108.3 : routes/cameras.rs — Suivi.reflets : 3 taches retirées la nuit (sans_reflets_de_nuit) en 2 h sur une caméra véhicules → demander_nettoyage() crée la tâche « Nettoyer l’objectif de la caméra … (n° …) » type « Caméra » (une seule ouverte) ; farm_alerts affiche « Objectif de caméra à nettoyer » tant qu'elle est ouverte. routes/mod.rs — relier_bons_oublies_au_quai(), appelée au démarrage (db.rs, après les tables du quai) : bon d'apport sans aucun mouvement (ni transfert, ni quai_affectation, ni quai_sortie), non réforme, dont la bande a des porcs sur le quai dans les 10 jours avant le bon → synchronise_sortie_abattoir. Cause : apport 226121287812 du 25/11 importé le 02/12 comme réformes, remis en charcutiers par corriger_reformes_charcutiers (2.94.1) sans resynchroniser ; 35 porcs B3.14 et 27 porcs B1.05 restaient sur le quai.
 
 Version Rust 2.108.2 : src/detection.rs — objets_et_nuit() (objets + image de nuit), image_de_nuit() (écart moyen des couleurs < 6/255), sans_reflets_de_nuit() retire la nuit les objets dont le haut touche le bord haut (y < 0,02). Appliqué dans cameras::surveiller aux caméras qui surveillent les véhicules (extérieures). Vérifié sur toutes les photos passées des caméras 4 et 5 : retire les 8 fausses du 08/12 (toile/insecte éclairé par l'infrarouge sur hangar-1), aucune vraie.
 

@@ -1848,6 +1848,17 @@ async fn farm_alerts(pool: &SqlitePool) -> AppResult<Value> {
         "/taches",
         "urgent",
     );
+    let objectifs_sales: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tache WHERE fait=0 AND type=?")
+        .bind(cameras::TYPE_TACHE_OBJECTIF)
+        .fetch_one(pool)
+        .await?;
+    push_farm_alert(
+        &mut alerts,
+        objectifs_sales,
+        "Objectif de caméra à nettoyer (toile d’araignée)",
+        "/taches",
+        "attention",
+    );
     let farrowing_follow_up: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM evenement WHERE type='mise_bas' AND (suivi_actif=1 OR delivrance_ok=0) AND NOT EXISTS(SELECT 1 FROM truie t WHERE t.id=evenement.truie_id AND t.reformee=1)",
     )
@@ -8742,6 +8753,37 @@ mod transfert_maternite_tests {
         Ok(())
     }
 
+    /// Bon d'apport enregistré sans lien avec le quai (lu d'abord comme
+    /// réformes) : au démarrage il reprend les porcs du quai de sa bande,
+    /// sans rien retirer des cases, et une seconde fois rien ne change.
+    #[tokio::test]
+    async fn bon_oublie_reprend_les_porcs_du_quai() -> anyhow::Result<()> {
+        let (state, _maternity_pen, dest_pen) = test_state().await?;
+        sqlx::raw_sql(include_str!("../../migrations/0002_ventelot.sql")).execute(&state.pool).await?;
+        let band: i64 = sqlx::query_scalar("SELECT id FROM bande ORDER BY id LIMIT 1").fetch_one(&state.pool).await?;
+        sqlx::query("INSERT INTO transfert(date,espece,bande_id,case_dest_id,nombre) VALUES('2026-11-01','porc',?,?,50)")
+            .bind(band).bind(dest_pen).execute(&state.pool).await?;
+        let avant = case_pig_count(&state.pool, dest_pen).await?;
+        let sortie = sqlx::query("INSERT INTO transfert(date,espece,bande_id,case_source_id,nombre,note) VALUES('2026-11-25','porc',?,?,35,'Quai — départ abattoir')")
+            .bind(band).bind(dest_pen).execute(&state.pool).await?.last_insert_rowid();
+        sqlx::query("INSERT INTO quai_porc(transfert_id,bande_id,case_id,date,nombre) VALUES(?,?,?,'2026-11-25',35)")
+            .bind(sortie).bind(band).bind(dest_pen).execute(&state.pool).await?;
+        let lots = r#"[{"bon":"26711","nb_porcs":35,"muscle_lot":62.5,"reforme":false}]"#;
+        sqlx::query("INSERT INTO venteapport(id,date,num_apport,bande_id,nb_porcs,montant_ht,lots_json) VALUES(9,'2026-11-25','AP',?,35,4785.29,?)")
+            .bind(band).bind(lots).execute(&state.pool).await?;
+        // Un bon de réformes et un bon d'une autre période restent à l'écart.
+        sqlx::query("INSERT INTO venteapport(id,date,num_apport,bande_id,nb_porcs,lots_json) VALUES(10,'2026-11-25','REF',?,3,'[{\"reforme\":true}]'),(11,'2026-12-20','TARD',?,5,NULL)")
+            .bind(band).bind(band).execute(&state.pool).await?;
+        assert_eq!(relier_bons_oublies_au_quai(&state.pool).await?, 1);
+        let lien: (i64, i64) = sqlx::query_as("SELECT vente_id,nombre FROM quai_affectation").fetch_one(&state.pool).await?;
+        assert_eq!(lien, (9, 35));
+        let mouvements: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transfert WHERE vente_apport_id IS NOT NULL").fetch_one(&state.pool).await?;
+        assert_eq!(mouvements, 0, "les porcs étaient déjà sortis de la case");
+        assert_eq!(case_pig_count(&state.pool, dest_pen).await?, avant - 35);
+        assert_eq!(relier_bons_oublies_au_quai(&state.pool).await?, 0, "rien à refaire");
+        Ok(())
+    }
+
     /// Le quai est une destination de la page Transferts : depuis une case
     /// (« Déplacer des porcs ») ou pour une salle entière. Les porcs sortent
     /// de la case et attendent le bon d'apport ; une bande comme source est
@@ -11128,6 +11170,50 @@ async fn synchronise_sortie_abattoir(
         }
     }
     Ok(())
+}
+
+/// (2.108.3) Bons d'apport restés sans lien avec les porcs du quai : un bon
+/// lu d'abord à tort comme « réformes » (apport du 25/11/2026) puis remis en
+/// charcutiers au démarrage n'avait jamais repris les porcs du quai, qui
+/// restaient affichés « en attente du bon d'apport ». Seuls les bons sans
+/// aucun mouvement (ni sortie de case, ni quai) et dont la bande a des porcs
+/// sur le quai dans les 10 jours avant le bon sont repris. Rend le nombre de
+/// bons reliés.
+pub(crate) async fn relier_bons_oublies_au_quai(pool: &SqlitePool) -> AppResult<u64> {
+    let bons: Vec<(i64, Option<String>, Option<String>, Option<i64>, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT v.id,v.date,v.num_apport,v.bande_id,v.nb_porcs,v.lots_json FROM venteapport v \
+         WHERE v.nb_porcs>0 AND v.bande_id IS NOT NULL \
+         AND NOT EXISTS(SELECT 1 FROM transfert t WHERE t.vente_apport_id=v.id) \
+         AND NOT EXISTS(SELECT 1 FROM quai_affectation a WHERE a.vente_id=v.id) \
+         AND NOT EXISTS(SELECT 1 FROM quai_sortie x WHERE x.vente_id=v.id) \
+         AND EXISTS(SELECT 1 FROM quai_porc q WHERE q.bande_id=v.bande_id \
+             AND date(q.date)<=date(v.date) AND date(q.date)>=date(v.date,'-10 day') \
+             AND q.nombre-COALESCE((SELECT SUM(a.nombre) FROM quai_affectation a WHERE a.quai_id=q.id),0) \
+                 -COALESCE((SELECT SUM(x.nombre) FROM quai_sortie x WHERE x.quai_id=q.id),0)>0) \
+         ORDER BY v.date,v.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut relies = 0;
+    for (id, date, reference, band, number, lots) in bons {
+        if lots.as_deref().is_some_and(crate::economic_import::lots_reforme) {
+            continue;
+        }
+        let mut tx = pool.begin().await?;
+        synchronise_sortie_abattoir(
+            &mut tx,
+            id,
+            date.as_deref(),
+            reference.as_deref().unwrap_or("sans numéro"),
+            band,
+            number,
+            lots.as_deref(),
+        )
+        .await?;
+        tx.commit().await?;
+        relies += 1;
+    }
+    Ok(relies)
 }
 
 /// Prochain import de facture analysé mais pas encore confirmé (le plus

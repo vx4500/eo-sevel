@@ -591,6 +591,12 @@ async fn achever_init(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::query("UPDATE achatgenetique SET toutes_bandes=1,designation='1 verrat — Vigor souffleur',nb_animaux=1 WHERE replace(num_facture,'.','')='1441384' AND date='2025-07-08' AND COALESCE(designation,'') NOT LIKE '%verrat%' AND NOT EXISTS(SELECT 1 FROM affectationfacturecontrole c WHERE c.categorie='genetique' AND c.facture_id=achatgenetique.id AND c.verrou_manuel=1)").execute(pool).await?;
     repair_genetic_ht(pool).await?;
     auto_assign_economic_invoices(pool).await?;
+    // (2.108.3) Bons d'apport jamais reliés aux porcs du quai (apport du
+    // 25/11/2026 lu d'abord comme réformes) : ils reprennent ces porcs.
+    let relies = crate::routes::relier_bons_oublies_au_quai(pool).await?;
+    if relies > 0 {
+        tracing::info!(relies, "bons d'apport reliés aux porcs du quai");
+    }
 
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM utilisateur")
         .fetch_one(pool)

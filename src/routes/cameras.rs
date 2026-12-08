@@ -574,6 +574,42 @@ const MEME_PLACE: f32 = 0.6;
 /// Un véhicule ou un animal plus revu à sa place depuis ce délai est oublié :
 /// s'il revient, il refait une photo.
 const OUBLI_DEJA_LA: StdDuration = StdDuration::from_secs(600);
+/// Taches sur l'objectif : à partir de 3 en 2 heures, on demande de nettoyer.
+const REFLETS_AVANT_ALERTE: usize = 3;
+const FENETRE_REFLETS: StdDuration = StdDuration::from_secs(2 * 3600);
+/// Type des tâches « nettoyer l'objectif » (compté par la cloche d'alertes).
+pub(crate) const TYPE_TACHE_OBJECTIF: &str = "Caméra";
+
+/// Note les taches retirées de cette analyse et dit s'il faut demander de
+/// nettoyer l'objectif (3 taches en 2 heures). Le compte repart de zéro
+/// après une demande.
+fn objectif_a_nettoyer(reflets: &mut Vec<Instant>, retires: usize, maintenant: Instant) -> bool {
+    reflets.extend(std::iter::repeat_n(maintenant, retires));
+    reflets.retain(|t| maintenant.saturating_duration_since(*t) < FENETRE_REFLETS);
+    if reflets.len() >= REFLETS_AVANT_ALERTE {
+        reflets.clear();
+        return true;
+    }
+    false
+}
+
+/// Crée la tâche « Nettoyer l'objectif de la caméra … » pour aujourd'hui,
+/// sauf si la même est déjà ouverte.
+async fn demander_nettoyage(pool: &SqlitePool, camera: &Surveillee) -> Result<(), sqlx::Error> {
+    let titre = format!("Nettoyer l’objectif de la caméra {} (n° {})", camera.nom, camera.id);
+    sqlx::query(
+        "INSERT INTO tache(titre, type, echeance, fait, note, cree_le) \
+         SELECT ?, ?, date('now','localtime'), 0, ?, datetime('now','localtime') \
+         WHERE NOT EXISTS (SELECT 1 FROM tache WHERE fait=0 AND titre=?)",
+    )
+    .bind(&titre)
+    .bind(TYPE_TACHE_OBJECTIF)
+    .bind("Toile d’araignée ou insecte sur l’objectif : la nuit, l’infrarouge l’éclaire et la détection voit de fausses personnes ou voitures. Cochez la tâche une fois nettoyé.")
+    .bind(&titre)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
 /// Durée de conservation des photos.
 const JOURS_GARDES: i64 = 30;
 /// Les photos gardées sont réduites à cette largeur.
@@ -726,6 +762,8 @@ struct Suivi {
     en_panne: bool,
     /// Véhicules et animaux vus récemment, avec l'heure où ils ont été revus.
     deja_la: Vec<(crate::detection::Boite, Instant)>,
+    /// Taches collées à l'objectif vues la nuit (toile d'araignée).
+    reflets: Vec<Instant>,
 }
 
 impl Suivi {
@@ -739,6 +777,7 @@ impl Suivi {
             dernier_sms: None,
             en_panne: false,
             deja_la: Vec::new(),
+            reflets: Vec::new(),
         }
     }
 }
@@ -888,7 +927,13 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
     // Caméra extérieure (qui surveille les véhicules) : la nuit, les taches
     // collées à l'objectif ne comptent pas.
     if suivi.camera.genres.contains(&crate::detection::Genre::Vehicule) {
+        let avant = objets.len();
         crate::detection::sans_reflets_de_nuit(&mut objets, nuit);
+        if objectif_a_nettoyer(&mut suivi.reflets, avant - objets.len(), Instant::now()) {
+            if let Err(e) = demander_nettoyage(pool, &suivi.camera).await {
+                tracing::warn!(camera = suivi.camera.id, erreur = %e, "tâche « nettoyer l'objectif » non créée");
+            }
+        }
     }
     let a_garder = nouveautes(&objets, &suivi.deja_la);
     let en_pause = suivi.derniere_photo.is_some_and(|t| t.elapsed() < PAUSE_PHOTO);
@@ -1494,6 +1539,49 @@ mod tests {
         assert_eq!(chemin_photo(d, "2026-12-01/143200-4.jpg"), Some(d.join("2026-12-01/143200-4.jpg")));
         assert_eq!(chemin_photo(d, "../elevage.db"), None);
         assert_eq!(chemin_photo(d, "/etc/passwd"), None);
+    }
+
+    #[test]
+    fn trois_toiles_en_deux_heures_demandent_un_nettoyage() {
+        let t0 = Instant::now();
+        let mut reflets = Vec::new();
+        assert!(!objectif_a_nettoyer(&mut reflets, 0, t0));
+        assert!(!objectif_a_nettoyer(&mut reflets, 1, t0));
+        assert!(!objectif_a_nettoyer(&mut reflets, 1, t0 + StdDuration::from_secs(600)));
+        assert!(objectif_a_nettoyer(&mut reflets, 1, t0 + StdDuration::from_secs(1200)), "3e tache en 20 min");
+        assert!(reflets.is_empty(), "le compte repart de zéro");
+        // Taches trop espacées : pas d'alerte.
+        assert!(!objectif_a_nettoyer(&mut reflets, 1, t0));
+        assert!(!objectif_a_nettoyer(&mut reflets, 1, t0 + FENETRE_REFLETS));
+        assert!(!objectif_a_nettoyer(&mut reflets, 1, t0 + FENETRE_REFLETS * 2));
+    }
+
+    #[tokio::test]
+    async fn une_seule_tache_nettoyer_l_objectif_et_la_cloche_la_montre() {
+        let state = crate::routes::documents::tests::state().await;
+        let camera = Surveillee {
+            id: 5,
+            nom: "Hangar".into(),
+            url: String::new(),
+            identifiant: None,
+            mot_de_passe: None,
+            sms: false,
+            genres: vec![],
+            coupures: vec![],
+        };
+        demander_nettoyage(&state.pool, &camera).await.unwrap();
+        demander_nettoyage(&state.pool, &camera).await.unwrap();
+        let (n, titre, type_t): (i64, String, String) =
+            sqlx::query_as("SELECT COUNT(*), MAX(titre), MAX(type) FROM tache WHERE fait=0").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(n, 1, "pas de doublon tant qu'elle n'est pas faite");
+        assert_eq!(titre, "Nettoyer l’objectif de la caméra Hangar (n° 5)");
+        assert_eq!(type_t, TYPE_TACHE_OBJECTIF);
+        let alertes = crate::routes::farm_alerts(&state.pool).await.unwrap().to_string();
+        assert!(alertes.contains("Objectif de caméra à nettoyer"), "{alertes}");
+        sqlx::query("UPDATE tache SET fait=1").execute(&state.pool).await.unwrap();
+        demander_nettoyage(&state.pool, &camera).await.unwrap();
+        let ouvertes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tache WHERE fait=0").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(ouvertes, 1, "une fois faite, une nouvelle toile refait une tâche");
     }
 
     #[tokio::test]
