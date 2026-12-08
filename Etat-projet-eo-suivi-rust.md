@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.1** — Caméras : véhicule garé photographié une seule fois, même la nuit ; fiche de mise-bas « Déclenchée plus tôt ».
+Version actuelle : **2.108.2** — Caméras extérieures : la nuit, les taches collées à l'objectif ne passent plus pour des personnes ou des voitures.
 
+
+Version Rust 2.108.2 : src/detection.rs — objets_et_nuit() (objets + image de nuit), image_de_nuit() (écart moyen des couleurs < 6/255), sans_reflets_de_nuit() retire la nuit les objets dont le haut touche le bord haut (y < 0,02). Appliqué dans cameras::surveiller aux caméras qui surveillent les véhicules (extérieures). Vérifié sur toutes les photos passées des caméras 4 et 5 : retire les 8 fausses du 08/12 (toile/insecte éclairé par l'infrarouge sur hangar-1), aucune vraie.
 
 Version Rust 2.108.1 : src/routes/cameras.rs — Suivi.deja_la garde (Boite, Instant) ; retenir() met à jour les véhicules/animaux revus et oublie ceux non revus depuis OUBLI_DEJA_LA (10 min). Corrige les photos répétées d'un fourgon garé la nuit (score autour du seuil 0,5, perdu une analyse sur deux). templates/fiches_suivi_mise_bas.html : « Induction » devient « Déclenchée plus tôt ».
 

@@ -883,8 +883,13 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
         }
     };
     suivi.derniere_analyse = Some(Instant::now());
-    let mut objets = crate::detection::objets(&jpeg).await?;
+    let (mut objets, nuit) = crate::detection::objets_et_nuit(&jpeg).await?;
     objets.retain(|o| suivi.camera.genres.contains(&o.genre));
+    // Caméra extérieure (qui surveille les véhicules) : la nuit, les taches
+    // collées à l'objectif ne comptent pas.
+    if suivi.camera.genres.contains(&crate::detection::Genre::Vehicule) {
+        crate::detection::sans_reflets_de_nuit(&mut objets, nuit);
+    }
     let a_garder = nouveautes(&objets, &suivi.deja_la);
     let en_pause = suivi.derniere_photo.is_some_and(|t| t.elapsed() < PAUSE_PHOTO);
     if !a_garder || en_pause {

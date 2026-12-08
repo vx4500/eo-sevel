@@ -155,6 +155,12 @@ pub async fn ffmpeg(arguments: &[&str], entree: Vec<u8>) -> Result<Vec<u8>, Stri
 /// Personnes, véhicules et animaux visibles sur une photo JPEG, du plus sûr
 /// au moins sûr.
 pub async fn objets(jpeg: &[u8]) -> Result<Vec<Boite>, String> {
+    Ok(objets_et_nuit(jpeg).await?.0)
+}
+
+/// Comme `objets`, et dit en plus si la photo est une image de nuit
+/// (infrarouge, en noir et blanc).
+pub async fn objets_et_nuit(jpeg: &[u8]) -> Result<(Vec<Boite>, bool), String> {
     let (largeur, hauteur) = taille_jpeg(jpeg).ok_or("photo illisible (pas un JPEG)")?;
     let filtre = format!(
         "scale={COTE}:{COTE}:force_original_aspect_ratio=decrease,pad={COTE}:{COTE}:0:0:color=0x727272"
@@ -167,10 +173,38 @@ pub async fn objets(jpeg: &[u8]) -> Result<Vec<Boite>, String> {
     if bgr.len() != COTE * COTE * 3 {
         return Err(format!("image mal convertie ({} octets)", bgr.len()));
     }
-    tokio::task::spawn_blocking(move || analyser(&bgr, largeur, hauteur))
+    tokio::task::spawn_blocking(move || Ok((analyser(&bgr, largeur, hauteur)?, image_de_nuit(&bgr))))
         .await
         .map_err(|e| format!("analyse interrompue : {e}"))?
 }
+
+/// Image infrarouge de nuit : en noir et blanc, les trois couleurs de chaque
+/// pixel sont presque égales (écart moyen sous 6 sur 255).
+pub fn image_de_nuit(bgr: &[u8]) -> bool {
+    let pixels = bgr.len() / 3;
+    if pixels == 0 {
+        return false;
+    }
+    let ecart: u64 = bgr
+        .chunks_exact(3)
+        .map(|p| (p.iter().max().unwrap_or(&0) - p.iter().min().unwrap_or(&0)) as u64)
+        .sum();
+    ecart < 6 * pixels as u64
+}
+
+/// La nuit, l'infrarouge éclaire tout ce qui est collé à l'objectif (toile
+/// d'araignée, insecte, goutte d'eau) : une tache floue qui part du haut de
+/// l'image passe pour une personne ou une voiture. Sur une caméra
+/// extérieure, on ignore donc la nuit tout objet qui touche le bord haut.
+pub fn sans_reflets_de_nuit(objets: &mut Vec<Boite>, nuit: bool) {
+    if nuit {
+        objets.retain(|o| o.y >= BORD_HAUT);
+    }
+}
+
+/// Un objet dont le haut est à moins de 2 % du haut de l'image « touche le
+/// bord haut ».
+const BORD_HAUT: f32 = 0.02;
 
 /// Passe l'image BGR 416 × 416 dans le modèle.
 pub fn analyser(bgr: &[u8], largeur: u32, hauteur: u32) -> Result<Vec<Boite>, String> {
@@ -240,6 +274,21 @@ fn nms(mut boites: Vec<Boite>) -> Vec<Boite> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_nuit_une_tache_en_haut_de_l_image_est_ignoree() {
+        let gris = vec![80u8; 30];
+        let couleur: Vec<u8> = [10u8, 90, 160].repeat(10);
+        assert!(image_de_nuit(&gris));
+        assert!(!image_de_nuit(&couleur));
+        let tache = Boite { x: 0.0, y: 0.005, l: 0.3, h: 0.96, score: 0.55, genre: Genre::Personne, nom: "personne" };
+        let vraie = Boite { x: 0.3, y: 0.33, l: 0.05, h: 0.19, score: 0.6, genre: Genre::Personne, nom: "personne" };
+        let mut objets = vec![tache, vraie];
+        sans_reflets_de_nuit(&mut objets, false);
+        assert_eq!(objets.len(), 2, "le jour, rien n'est retiré");
+        sans_reflets_de_nuit(&mut objets, true);
+        assert_eq!(objets, vec![vraie], "la nuit, la tache collée en haut est retirée");
+    }
 
     #[test]
     fn taille_lue_dans_l_entete_jpeg() {
