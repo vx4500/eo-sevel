@@ -33,6 +33,84 @@ fn lisible(dh: &str) -> String {
     }
 }
 
+/// « jeudi 04/12 ».
+fn jour_lisible(d: chrono::NaiveDate) -> String {
+    const JOURS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
+    format!("{} {}", JOURS[d.weekday().num_days_from_monday() as usize], d.format("%d/%m"))
+}
+
+/// « B1.05 » ou « B1.05 (27), B3.14 (35) » quand plusieurs bandes partent.
+fn bandes_lisibles(bandes: &[(String, i64)]) -> String {
+    if bandes.len() == 1 {
+        return bandes[0].0.clone();
+    }
+    bandes.iter().map(|(code, n)| format!("{code} ({n})")).collect::<Vec<_>>().join(", ")
+}
+
+/// Derniers départs : ceux annoncés et confirmés, plus les porcs mis sur le
+/// quai sans départ annoncé (Transferts → Quai), avec la bande et la semaine
+/// pour savoir quel groupe est parti. Un quai mis dans les 2 jours avant un
+/// départ annoncé appartient à ce départ et n'est pas compté deux fois.
+pub(super) async fn departs_passes(pool: &SqlitePool) -> AppResult<Vec<Value>> {
+    let annonces: Vec<(String, i64, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT date_heure,nombre,nombre_reel,note FROM depart_prevu WHERE fait=1 ORDER BY date_heure DESC LIMIT 20",
+    )
+    .fetch_all(pool)
+    .await?;
+    let sorties: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT date(t.date),COALESCE(b.code,'bande ?'),CAST(SUM(t.nombre) AS INTEGER),MAX(CASE WHEN t.note LIKE 'Quai%' THEN 1 ELSE 0 END) \
+         FROM transfert t LEFT JOIN bande b ON b.id=t.bande_id \
+         WHERE t.espece='porc' AND t.case_dest_id IS NULL AND (t.note LIKE 'Départ du%' OR t.note LIKE 'Quai%') \
+         GROUP BY date(t.date),b.code ORDER BY date(t.date),b.code",
+    )
+    .fetch_all(pool)
+    .await?;
+    let sorties: Vec<(chrono::NaiveDate, String, i64, bool)> = sorties
+        .into_iter()
+        .filter_map(|(d, code, n, quai)| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok().map(|d| (d, code, n, quai == 1)))
+        .collect();
+    let mut prises = vec![false; sorties.len()];
+    let mut liste: Vec<(chrono::NaiveDate, String, Value)> = Vec::new();
+    for (dh, nombre, reel, note) in annonces {
+        let Some(jour) = dh.get(..10).and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) else { continue };
+        let mut bandes = Vec::new();
+        for (i, (d, code, n, _)) in sorties.iter().enumerate() {
+            if !prises[i] && *d <= jour && *d >= jour - chrono::Duration::days(2) {
+                prises[i] = true;
+                bandes.push((code.clone(), *n));
+            }
+        }
+        liste.push((jour, dh.clone(), json!({
+            "quand": lisible(&dh), "semaine": jour.iso_week().week(), "nombre": nombre, "reel": reel,
+            "note": note, "quai": false, "bandes": bandes_lisibles(&bandes),
+        })));
+    }
+    // Porcs mis sur le quai sans départ annoncé : une ligne par jour.
+    let mut i = 0;
+    while i < sorties.len() {
+        let jour = sorties[i].0;
+        let mut bandes = Vec::new();
+        let mut quai = false;
+        while i < sorties.len() && sorties[i].0 == jour {
+            if !prises[i] {
+                bandes.push((sorties[i].1.clone(), sorties[i].2));
+                quai |= sorties[i].3;
+            }
+            i += 1;
+        }
+        if bandes.is_empty() {
+            continue;
+        }
+        let total: i64 = bandes.iter().map(|b| b.1).sum();
+        liste.push((jour, String::new(), json!({
+            "quand": jour_lisible(jour), "semaine": jour.iso_week().week(), "nombre": total, "reel": total,
+            "note": Value::Null, "quai": quai, "bandes": bandes_lisibles(&bandes),
+        })));
+    }
+    liste.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    Ok(liste.into_iter().take(20).map(|(_, _, v)| v).collect())
+}
+
 /// Salles où il y a des porcs, avec leurs cases et effectifs.
 async fn salles_avec_porcs(pool: &SqlitePool) -> AppResult<Vec<(i64, String, Vec<(i64, i64)>)>> {
     let salles: Vec<(i64, String)> =
@@ -67,19 +145,12 @@ pub(super) async fn page(
         .into_iter()
         .map(|(id, nom, cases)| json!({"id": id, "nom": nom, "porcs": cases.iter().map(|c| c.1).sum::<i64>()}))
         .collect();
-    let faits: Vec<(String, i64, Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT date_heure,nombre,nombre_reel,note FROM depart_prevu WHERE fait=1 ORDER BY date_heure DESC LIMIT 20",
-    )
-    .fetch_all(&state.pool)
-    .await?;
+    let faits = departs_passes(&state.pool).await?;
     let mut ctx = context(&session);
     ctx.insert("quai".into(), Value::Array(quai_en_attente(&state.pool).await?));
     ctx.insert("departs".into(), Value::Array(departs));
     ctx.insert("salles".into(), Value::Array(salles));
-    ctx.insert(
-        "faits".into(),
-        Value::Array(faits.into_iter().map(|(dh, n, r, note)| json!({"quand": lisible(&dh), "nombre": n, "reel": r, "note": note})).collect()),
-    );
+    ctx.insert("faits".into(), Value::Array(faits));
     render(&state, "departs.html", Value::Object(ctx))
 }
 
@@ -359,4 +430,42 @@ pub(super) async fn quai_annuler(
     tx.commit().await?;
     db::journal(&state.pool, &session.nom, "annuler", "quai", &id.to_string(), "/departs").await;
     Ok(Redirect::to("/departs").into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::documents::tests::state;
+
+    /// Les porcs mis sur le quai sans départ annoncé apparaissent dans les
+    /// derniers départs, avec la bande et la semaine ; le quai d'un départ
+    /// annoncé n'est pas compté deux fois.
+    #[tokio::test]
+    async fn derniers_departs_avec_quai_bande_et_semaine() -> anyhow::Result<()> {
+        let state = state().await;
+        sqlx::raw_sql(include_str!("../../migrations/0025_depart_prevu.sql")).execute(&state.pool).await?;
+        sqlx::raw_sql(
+            "INSERT INTO bande(id,code) VALUES(4,'B1.05'),(7,'B3.14');\
+             INSERT INTO transfert(date,espece,bande_id,nombre,note) VALUES\
+              ('2026-11-08','porc',7,67,'Quai — départ abattoir'),\
+              ('2026-11-25','porc',4,27,'Quai — départ abattoir'),('2026-11-25','porc',7,35,'Quai — départ abattoir'),\
+              ('2026-12-04','porc',4,71,'Quai — départ abattoir');\
+             INSERT INTO depart_prevu(date_heure,nombre,note,fait,nombre_reel) VALUES('2026-11-09T02:00',67,'Cooperl',1,67);",
+        )
+        .execute(&state.pool)
+        .await?;
+        let liste = departs_passes(&state.pool).await?;
+        assert_eq!(liste.len(), 3, "{liste:?}");
+        assert_eq!(liste[0]["quand"], "vendredi 04/12");
+        assert_eq!(liste[0]["semaine"], 49);
+        assert_eq!(liste[0]["reel"], 71);
+        assert_eq!(liste[0]["quai"], true);
+        assert_eq!(liste[0]["bandes"], "B1.05");
+        assert_eq!(liste[1]["reel"], 62);
+        assert_eq!(liste[1]["bandes"], "B1.05 (27), B3.14 (35)");
+        assert_eq!(liste[2]["quai"], false);
+        assert_eq!(liste[2]["semaine"], 46);
+        assert_eq!(liste[2]["bandes"], "B3.14");
+        Ok(())
+    }
 }

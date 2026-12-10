@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.3** — Alerte « nettoyer l'objectif » (toile d'araignée) ; bons d'apport oubliés reliés aux porcs du quai.
+Version actuelle : **2.108.4** — Départs : la liste des derniers départs montre aussi les porcs mis sur le quai, avec bande et semaine.
 
+
+Version Rust 2.108.4 : routes/departs.rs — departs_passes() : départs annoncés confirmés (depart_prevu fait=1) + sorties de porcs sans destination notées « Départ du… » ou « Quai… », groupées par jour et bande ; une sortie dans les 2 jours avant un départ annoncé lui est rattachée (pas de double compte) ; chaque ligne porte la semaine ISO et les bandes (« B1.05 (27), B3.14 (35) »). Test derniers_departs_avec_quai_bande_et_semaine.
 
 Version Rust 2.108.3 : routes/cameras.rs — Suivi.reflets : 3 taches retirées la nuit (sans_reflets_de_nuit) en 2 h sur une caméra véhicules → demander_nettoyage() crée la tâche « Nettoyer l’objectif de la caméra … (n° …) » type « Caméra » (une seule ouverte) ; farm_alerts affiche « Objectif de caméra à nettoyer » tant qu'elle est ouverte. routes/mod.rs — relier_bons_oublies_au_quai(), appelée au démarrage (db.rs, après les tables du quai) : bon d'apport sans aucun mouvement (ni transfert, ni quai_affectation, ni quai_sortie), non réforme, dont la bande a des porcs sur le quai dans les 10 jours avant le bon → synchronise_sortie_abattoir. Cause : apport 226121287812 du 25/11 importé le 02/12 comme réformes, remis en charcutiers par corriger_reformes_charcutiers (2.94.1) sans resynchroniser ; 35 porcs B3.14 et 27 porcs B1.05 restaient sur le quai.
 

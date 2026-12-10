@@ -59,8 +59,8 @@
 
 {% if faits %}
 <section class="card">
-  <h2>Derniers départs confirmés</h2>
-  <ul>{% for f in faits %}<li>{{ f.quand }} : {{ f.reel }} porcs partis ({{ f.nombre }} annoncés){% if f.note %} · {{ f.note }}{% endif %}</li>{% endfor %}</ul>
+  <h2>Derniers départs</h2>
+  <ul>{% for f in faits %}<li>{{ f.quand }} · semaine {{ f.semaine }} : {% if f.quai %}{{ f.reel }} porcs mis sur le quai{% else %}{{ f.reel if f.reel is not none else f.nombre }} porcs partis ({{ f.nombre }} annoncés){% endif %}{% if f.bandes %} · <b>{{ f.bandes }}</b>{% endif %}{% if f.note %} · {{ f.note }}{% endif %}</li>{% endfor %}</ul>
 </section>
 {% endif %}
 <script>
