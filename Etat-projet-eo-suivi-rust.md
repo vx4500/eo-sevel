@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.4** — Départs : la liste des derniers départs montre aussi les porcs mis sur le quai, avec bande et semaine.
+Version actuelle : **2.108.5** — Machine à soupe : plus de fausse alerte « repas pas fait » quand le repas a été servi.
 
+
+Version Rust 2.108.5 : routes/soupe_pilotage.rs — cycles_du_jour() : un cycle est « fait » si effectue=1 OU si soupe_distribution a des vannes servies le même jour pour la même séquence et formule (le Mega-feeder laisse effectue=0 ; alerte soupe_repas fausse chaque matin à 06:30 du 03/12 au 10/12). Test repas_servi_sans_case_effectue_n_alerte_pas.
 
 Version Rust 2.108.4 : routes/departs.rs — departs_passes() : départs annoncés confirmés (depart_prevu fait=1) + sorties de porcs sans destination notées « Départ du… » ou « Quai… », groupées par jour et bande ; une sortie dans les 2 jours avant un départ annoncé lui est rattachée (pas de double compte) ; chaque ligne porte la semaine ISO et les bandes (« B1.05 (27), B3.14 (35) »). Test derniers_departs_avec_quai_bande_et_semaine.
 

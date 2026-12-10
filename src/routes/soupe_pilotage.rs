@@ -302,7 +302,8 @@ pub(crate) async fn cycles_du_jour(pool: &SqlitePool, paris: chrono::NaiveDateTi
         pool,
         "SELECT c.heure, c.sequence, c.formule, c.nom, c.effectue, \
          (EXISTS(SELECT 1 FROM soupe_cycle p WHERE p.sequence=c.sequence AND p.formule=c.formule AND p.effectue=1 AND p.jour>=? AND p.jour<c.jour) \
-          OR EXISTS(SELECT 1 FROM soupe_distribution d WHERE d.sequence=c.sequence AND d.formule=c.formule AND d.jour>=?)) AS attendu \
+          OR EXISTS(SELECT 1 FROM soupe_distribution d WHERE d.sequence=c.sequence AND d.formule=c.formule AND d.jour>=?)) AS attendu, \
+         EXISTS(SELECT 1 FROM soupe_distribution d WHERE d.sequence=c.sequence AND d.formule=c.formule AND d.jour=c.jour) AS servi \
          FROM soupe_cycle c WHERE c.jour=? ORDER BY c.heure, c.sequence, c.formule",
         &[&depuis, &depuis, &jour],
     )
@@ -311,7 +312,10 @@ pub(crate) async fn cycles_du_jour(pool: &SqlitePool, paris: chrono::NaiveDateTi
     let apres_minuit = paris.time() < chrono::NaiveTime::from_hms_opt(1, 0, 0).unwrap_or_default();
     for c in &mut cycles {
         let heure = c["heure"].as_str().unwrap_or("").to_string();
-        let statut = if c["effectue"].as_i64() == Some(1) {
+        // Le Mega-feeder ne coche jamais « effectué » chez nous : un repas
+        // dont des vannes ont été servies aujourd'hui (même séquence, même
+        // formule) est fait (2.108.5, fausse alerte chaque matin à 06:30).
+        let statut = if c["effectue"].as_i64() == Some(1) || c["servi"].as_i64() == Some(1) {
             "fait"
         } else if c["attendu"].as_i64() != Some(1) {
             "pas_utilise"
@@ -530,5 +534,33 @@ mod tests {
         alertes(pool, ts + 3600, paris).await.unwrap();
         let muet: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ambiance_alerte WHERE type='soupe_megafeeder' AND fin IS NULL").fetch_one(pool).await.unwrap();
         assert_eq!(muet, 1, "Mega-feeder muet depuis plus de 30 min");
+    }
+
+    /// Le Mega-feeder laisse « effectué » à 0 : les vannes servies le jour
+    /// même suffisent pour dire que le repas est fait (pas de fausse alerte).
+    #[tokio::test]
+    async fn repas_servi_sans_case_effectue_n_alerte_pas() {
+        let state = crate::routes::documents::tests::state().await;
+        let pool = &state.pool;
+        sqlx::raw_sql(include_str!("../../migrations/0024_soupe.sql")).execute(pool).await.unwrap();
+        sqlx::raw_sql(crate::db::SOUPE_MEGAFEEDER_SQL).execute(pool).await.unwrap();
+        let paris = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap().and_hms_opt(6, 30, 0).unwrap();
+        let ts = 1_796_881_800;
+        sqlx::raw_sql(
+            "INSERT INTO soupe_megafeeder(id,ts,reponse,etat) VALUES(1,1796881800,1796881790,'Veille automate'); \
+             INSERT INTO soupe_distribution(ts,jour,sequence,formule,passage,vanne,consigne,distribue) VALUES\
+              (1,'2026-12-09',1,1,1,42,10,10),(1,'2026-12-09',1,3,1,1,40,40),\
+              (2,'2026-12-10',1,1,1,42,10,10),(2,'2026-12-10',1,3,1,1,40,40); \
+             INSERT INTO soupe_cycle(jour,sequence,formule,heure,nom,effectue) VALUES\
+              ('2026-12-10',1,1,'05:30','Formule Gestante',0),('2026-12-10',1,3,'05:30','Engraisement',0);",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let cycles = cycles_du_jour(pool, paris).await.unwrap();
+        assert!(cycles.iter().all(|c| c["statut"] == "fait"), "{cycles:?}");
+        alertes(pool, ts, paris).await.unwrap();
+        let ouvertes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ambiance_alerte WHERE type='soupe_repas' AND fin IS NULL").fetch_one(pool).await.unwrap();
+        assert_eq!(ouvertes, 0, "repas servi : pas d'alerte");
     }
 }
