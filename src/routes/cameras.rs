@@ -764,6 +764,8 @@ struct Suivi {
     deja_la: Vec<(crate::detection::Boite, Instant)>,
     /// Taches collées à l'objectif vues la nuit (toile d'araignée).
     reflets: Vec<Instant>,
+    /// « Personnes » vues à la même place : (boîte, première fois, dernière fois).
+    personnes_fixes: Vec<(crate::detection::Boite, Instant, Instant)>,
 }
 
 impl Suivi {
@@ -778,6 +780,7 @@ impl Suivi {
             en_panne: false,
             deja_la: Vec::new(),
             reflets: Vec::new(),
+            personnes_fixes: Vec::new(),
         }
     }
 }
@@ -827,6 +830,44 @@ fn retenir(deja_la: &mut Vec<(crate::detection::Boite, Instant)>, objets: &[crat
         deja_la.push((*o, maintenant));
     }
     deja_la.retain(|(_, vu)| maintenant.saturating_duration_since(*vu) < OUBLI_DEJA_LA);
+}
+
+/// Une « personne » qui reste exactement à la même place plus de 5 minutes,
+/// avec un score moyen, est un objet (poteau, sac, outil, ombre) que le
+/// détecteur prend pour quelqu'un : on l'ignore tant qu'elle ne bouge pas.
+/// Une vraie personne bouge, ou est reconnue avec un score d'au moins 70 %.
+const PERSONNE_FIXE_APRES: StdDuration = StdDuration::from_secs(300);
+/// Une place « fixe » non revue depuis une heure est oubliée.
+const OUBLI_PERSONNE_FIXE: StdDuration = StdDuration::from_secs(3600);
+const SCORE_PERSONNE_SURE: f32 = 0.7;
+const MEME_PLACE_PERSONNE: f32 = 0.7;
+
+/// Retire les « personnes » immobiles (voir PERSONNE_FIXE_APRES) et dit
+/// combien ont été retirées.
+fn sans_personnes_immobiles(
+    objets: &mut Vec<crate::detection::Boite>,
+    fixes: &mut Vec<(crate::detection::Boite, Instant, Instant)>,
+    maintenant: Instant,
+) -> usize {
+    use crate::detection::{recouvrement, Genre};
+    fixes.retain(|(_, _, vu)| maintenant.saturating_duration_since(*vu) < OUBLI_PERSONNE_FIXE);
+    let avant = objets.len();
+    objets.retain(|o| {
+        if o.genre != Genre::Personne || o.score >= SCORE_PERSONNE_SURE {
+            return true;
+        }
+        match fixes.iter_mut().find(|(f, _, _)| recouvrement(f, o) > MEME_PLACE_PERSONNE) {
+            Some((_, depuis, vu)) => {
+                *vu = maintenant;
+                maintenant.saturating_duration_since(*depuis) < PERSONNE_FIXE_APRES
+            }
+            None => {
+                fixes.push((*o, maintenant, maintenant));
+                true
+            }
+        }
+    });
+    avant - objets.len()
 }
 
 /// Boucle de détection, lancée au démarrage du serveur.
@@ -924,6 +965,7 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
     suivi.derniere_analyse = Some(Instant::now());
     let (mut objets, nuit) = crate::detection::objets_et_nuit(&jpeg).await?;
     objets.retain(|o| suivi.camera.genres.contains(&o.genre));
+    sans_personnes_immobiles(&mut objets, &mut suivi.personnes_fixes, Instant::now());
     // Caméra extérieure (qui surveille les véhicules) : la nuit, les taches
     // collées à l'objectif ne comptent pas.
     if suivi.camera.genres.contains(&crate::detection::Genre::Vehicule) {
@@ -1500,6 +1542,34 @@ mod tests {
         let r = image_hors_ligne("08:15");
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    }
+
+    #[test]
+    fn une_personne_immobile_toute_la_nuit_est_ignoree() {
+        use crate::detection::{Boite, Genre};
+        let poteau = Boite { x: 0.1, y: 0.49, l: 0.06, h: 0.21, score: 0.58, genre: Genre::Personne, nom: "personne" };
+        let t0 = Instant::now();
+        let a = |m: u64| t0 + StdDuration::from_secs(m * 60);
+        let mut fixes = Vec::new();
+        let mut objets = vec![poteau];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, t0), 0, "première fois : gardée");
+        let mut objets = vec![Boite { x: 0.102, score: 0.61, ..poteau }];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(3)), 0, "3 min : encore gardée");
+        let mut objets = vec![Boite { y: 0.485, ..poteau }];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(6)), 1, "6 min sans bouger : ignorée");
+        assert!(objets.is_empty());
+        // Même place mais bien reconnue (85 %) : c'est quelqu'un.
+        let mut objets = vec![Boite { score: 0.85, ..poteau }];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(7)), 0);
+        // Quelqu'un ailleurs dans l'image : gardé.
+        let mut objets = vec![Boite { x: 0.6, ..poteau }];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(8)), 0);
+        // Toujours là au matin (revue au moins une fois par heure) : ignorée.
+        let mut objets = vec![poteau];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(50)), 1);
+        // Plus revue depuis plus d'une heure : oubliée, elle repart de zéro.
+        let mut objets = vec![poteau];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(200)), 0);
     }
 
     #[test]

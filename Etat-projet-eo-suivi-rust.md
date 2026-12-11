@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.5** — Machine à soupe : plus de fausse alerte « repas pas fait » quand le repas a été servi.
+Version actuelle : **2.108.6** — Caméras : une « personne » immobile (objet pris pour quelqu'un) n'est plus photographiée toute la nuit.
 
+
+Version Rust 2.108.6 : routes/cameras.rs — sans_personnes_immobiles() : une personne de score < 70 % restée à la même place (recouvrement > 0,7) plus de 5 min est retirée tant qu'elle ne bouge pas ; place oubliée après 1 h sans la revoir (Suivi.personnes_fixes). Ext Nord : 84 fausses personnes la nuit du 10 au 11/12 (scores 52–64 %). Simulation sur l'historique : 90 passages sur 419 retirés. Test une_personne_immobile_toute_la_nuit_est_ignoree.
 
 Version Rust 2.108.5 : routes/soupe_pilotage.rs — cycles_du_jour() : un cycle est « fait » si effectue=1 OU si soupe_distribution a des vannes servies le même jour pour la même séquence et formule (le Mega-feeder laisse effectue=0 ; alerte soupe_repas fausse chaque matin à 06:30 du 03/12 au 10/12). Test repas_servi_sans_case_effectue_n_alerte_pas.
 
