@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.6** — Caméras : une « personne » immobile (objet pris pour quelqu'un) n'est plus photographiée toute la nuit.
+Version actuelle : **2.108.7** — Caméras : une place reconnue comme « personne » fixe est retenue 7 jours (plus de photo quand l'objet réapparaît).
 
+
+Version Rust 2.108.7 : routes/cameras.rs — sans_personnes_immobiles() : une place confirmée fixe (vue ≥ 5 min) est gardée 7 jours après la dernière vue (OUBLI_PERSONNE_FIXE_CONFIRMEE), une place non confirmée reste oubliée après 1 h. Ext Nord : l'objet revenu à 01:12 et 05:24 le 12/12 après plus d'une heure d'absence refaisait une photo.
 
 Version Rust 2.108.6 : routes/cameras.rs — sans_personnes_immobiles() : une personne de score < 70 % restée à la même place (recouvrement > 0,7) plus de 5 min est retirée tant qu'elle ne bouge pas ; place oubliée après 1 h sans la revoir (Suivi.personnes_fixes). Ext Nord : 84 fausses personnes la nuit du 10 au 11/12 (scores 52–64 %). Simulation sur l'historique : 90 passages sur 419 retirés. Test une_personne_immobile_toute_la_nuit_est_ignoree.
 

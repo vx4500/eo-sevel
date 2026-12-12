@@ -837,8 +837,13 @@ fn retenir(deja_la: &mut Vec<(crate::detection::Boite, Instant)>, objets: &[crat
 /// détecteur prend pour quelqu'un : on l'ignore tant qu'elle ne bouge pas.
 /// Une vraie personne bouge, ou est reconnue avec un score d'au moins 70 %.
 const PERSONNE_FIXE_APRES: StdDuration = StdDuration::from_secs(300);
-/// Une place « fixe » non revue depuis une heure est oubliée.
+/// Une place pas encore reconnue comme fixe, non revue depuis une heure, est
+/// oubliée.
 const OUBLI_PERSONNE_FIXE: StdDuration = StdDuration::from_secs(3600);
+/// Une place reconnue comme fixe est gardée 7 jours après la dernière fois où
+/// elle a été revue : l'objet qui réapparaît la nuit suivante (le détecteur
+/// le perd et le retrouve) est ignoré tout de suite.
+const OUBLI_PERSONNE_FIXE_CONFIRMEE: StdDuration = StdDuration::from_secs(7 * 24 * 3600);
 const SCORE_PERSONNE_SURE: f32 = 0.7;
 const MEME_PLACE_PERSONNE: f32 = 0.7;
 
@@ -850,7 +855,11 @@ fn sans_personnes_immobiles(
     maintenant: Instant,
 ) -> usize {
     use crate::detection::{recouvrement, Genre};
-    fixes.retain(|(_, _, vu)| maintenant.saturating_duration_since(*vu) < OUBLI_PERSONNE_FIXE);
+    fixes.retain(|(_, depuis, vu)| {
+        let absente = maintenant.saturating_duration_since(*vu);
+        let confirmee = vu.saturating_duration_since(*depuis) >= PERSONNE_FIXE_APRES;
+        absente < OUBLI_PERSONNE_FIXE || (confirmee && absente < OUBLI_PERSONNE_FIXE_CONFIRMEE)
+    });
     let avant = objets.len();
     objets.retain(|o| {
         if o.genre != Genre::Personne || o.score >= SCORE_PERSONNE_SURE {
@@ -1567,9 +1576,17 @@ mod tests {
         // Toujours là au matin (revue au moins une fois par heure) : ignorée.
         let mut objets = vec![poteau];
         assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(50)), 1);
-        // Plus revue depuis plus d'une heure : oubliée, elle repart de zéro.
+        // Revue la nuit suivante après des heures sans la voir : la place est
+        // reconnue comme fixe, ignorée tout de suite.
         let mut objets = vec![poteau];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(200)), 1);
+        // La personne vue une seule fois ailleurs (pas fixe) est oubliée après
+        // une heure : si quelqu'un revient là, il est gardé.
+        let mut objets = vec![Boite { x: 0.6, ..poteau }];
         assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(200)), 0);
+        // Plus revue depuis plus de 7 jours : la place fixe est oubliée aussi.
+        let mut objets = vec![poteau];
+        assert_eq!(sans_personnes_immobiles(&mut objets, &mut fixes, a(200 + 8 * 24 * 60)), 0);
     }
 
     #[test]

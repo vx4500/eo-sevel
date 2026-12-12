@@ -1,4 +1,4 @@
-# EO_Sevel — portage Rust 2.108.6
+# EO_Sevel — portage Rust 2.108.7
 
 ## Ce qui est déjà natif Rust
 
