@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.7** — Caméras : une place reconnue comme « personne » fixe est retenue 7 jours (plus de photo quand l'objet réapparaît).
+Version actuelle : **2.108.8** — Économique → Aliment : chaque livraison a un lien « Modifier la saisie » (date, fournisseur, produit, silo, tonnage, montant HT, n° de facture) ; le choix des bandes ne change pas.
 
+
+Version Rust 2.108.8 : routes/mod.rs — economique_aliment_modifier (POST /economique/aliment/{id}/modifier, rédacteur + CSRF) met à jour date, fournisseur, produit, silo, tonnage, montant_ht (economic_amount, négatif pour un avoir) et num_facture d'une livraisonaliment, sans toucher aux affectations de bandes ; retour sur #aliment-{id}. templates/economique.html — formulaire <details> « Modifier la saisie » sous le produit, visible seulement si session.peut_modifier. Tests modifier_aliment_tests et livraison_aliment_modifiable.
 
 Version Rust 2.108.7 : routes/cameras.rs — sans_personnes_immobiles() : une place confirmée fixe (vue ≥ 5 min) est gardée 7 jours après la dernière vue (OUBLI_PERSONNE_FIXE_CONFIRMEE), une place non confirmée reste oubliée après 1 h. Ext Nord : l'objet revenu à 01:12 et 05:24 le 12/12 après plus d'une heure d'absence refaisait une photo.
 

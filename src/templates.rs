@@ -534,6 +534,22 @@ mod tests {
     }
 
     #[test]
+    fn livraison_aliment_modifiable() {
+        let html=super::build().unwrap().get_template("economique.html").unwrap().render(minijinja::context! {
+            secteur=>"aliment", session=>serde_json::json!({"role":"admin","peut_modifier":true,"csrf":"test"}),
+            aliments=>serde_json::json!([{"id":137,"date":"2026-12-09","fournisseur":"Fournisseur","produit":"FINITION GR","silo":"01","tonnage":7.84,"montant_ht":2500.5,"num_facture":"F1","bandes_affectees":"B4","bandes_ids":"4"}])
+        }).unwrap();
+        assert!(html.contains("action=\"/economique/aliment/137/modifier\""));
+        assert!(html.contains("value=\"7.84\""));
+        assert!(html.contains("value=\"2026-12-09\""));
+        let lecture=super::build().unwrap().get_template("economique.html").unwrap().render(minijinja::context! {
+            secteur=>"aliment", session=>serde_json::json!({"role":"lecture","peut_modifier":false,"csrf":"test"}),
+            aliments=>serde_json::json!([{"id":137,"date":"2026-12-09","montant_ht":1.0,"bandes_affectees":"B4"}])
+        }).unwrap();
+        assert!(!lecture.contains("Modifier la saisie"));
+    }
+
+    #[test]
     fn verrat_toutes_bandes_reste_lisible() {
         let html=super::build().unwrap().get_template("economique.html").unwrap().render(minijinja::context! {
             secteur=>"genetique", session=>serde_json::json!({"role":"admin","peut_modifier":true,"csrf":"test"}),

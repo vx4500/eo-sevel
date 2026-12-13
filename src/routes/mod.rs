@@ -568,6 +568,7 @@ pub fn router(state: AppState) -> Router {
             post(economique_import_annuler),
         )
         .route("/economique/aliment", post(economique_aliment))
+        .route("/economique/aliment/{id}/modifier", post(economique_aliment_modifier))
         .route("/economique/veto", post(economique_veto))
         .route("/economique/veto/{id}/rubrique", post(economique_veto_rubrique))
         .route("/economique/vente", post(economique_vente))
@@ -10198,7 +10199,7 @@ async fn economique(
     let ventes = ventes::rows(&state.pool).await?;
     let achats = generic_rows(&state.pool,"SELECT id,date,'aliment' AS categorie,produit AS libelle,tonnage AS quantite,montant_ht FROM livraisonaliment UNION ALL SELECT id,date,'vétérinaire',produit,quantite,montant_ht FROM achatveto UNION ALL SELECT id,date,'semence',designation,nb_doses,montant_ht FROM achatsemence UNION ALL SELECT id,date,'génétique',designation,nb_animaux,montant_ht FROM achatgenetique ORDER BY date DESC,id DESC LIMIT 50").await?;
     let genetiques = generic_rows(&state.pool,"SELECT a.id,a.date,a.toutes_bandes,a.num_facture,a.fournisseur,a.designation,a.nb_animaux,a.poids_total,a.montant_ht,CASE WHEN a.montant_ht IS NULL THEN 1 ELSE 0 END AS ht_manquant,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='genetique' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatgenetique a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
-    let mut aliments = generic_rows(&state.pool,"SELECT a.id,a.date,a.stade_aliment,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.tonnage,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM livraisonaliment a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
+    let mut aliments = generic_rows(&state.pool,"SELECT a.id,a.date,a.stade_aliment,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.silo,a.tonnage,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM livraisonaliment a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     let mut veterinaires = generic_rows(&state.pool,"SELECT a.id,a.rubrique,a.date,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.quantite,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='veto' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatveto a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     crate::affectation::explain_unassigned(&state.pool, "aliment", &mut aliments).await?;
     crate::affectation::explain_unassigned(&state.pool, "veto", &mut veterinaires).await?;
@@ -11631,6 +11632,35 @@ async fn economique_aliment(
     sqlx::query("INSERT INTO livraisonaliment(date,fournisseur,produit,silo,tonnage,pu_ht,montant_ht,num_facture,site,bande_id) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(form_date(&form,"date")?).bind(form_text(&form,"fournisseur")).bind(form_text(&form,"produit")).bind(form_text(&form,"silo")).bind(form_f64(&form,"tonnage")).bind(form_f64(&form,"pu_ht")).bind(amount).bind(form_text(&form,"num_facture")).bind(form_text(&form,"site")).bind(form_i64(&form,"bande_id")).execute(&state.pool).await?;
     db::auto_assign_economic_invoices(&state.pool).await?;
     Ok(Redirect::to("/economique").into_response())
+}
+/// Corrige la saisie d'une livraison d'aliment (date, fournisseur, produit,
+/// présentation, tonnage, montant, facture). Les bandes choisies ne changent
+/// pas : elles se modifient à part.
+async fn economique_aliment_modifier(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let amount = economic_amount(&form, "montant_ht")
+        .ok_or_else(|| AppError::Invalid("Montant HT obligatoire".into()))?;
+    let fait = sqlx::query("UPDATE livraisonaliment SET date=?,fournisseur=?,produit=?,silo=?,tonnage=?,montant_ht=?,num_facture=? WHERE id=?")
+        .bind(form_date(&form, "date")?)
+        .bind(form_text(&form, "fournisseur"))
+        .bind(form_text(&form, "produit"))
+        .bind(form_text(&form, "silo"))
+        .bind(form_f64(&form, "tonnage"))
+        .bind(amount)
+        .bind(form_text(&form, "num_facture"))
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    if fait.rows_affected() != 1 {
+        return Err(AppError::NotFound);
+    }
+    Ok(Redirect::to(&format!("/economique?secteur=aliment#aliment-{id}")).into_response())
 }
 async fn economique_veto(
     State(state): State<AppState>,
@@ -16729,6 +16759,28 @@ mod commandes_clients_tests {
             assert!(html.contains("cmd-annonce"));
             assert!(farm_alerts(&pool).await?.to_string().contains("Nouvelles commandes clients"));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod modifier_aliment_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn la_saisie_d_une_livraison_d_aliment_se_corrige() -> anyhow::Result<()> {
+        let state = super::documents::tests::state().await;
+        sqlx::raw_sql("INSERT INTO livraisonaliment(id,date,fournisseur,produit,silo,tonnage,montant_ht,num_facture) VALUES(7,'2026-12-09','Coop','FINITION','01',7.84,2500,'F1')")
+            .execute(&state.pool).await?;
+        let form: HashMap<String, String> = [
+            ("csrf_token", "test"), ("date", "2026-12-08"), ("fournisseur", "Coop"), ("produit", "CROISSANCE"),
+            ("silo", "03"), ("tonnage", "6,5"), ("montant_ht", "1999,90"), ("num_facture", "F2"),
+        ].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        economique_aliment_modifier(State(state.clone()), Extension(super::documents::tests::session()), Path(7), Form(form.clone())).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let ligne: (String, String, String, f64, f64, String) = sqlx::query_as("SELECT date,produit,silo,tonnage,montant_ht,num_facture FROM livraisonaliment WHERE id=7")
+            .fetch_one(&state.pool).await?;
+        assert_eq!(ligne, ("2026-12-08".into(), "CROISSANCE".into(), "03".into(), 6.5, 1999.9, "F2".into()));
+        assert!(economique_aliment_modifier(State(state.clone()), Extension(super::documents::tests::session()), Path(99), Form(form)).await.is_err(), "ligne inconnue");
         Ok(())
     }
 }
