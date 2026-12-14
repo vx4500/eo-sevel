@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.110.1** — Économique : « Modifier la saisie » aussi pour les factures de génétique, de vétérinaire et de semence.
+Version actuelle : **2.110.2** — Aliment réparti selon les animaux présents sur le site livré, bandes du site seules proposées ; aperçu d’import des truies : n° de travail modifiable, naissance, âge, père, mère.
 
+
+Version Rust 2.110.2 : affectation.rs — effectifs_sur_sites() (entrées/sorties par site et espèce) ; parts_presence() compte d’abord les animaux des sites livrés (truies ou porcs selon le stade), repli sur charger_presence ; repartir_aliment() appelé après un choix manuel de bandes et par refresh(). routes/mod.rs — page économique : bandes_site_ids (cycle_present sur les sites de la facture, aliment et véto) et parts_txt ; templates/economique.html : bandes hors site repliées dans « Autres bandes », pourcentages affichés. Import truies : aperçu avec date de naissance, âge en semaines, père, mère ; n° de travail num_travail_<ligne> modifiable, doublons refusés à la confirmation. Tests aliment_reparti_selon_les_porcs_du_site_livre, import_truies_numero_tests.
 
 Version Rust 2.110.1 : routes/mod.rs — modifier_facture() commun + routes POST /economique/genetique|veto|semence/{id}/modifier (rédacteur + CSRF, montant obligatoire via economic_amount, journal) ; génétique : date, n° facture, fournisseur, désignation, nb_animaux, poids_total, montant_ht avec ht_manuel=1 ; véto : produit, quantité ; semence : désignation, nb_doses. Affectations aux bandes inchangées. templates/economique.html : formulaires <details> et ancres genetique-/semence-{id}. Test modifier_factures_tests.
 

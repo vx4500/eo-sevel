@@ -550,6 +550,12 @@ pub(super) async fn economique_facture_affectations(
             .await
             .map_err(AppError::Internal)?;
     }
+    // Aliment partagé : part de chaque bande selon ses animaux sur le site livré.
+    if category == "aliment" {
+        crate::affectation::repartir_aliment(&state.pool, id)
+            .await
+            .map_err(AppError::Internal)?;
+    }
     Ok(Redirect::to(&format!(
         "/economique?secteur={redirect}#facture-{category}-{id}"
     ))

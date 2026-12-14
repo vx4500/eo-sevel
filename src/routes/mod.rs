@@ -6147,6 +6147,14 @@ async fn truies_analyser_bytes(
             .bind(payload.to_string())
             .execute(&mut *tx)
             .await?;
+        // Âge en semaines à l'entrée (ou aujourd'hui), comme sur les bons.
+        let age_semaines = date_naissance.as_deref().and_then(parse_stored_date).map(|naissance| {
+            let reference = date_entree
+                .as_deref()
+                .and_then(parse_stored_date)
+                .unwrap_or_else(|| Local::now().date_naive());
+            (reference - naissance).num_days() / 7
+        });
         preview_rows.push(json!({
             "ligne": index + 2,
             "action": action,
@@ -6156,6 +6164,10 @@ async fn truies_analyser_bytes(
             "rfid": field("rfid"),
             "race": field("race"),
             "bande_code": field("bande_code"),
+            "date_naissance": date_naissance,
+            "age_semaines": age_semaines,
+            "pere_national": field("pere_national"),
+            "mere_national": field("mere_national"),
         }));
     }
     let summary = json!({"ajouter": additions, "ignorer": ignored, "erreur": errors});
@@ -6201,6 +6213,7 @@ async fn truies_import_confirmer(
     .fetch_all(&mut *tx)
     .await?;
     let mut added = 0_i64;
+    let mut numeros_vus = HashSet::new();
     for (line, raw) in rows {
         let data: Value = serde_json::from_str(&raw)
             .map_err(|_| AppError::Invalid(format!("Données invalides à la ligne {line}")))?;
@@ -6209,8 +6222,17 @@ async fn truies_import_confirmer(
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty())
         };
-        let number = value("num_travail")
+        // N° de travail personnalisé dans l'aperçu, sinon celui du fichier.
+        let personnalise = form_text(&form, &format!("num_travail_{line}"));
+        let number = personnalise
+            .as_deref()
+            .or(value("num_travail"))
             .ok_or_else(|| AppError::Invalid(format!("Numéro absent à la ligne {line}")))?;
+        if !numeros_vus.insert(number.trim().to_lowercase()) {
+            return Err(AppError::Invalid(format!(
+                "Le n° de travail {number} est donné deux fois ; import entièrement annulé"
+            )));
+        }
         let checked_date = |key: &str| -> AppResult<Option<String>> {
             value(key)
                 .map(|raw| {
@@ -6232,7 +6254,7 @@ async fn truies_import_confirmer(
         .await?;
         if exists > 0 {
             return Err(AppError::Invalid(format!(
-                "La truie {number} a été ajoutée depuis l'aperçu ; import entièrement annulé"
+                "Une truie active porte déjà le n° de travail {number} ; import entièrement annulé"
             )));
         }
         sqlx::query("INSERT INTO truie(num_travail,num_national,rfid,race,date_entree,date_naissance,bande_code,note,pere_national,mere_national,statut,rang,reformee,mere_cochette,source_import_id) VALUES(?,?,?,?,?,?,?,?,?,?,'active',0,0,0,?)")
@@ -10350,10 +10372,31 @@ async fn economique(
     let ventes = ventes::rows(&state.pool).await?;
     let achats = generic_rows(&state.pool,"SELECT id,date,'aliment' AS categorie,produit AS libelle,tonnage AS quantite,montant_ht FROM livraisonaliment UNION ALL SELECT id,date,'vétérinaire',produit,quantite,montant_ht FROM achatveto UNION ALL SELECT id,date,'semence',designation,nb_doses,montant_ht FROM achatsemence UNION ALL SELECT id,date,'génétique',designation,nb_animaux,montant_ht FROM achatgenetique ORDER BY date DESC,id DESC LIMIT 50").await?;
     let genetiques = generic_rows(&state.pool,"SELECT a.id,a.date,a.toutes_bandes,a.num_facture,a.fournisseur,a.designation,a.nb_animaux,a.poids_total,a.montant_ht,CASE WHEN a.montant_ht IS NULL THEN 1 ELSE 0 END AS ht_manquant,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='genetique' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatgenetique a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
-    let mut aliments = generic_rows(&state.pool,"SELECT a.id,a.date,a.stade_aliment,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.silo,a.tonnage,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM livraisonaliment a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
+    let mut aliments = generic_rows(&state.pool,"SELECT a.id,a.date,a.stade_aliment,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.silo,a.tonnage,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id),'') AS bandes_ids,(SELECT GROUP_CONCAT(b.code||' '||CAST(ROUND(af.part*100) AS INTEGER)||' %',' · ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.part IS NOT NULL) AS parts_txt,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM livraisonaliment a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     let mut veterinaires = generic_rows(&state.pool,"SELECT a.id,a.rubrique,a.date,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.quantite,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='veto' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatveto a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     crate::affectation::explain_unassigned(&state.pool, "aliment", &mut aliments).await?;
     crate::affectation::explain_unassigned(&state.pool, "veto", &mut veterinaires).await?;
+    // Bandes présentes sur les sites de la facture à sa date : seules
+    // proposées d'office dans le choix des bandes.
+    for facture in aliments.iter_mut().chain(veterinaires.iter_mut()) {
+        let Some(date) = facture["date_reference"]
+            .as_str()
+            .filter(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let sites = crate::affectation::selected_sites(&state.pool, facture["sites_json"].as_str().unwrap_or("[]"), facture["site"].as_str())
+            .await
+            .map_err(AppError::Internal)?;
+        if sites.is_empty() {
+            continue;
+        }
+        let ids = crate::affectation::cycle_present(&state.pool, &date, &sites, "tous")
+            .await
+            .map_err(AppError::Internal)?;
+        facture["bandes_site_ids"] = json!(ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","));
+    }
     let rubriques_veto: Vec<(String, f64)> = sqlx::query_as("SELECT COALESCE(rubrique,'veto'), CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achatveto GROUP BY 1")
         .fetch_all(&state.pool)
         .await?;
@@ -17124,6 +17167,39 @@ mod modifier_factures_tests {
         assert!(economique_veto_modifier(State(state.clone()), Extension(session), Path(4), Form(form(&[
             ("csrf_token", "test"), ("date", "2026-12-04"),
         ]))).await.is_err(), "montant obligatoire");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod import_truies_numero_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn le_numero_de_travail_se_personnalise_dans_l_apercu() -> anyhow::Result<()> {
+        let state = super::documents::tests::state().await;
+        let session = super::documents::tests::session();
+        let csv = "num_travail;num_national;race;date_entree;date_naissance;pere_national;mere_national;note\n\
+625875;FR85JG2625875;DBYL1;2026-12-14;2026-06-12;06421053753;FR85JG2415622;bon\n\
+625883;FR85JG2625883;DBYL1;2026-12-14;2026-06-13;05221101565;FR85JG2521251;bon\n";
+        truies_analyser_bytes(&state, &session, csv.as_bytes(), "bon.pdf").await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let token: String = sqlx::query_scalar("SELECT token FROM importjournal WHERE type_import='truies'").fetch_one(&state.pool).await?;
+        let form = |paires: &[(&str, &str)]| -> HashMap<String, String> {
+            paires.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        // Deux fois le même numéro : refusé, rien n'est créé.
+        assert!(truies_import_confirmer(State(state.clone()), Extension(session.clone()), Form(form(&[
+            ("csrf_token", "test"), ("token", &token), ("num_travail_2", "C1"), ("num_travail_3", "c1"),
+        ]))).await.is_err());
+        truies_import_confirmer(State(state.clone()), Extension(session.clone()), Form(form(&[
+            ("csrf_token", "test"), ("token", &token), ("num_travail_2", "C1"), ("num_travail_3", ""),
+        ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let truies: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT num_travail,num_national,pere_national,mere_national FROM truie ORDER BY num_national").fetch_all(&state.pool).await?;
+        assert_eq!(truies, vec![
+            ("C1".into(), "FR85JG2625875".into(), Some("06421053753".into()), Some("FR85JG2415622".into())),
+            ("625883".into(), "FR85JG2625883".into(), Some("05221101565".into()), Some("FR85JG2521251".into())),
+        ]);
         Ok(())
     }
 }

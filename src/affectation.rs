@@ -15,6 +15,32 @@ SELECT b.id,'porc',-d.nombre,s.site_id FROM declarationmort d JOIN bande b ON b.
 SELECT DISTINCT bande_id FROM presents WHERE json_array_length(?)=0 OR site_id IN(SELECT value FROM json_each(?)) ORDER BY bande_id"#).bind(date).bind(date).bind(date).bind(&json).bind(&json).fetch_all(pool).await?)
 }
 
+/// Animaux de chaque bande présents ce jour-là sur les sites donnés (tous si
+/// aucun), d'après les entrées/sorties ; `espece` restreint aux truies ou aux porcs.
+pub async fn effectifs_sur_sites(
+    pool: &SqlitePool,
+    date: &str,
+    sites: &[i64],
+    espece: Option<&str>,
+) -> anyhow::Result<std::collections::HashMap<i64, i64>> {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+    let json = serde_json::to_string(sites)?;
+    let lignes: Vec<(i64, i64)> = sqlx::query_as(r#"WITH mouvements AS (
+SELECT t.bande_id,COALESCE(t.espece,'porc') AS espece,t.nombre AS n,sd.site_id FROM transfert t LEFT JOIN casesalle cd ON cd.id=t.case_dest_id JOIN salle sd ON sd.id=COALESCE(cd.salle_id,t.salle_dest_id) WHERE date(t.date)<=date(?1)
+UNION ALL
+SELECT t.bande_id,COALESCE(t.espece,'porc'),-t.nombre,ss.site_id FROM transfert t LEFT JOIN casesalle cs ON cs.id=t.case_source_id JOIN salle ss ON ss.id=COALESCE(cs.salle_id,t.salle_source_id) WHERE date(t.date)<=date(?1)
+UNION ALL
+SELECT b.id,'porc',-d.nombre,s.site_id FROM declarationmort d JOIN bande b ON b.code=d.bande_code JOIN casesalle c ON c.id=d.case_id JOIN salle s ON s.id=c.salle_id WHERE date(d.date)<=date(?1)
+), presents AS (SELECT bande_id,site_id,espece,SUM(COALESCE(n,0)) AS effectif FROM mouvements WHERE bande_id IS NOT NULL GROUP BY bande_id,site_id,espece HAVING SUM(COALESCE(n,0))>0)
+SELECT bande_id,SUM(effectif) FROM presents WHERE (json_array_length(?2)=0 OR site_id IN(SELECT value FROM json_each(?2))) AND (?3 IS NULL OR espece=?3) GROUP BY bande_id"#)
+        .bind(date)
+        .bind(&json)
+        .bind(espece)
+        .fetch_all(pool)
+        .await?;
+    Ok(lignes.into_iter().collect())
+}
+
 pub async fn selected_sites(
     pool: &SqlitePool,
     raw: &str,
@@ -229,16 +255,30 @@ pub async fn boars(pool: &SqlitePool) -> anyhow::Result<u64> {
     tx.commit().await?;
     Ok(changed)
 }
-/// Part de chaque bande au prorata de ses animaux présents ce jour-là.
+/// Part de chaque bande au prorata de ses animaux présents ce jour-là : sur
+/// les sites livrés d'abord (entrées/sorties), sinon d'après la présence
+/// calculée de chaque bande.
 async fn parts_presence(
     pool: &SqlitePool,
     bands: &[i64],
     date: Option<&str>,
     stage: &str,
+    sites: &[i64],
 ) -> anyhow::Result<Vec<Option<f64>>> {
     let Some(day) = date.and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) else {
         return Ok(vec![None; bands.len()]);
     };
+    let espece = match stage {
+        "gestation" | "lactation" | "sous_mere" | "truies" => Some("truie"),
+        "ps" | "croissance" | "finition" => Some("porc"),
+        _ => None,
+    };
+    let sur_site = effectifs_sur_sites(pool, &day.format("%Y-%m-%d").to_string(), sites, espece).await?;
+    let poids_site: Vec<f64> = bands.iter().map(|b| *sur_site.get(b).unwrap_or(&0) as f64).collect();
+    let total_site: f64 = poids_site.iter().sum();
+    if total_site > 0.0 {
+        return Ok(poids_site.iter().map(|p| Some(p / total_site)).collect());
+    }
     let mut poids = Vec::new();
     for band in bands {
         let (truies, porcs) = match crate::routes::charger_presence(pool, *band).await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
@@ -300,7 +340,7 @@ pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::
         // porcs pour post-sevrage/croissance/finition, tous sinon). Sans
         // effectif connu, parts égales (part NULL).
         let parts = if category == "aliment" {
-            parts_presence(pool, &bands, date_livraison.as_deref(), stage).await?
+            parts_presence(pool, &bands, date_livraison.as_deref(), stage, &sites).await?
         } else {
             vec![None; bands.len()]
         };
@@ -314,34 +354,55 @@ pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::
     if category == "aliment" {
         // Factures partagées à la main entre plusieurs bandes : le choix des
         // bandes reste celui de l'éleveur, seule la part suit la présence.
-        let partagees: Vec<(i64, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT x.id,COALESCE(NULLIF(trim(x.date_reference),''),trim(x.date)),x.stade_aliment,x.produit FROM livraisonaliment x \
+        let partagees: Vec<i64> = sqlx::query_scalar(
+            "SELECT x.id FROM livraisonaliment x \
              WHERE (SELECT COUNT(*) FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id)>1 \
              AND EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id AND a.automatique=0)",
         )
         .fetch_all(pool)
         .await?;
-        for (id, date, stade, produit) in partagees {
-            let stade = stade.unwrap_or_else(|| "auto".into());
-            let stage = if stade == "auto" { feed_stage(produit.as_deref().unwrap_or_default()) } else { &stade };
-            let bands: Vec<i64> = sqlx::query_scalar(
-                "SELECT bande_id FROM affectationfacturebande WHERE categorie='aliment' AND facture_id=? ORDER BY id",
-            )
-            .bind(id)
-            .fetch_all(pool)
-            .await?;
-            let parts = parts_presence(pool, &bands, date.as_deref(), stage).await?;
-            for (band, part) in bands.into_iter().zip(parts) {
-                sqlx::query("UPDATE affectationfacturebande SET part=? WHERE categorie='aliment' AND facture_id=? AND bande_id=?")
-                    .bind(part)
-                    .bind(id)
-                    .bind(band)
-                    .execute(pool)
-                    .await?;
-            }
+        for id in partagees {
+            repartir_aliment(pool, id).await?;
         }
     }
     Ok(count)
+}
+
+/// Recalcule la part de chaque bande d'une livraison d'aliment (bandes
+/// choisies à la main ou proposées) selon les animaux présents sur les
+/// sites livrés à la date de livraison.
+pub async fn repartir_aliment(pool: &SqlitePool, id: i64) -> anyhow::Result<()> {
+    type Ligne = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+    let ligne: Option<Ligne> = sqlx::query_as(
+        "SELECT COALESCE(NULLIF(trim(date_reference),''),trim(date)),stade_aliment,produit,sites_json,site FROM livraisonaliment WHERE id=?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((date, stade, produit, brut, site)) = ligne else { return Ok(()) };
+    let sites = selected_sites(pool, brut.as_deref().unwrap_or("[]"), site.as_deref()).await?;
+    let stade = stade.unwrap_or_else(|| "auto".into());
+    let stage = if stade == "auto" { feed_stage(produit.as_deref().unwrap_or_default()) } else { stade.as_str() };
+    let bands: Vec<i64> = sqlx::query_scalar(
+        "SELECT bande_id FROM affectationfacturebande WHERE categorie='aliment' AND facture_id=? ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    let parts = if bands.len() > 1 {
+        parts_presence(pool, &bands, date.as_deref(), stage, &sites).await?
+    } else {
+        vec![None; bands.len()]
+    };
+    for (band, part) in bands.into_iter().zip(parts) {
+        sqlx::query("UPDATE affectationfacturebande SET part=? WHERE categorie='aliment' AND facture_id=? AND bande_id=?")
+            .bind(part)
+            .bind(id)
+            .bind(band)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Explique les prérequis manquants sans modifier les choix de l'éleveur.
@@ -565,6 +626,28 @@ mod tests {
         assert_eq!(count, 0);
         sqlx::raw_sql("INSERT INTO casesalle(id,salle_id,nom) VALUES(1,1,'C1'); INSERT INTO declarationmort(bande_code,date,case_id,nombre) VALUES('B2','2026-04-01',1,20);").execute(&p).await?;
         assert_eq!(present(&p, "2026-04-02", &[]).await?, vec![3]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aliment_reparti_selon_les_porcs_du_site_livre() -> anyhow::Result<()> {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        // Site 2 : B1 231 porcs, B2 87 ; site 1 : B1 72 porcs (non compté pour une livraison au site 2).
+        sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'A'),(2,2,'B'); \
+            INSERT INTO bande(id,code) VALUES(1,'B1'),(2,'B2'),(3,'B3'); \
+            INSERT INTO transfert(date,bande_id,salle_dest_id,nombre,espece) VALUES('2026-11-01',1,2,231,'porc'),('2026-11-01',2,2,154,'porc'),('2026-11-01',1,1,72,'porc'); \
+            INSERT INTO transfert(date,bande_id,salle_source_id,nombre,espece) VALUES('2026-12-05',2,2,67,'porc'); \
+            INSERT INTO livraisonaliment(id,date,montant_ht,sites_json,stade_aliment,produit) VALUES(7,'2026-12-09',2477.44,'[2]','finition','FINITION');").execute(&p).await?;
+        let e = effectifs_sur_sites(&p, "2026-12-09", &[2], Some("porc")).await?;
+        assert_eq!((e.get(&1), e.get(&2)), (Some(&231), Some(&87)));
+        // Choix manuel de B1, B2 et B3 (absente du site) : part au prorata, B3 à 0.
+        sqlx::raw_sql("INSERT INTO affectationfacturebande(categorie,facture_id,bande_id,automatique) VALUES('aliment',7,1,0),('aliment',7,2,0),('aliment',7,3,0);").execute(&p).await?;
+        repartir_aliment(&p, 7).await?;
+        let parts: Vec<(i64, Option<f64>)> = sqlx::query_as("SELECT bande_id,part FROM affectationfacturebande WHERE facture_id=7 ORDER BY bande_id").fetch_all(&p).await?;
+        assert!((parts[0].1.unwrap() - 231.0 / 318.0).abs() < 1e-9);
+        assert!((parts[1].1.unwrap() - 87.0 / 318.0).abs() < 1e-9);
+        assert_eq!(parts[2].1, Some(0.0));
         Ok(())
     }
 
