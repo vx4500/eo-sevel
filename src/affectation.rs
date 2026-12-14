@@ -279,6 +279,33 @@ async fn parts_presence(
     if total_site > 0.0 {
         return Ok(poids_site.iter().map(|p| Some(p / total_site)).collect());
     }
+    // Aliment des truies : leurs déplacements sont rarement saisis comme
+    // transferts ; on compte les truies rattachées à chaque bande ce jour-là
+    // (entrées, pas encore sorties, sur un site livré quand leur salle est connue).
+    if espece == Some("truie") {
+        let jour = day.format("%Y-%m-%d").to_string();
+        let json = serde_json::to_string(sites)?;
+        let mut poids_truies = Vec::new();
+        for band in bands {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM truie t JOIN bande b ON b.code=t.bande_code WHERE b.id=?1 \
+                 AND (t.reformee=0 OR (t.date_reforme IS NOT NULL AND date(t.date_reforme)>date(?2))) \
+                 AND (t.date_entree IS NULL OR date(t.date_entree)<=date(?2)) \
+                 AND (json_array_length(?3)=0 OR t.salle_id IS NULL \
+                      OR (SELECT s.site_id FROM salle s WHERE s.id=t.salle_id) IN (SELECT value FROM json_each(?3)))",
+            )
+            .bind(band)
+            .bind(&jour)
+            .bind(&json)
+            .fetch_one(pool)
+            .await?;
+            poids_truies.push(n as f64);
+        }
+        let total_truies: f64 = poids_truies.iter().sum();
+        if total_truies > 0.0 {
+            return Ok(poids_truies.iter().map(|p| Some(p / total_truies)).collect());
+        }
+    }
     let mut poids = Vec::new();
     for band in bands {
         let (truies, porcs) = match crate::routes::charger_presence(pool, *band).await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
@@ -648,6 +675,25 @@ mod tests {
         assert!((parts[0].1.unwrap() - 231.0 / 318.0).abs() < 1e-9);
         assert!((parts[1].1.unwrap() - 87.0 / 318.0).abs() < 1e-9);
         assert_eq!(parts[2].1, Some(0.0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aliment_truies_reparti_selon_les_truies_de_la_bande() -> anyhow::Result<()> {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        // B1 : 3 truies (dont une réformée avant, une entrée après) → 1 ; B2 : 3 truies, une à l'autre site → 2.
+        sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'G'),(2,2,'G2'); \
+            INSERT INTO bande(id,code) VALUES(1,'B1'),(2,'B2'); \
+            INSERT INTO truie(id,num_travail,statut,rang,reformee,mere_cochette,bande_code,date_entree,date_reforme,salle_id) VALUES \
+              (1,'T1','active',1,0,0,'B1','2026-01-01',NULL,1),(2,'T2','reformee',1,1,0,'B1','2026-01-01','2026-11-01',1),(3,'T3','active',0,0,0,'B1','2026-12-14',NULL,NULL), \
+              (4,'T4','active',1,0,0,'B2',NULL,NULL,1),(5,'T5','active',1,0,0,'B2',NULL,NULL,NULL),(6,'T6','active',1,0,0,'B2',NULL,NULL,2); \
+            INSERT INTO livraisonaliment(id,date,montant_ht,sites_json,stade_aliment,produit) VALUES(8,'2026-11-25',900,'[1]','gestation','GESTA'); \
+            INSERT INTO affectationfacturebande(categorie,facture_id,bande_id,automatique) VALUES('aliment',8,1,0),('aliment',8,2,0);").execute(&p).await?;
+        repartir_aliment(&p, 8).await?;
+        let parts: Vec<Option<f64>> = sqlx::query_scalar("SELECT part FROM affectationfacturebande WHERE facture_id=8 ORDER BY bande_id").fetch_all(&p).await?;
+        assert!((parts[0].unwrap() - 1.0 / 3.0).abs() < 1e-9);
+        assert!((parts[1].unwrap() - 2.0 / 3.0).abs() < 1e-9);
         Ok(())
     }
 

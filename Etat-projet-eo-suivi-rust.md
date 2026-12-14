@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.110.2** — Aliment réparti selon les animaux présents sur le site livré, bandes du site seules proposées ; aperçu d’import des truies : n° de travail modifiable, naissance, âge, père, mère.
+Version actuelle : **2.110.3** — Aliment des truies réparti selon le nombre de truies de chaque bande à la date de livraison.
 
+
+Version Rust 2.110.3 : affectation.rs — parts_presence() : pour un aliment truies sans mouvement de truies sur le site, compte les truies de la bande (bande_code) entrées et non réformées à la date, sur un site livré quand salle_id est connu ; repli sur charger_presence ensuite. Test aliment_truies_reparti_selon_les_truies_de_la_bande.
 
 Version Rust 2.110.2 : affectation.rs — effectifs_sur_sites() (entrées/sorties par site et espèce) ; parts_presence() compte d’abord les animaux des sites livrés (truies ou porcs selon le stade), repli sur charger_presence ; repartir_aliment() appelé après un choix manuel de bandes et par refresh(). routes/mod.rs — page économique : bandes_site_ids (cycle_present sur les sites de la facture, aliment et véto) et parts_txt ; templates/economique.html : bandes hors site repliées dans « Autres bandes », pourcentages affichés. Import truies : aperçu avec date de naissance, âge en semaines, père, mère ; n° de travail num_travail_<ligne> modifiable, doublons refusés à la confirmation. Tests aliment_reparti_selon_les_porcs_du_site_livre, import_truies_numero_tests.
 
