@@ -570,6 +570,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/economique/aliment", post(economique_aliment))
         .route("/economique/aliment/{id}/modifier", post(economique_aliment_modifier))
+        .route("/economique/genetique/{id}/modifier", post(economique_genetique_modifier))
+        .route("/economique/veto/{id}/modifier", post(economique_veto_modifier))
+        .route("/economique/semence/{id}/modifier", post(economique_semence_modifier))
         .route("/economique/veto", post(economique_veto))
         .route("/economique/veto/{id}/rubrique", post(economique_veto_rubrique))
         .route("/economique/vente", post(economique_vente))
@@ -11827,6 +11830,88 @@ async fn economique_aliment_modifier(
     }
     Ok(Redirect::to(&format!("/economique?secteur=aliment#aliment-{id}")).into_response())
 }
+/// Corrige la saisie d'une facture de génétique, de vétérinaire ou de
+/// semence. Les bandes choisies ne changent pas.
+async fn modifier_facture(
+    state: &AppState,
+    session: &SessionData,
+    categorie: &str,
+    id: i64,
+    form: &HashMap<String, String>,
+) -> AppResult<Response> {
+    require_writer(session)?;
+    verify_csrf(session, form)?;
+    let amount = economic_amount(form, "montant_ht")
+        .filter(|x| x.is_finite())
+        .ok_or_else(|| AppError::Invalid("Montant HT obligatoire".into()))?;
+    let date = form_date(form, "date")?;
+    let (requete, ancre) = match categorie {
+        // HT saisi à la main : marqué comme tel, comme « Corriger le HT ».
+        "genetique" => (
+            sqlx::query("UPDATE achatgenetique SET date=?,num_facture=?,fournisseur=?,designation=?,nb_animaux=?,poids_total=?,montant_ht=?,ht_manuel=1 WHERE id=?")
+                .bind(date).bind(form_text(form, "num_facture")).bind(form_text(form, "fournisseur"))
+                .bind(form_text(form, "designation")).bind(form_i64(form, "nb_animaux")).bind(form_f64(form, "poids_total"))
+                .bind(amount).bind(id),
+            format!("/economique?secteur=genetique#genetique-{id}"),
+        ),
+        "veto" => (
+            sqlx::query("UPDATE achatveto SET date=?,num_facture=?,fournisseur=?,produit=?,quantite=?,montant_ht=? WHERE id=?")
+                .bind(date).bind(form_text(form, "num_facture")).bind(form_text(form, "fournisseur"))
+                .bind(form_text(form, "produit")).bind(form_f64(form, "quantite"))
+                .bind(amount).bind(id),
+            format!("/economique?secteur=veterinaire#veto-{id}"),
+        ),
+        "semence" => (
+            sqlx::query("UPDATE achatsemence SET date=?,num_facture=?,fournisseur=?,designation=?,nb_doses=?,montant_ht=? WHERE id=?")
+                .bind(date).bind(form_text(form, "num_facture")).bind(form_text(form, "fournisseur"))
+                .bind(form_text(form, "designation")).bind(form_i64(form, "nb_doses"))
+                .bind(amount).bind(id),
+            format!("/economique?secteur=semence#semence-{id}"),
+        ),
+        _ => return Err(AppError::NotFound),
+    };
+    if requete.execute(&state.pool).await?.rows_affected() != 1 {
+        return Err(AppError::NotFound);
+    }
+    db::journal(
+        &state.pool,
+        &session.identifiant,
+        "modification",
+        categorie,
+        &format!("Facture {id} : saisie corrigée, {amount:.2} HT"),
+        "/economique",
+    )
+    .await;
+    Ok(Redirect::to(&ancre).into_response())
+}
+
+async fn economique_genetique_modifier(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    modifier_facture(&state, &session, "genetique", id, &form).await
+}
+
+async fn economique_veto_modifier(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    modifier_facture(&state, &session, "veto", id, &form).await
+}
+
+async fn economique_semence_modifier(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    modifier_facture(&state, &session, "semence", id, &form).await
+}
+
 async fn economique_veto(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
@@ -16994,6 +17079,51 @@ mod echo_inseminations_tests {
         assert!(inseminations_echographies(State(state.clone()), Extension(session), Form(form(&[
             ("csrf_token", "test"), ("resultat", "pleine"),
         ]))).await.is_err(), "aucune truie cochée");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod modifier_factures_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn les_factures_genetique_veto_et_semence_se_corrigent() -> anyhow::Result<()> {
+        let state = super::documents::tests::state().await;
+        sqlx::raw_sql("INSERT INTO achatgenetique(id,date,num_facture,fournisseur,designation,nb_animaux,montant_ht) VALUES(3,'2026-12-01','G1','Coop','2 cochettes',2,700); \
+            INSERT INTO achatveto(id,date,num_facture,fournisseur,produit,quantite,montant_ht) VALUES(4,'2026-12-01','V1','Labo','Vaccin',1,50); \
+            INSERT INTO achatsemence(id,date,num_facture,fournisseur,designation,nb_doses,montant_ht) VALUES(5,'2026-12-01','S1','CIA','Doses',10,30);")
+            .execute(&state.pool).await?;
+        let form = |paires: &[(&str, &str)]| -> HashMap<String, String> {
+            paires.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let session = super::documents::tests::session();
+        economique_genetique_modifier(State(state.clone()), Extension(session.clone()), Path(3), Form(form(&[
+            ("csrf_token", "test"), ("date", "2026-12-02"), ("num_facture", "G2"), ("fournisseur", "Coop"),
+            ("designation", "6 cochettes"), ("nb_animaux", "6"), ("poids_total", "678"), ("montant_ht", "2100,50"),
+        ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let g: (String, String, String, i64, f64, f64, i64) = sqlx::query_as("SELECT date,num_facture,designation,nb_animaux,poids_total,montant_ht,ht_manuel FROM achatgenetique WHERE id=3")
+            .fetch_one(&state.pool).await?;
+        assert_eq!(g, ("2026-12-02".into(), "G2".into(), "6 cochettes".into(), 6, 678.0, 2100.5, 1));
+        economique_veto_modifier(State(state.clone()), Extension(session.clone()), Path(4), Form(form(&[
+            ("csrf_token", "test"), ("date", "2026-12-03"), ("produit", "Vaccin PCV2"), ("quantite", "2"),
+            ("montant_ht", "40"), ("nature", "avoir"),
+        ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let v: (String, String, f64, f64) = sqlx::query_as("SELECT date,produit,quantite,montant_ht FROM achatveto WHERE id=4")
+            .fetch_one(&state.pool).await?;
+        assert_eq!(v, ("2026-12-03".into(), "Vaccin PCV2".into(), 2.0, -40.0));
+        economique_semence_modifier(State(state.clone()), Extension(session.clone()), Path(5), Form(form(&[
+            ("csrf_token", "test"), ("date", "2026-12-04"), ("designation", "Doses Piétrain"), ("nb_doses", "12"), ("montant_ht", "36"),
+        ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let s: (String, String, i64, f64) = sqlx::query_as("SELECT date,designation,nb_doses,montant_ht FROM achatsemence WHERE id=5")
+            .fetch_one(&state.pool).await?;
+        assert_eq!(s, ("2026-12-04".into(), "Doses Piétrain".into(), 12, 36.0));
+        assert!(economique_semence_modifier(State(state.clone()), Extension(session.clone()), Path(99), Form(form(&[
+            ("csrf_token", "test"), ("date", "2026-12-04"), ("montant_ht", "1"),
+        ]))).await.is_err(), "facture inconnue");
+        assert!(economique_veto_modifier(State(state.clone()), Extension(session), Path(4), Form(form(&[
+            ("csrf_token", "test"), ("date", "2026-12-04"),
+        ]))).await.is_err(), "montant obligatoire");
         Ok(())
     }
 }

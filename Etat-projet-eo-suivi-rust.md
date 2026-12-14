@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.110.0** — Importer un document : un bon de livraison de jeunes reproducteurs (PDF scanné ou photo) devient une liste de cochettes à relire, puis créées à la confirmation.
+Version actuelle : **2.110.1** — Économique : « Modifier la saisie » aussi pour les factures de génétique, de vétérinaire et de semence.
 
+
+Version Rust 2.110.1 : routes/mod.rs — modifier_facture() commun + routes POST /economique/genetique|veto|semence/{id}/modifier (rédacteur + CSRF, montant obligatoire via economic_amount, journal) ; génétique : date, n° facture, fournisseur, désignation, nb_animaux, poids_total, montant_ht avec ht_manuel=1 ; véto : produit, quantité ; semence : désignation, nb_doses. Affectations aux bandes inchangées. templates/economique.html : formulaires <details> et ancres genetique-/semence-{id}. Test modifier_factures_tests.
 
 Version Rust 2.110.0 : nouveau module bon_reproducteurs.rs — lire() reconnaît un bon (« reproducteur » + « tatouage ») et lit chaque ligne (tatouage, n° spécifique, race, naissance, père, mère, sexe ; mâles écartés), n° du bon, vendeur, date de livraison ; numero_travail = 6 derniers chiffres du n° national ; en_liste() produit le CSV de l’import truies. routes/mod.rs — pdf_analyser_bytes : pour un seul fichier, un bon reconnu part vers truies_analyser_bytes (aperçu puis confirmation) ; si le texte parle de reproducteurs sans ligne lisible, relecture economic_import::ocr_libre (tesseract --psm 3, le psm 6 des factures rend le tableau quadrillé illisible). Import truies : pere_national et mere_national repris. Tests lit_un_bon_scanne, une_facture_n_est_pas_un_bon, bon_reel (ignoré, EO_TEST_BON).
 
