@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.109.1** — Inséminations : écho « À revoir » qui crée un rappel 48 h plus tard avec les truies concernées.
+Version actuelle : **2.109.2** — Bandes : en gestation, dès qu’une écho est saisie, la colonne Truies compte seulement les truies pleines (détail vides, à revoir, sans écho, total).
 
+
+Version Rust 2.109.2 : routes/mod.rs — echos_de_la_bande() : dernière écho (echo/echographie, bande_id de la bande) de chaque truie non réformée de bande_code → pleines/vides/à revoir/sans écho ; page /bandes : si stade Gestation et au moins une écho, champs truies_pleines, truies_vides, truies_a_revoir, truies_sans_echo. templates/bandes.html affiche les pleines en gros, le détail en petit. Test echos_bande_tests.
 
 Version Rust 2.109.1 : routes/mod.rs — inseminations_echographies : résultat douteuse (libellé « À revoir (rappel dans 48 h) ») → une tache type Rappel « Revoir l’écho : truie(s) N° », bande de la page (ou bande unique des truies en verraterie), échéance date de l’écho + 2 jours. Colonne Écho : « à revoir ». Test étendu.
 

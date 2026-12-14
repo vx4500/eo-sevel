@@ -2821,6 +2821,50 @@ fn band_view(
     }
 }
 
+/// Résultat de la dernière écho de chaque truie présente dans la bande.
+#[derive(Debug, Default, PartialEq)]
+struct EchosBande {
+    pleines: i64,
+    vides: i64,
+    a_revoir: i64,
+    sans_echo: i64,
+}
+
+async fn echos_de_la_bande(pool: &SqlitePool, bande_id: i64, code: &str) -> AppResult<EchosBande> {
+    let (pleines, vides, a_revoir, sans_echo): (i64, i64, i64, i64) = sqlx::query_as(
+        "WITH d AS (SELECT (SELECT lower(COALESCE(e.resultat,'')) FROM evenement e WHERE e.truie_id=t.id AND e.bande_id=?1 \
+           AND e.type IN('echo','echographie') ORDER BY e.date DESC,e.id DESC LIMIT 1) AS r \
+           FROM truie t WHERE t.bande_code=?2 AND t.reformee=0) \
+         SELECT COALESCE(SUM(r IN('pleine','positive','positif','oui')),0),COALESCE(SUM(r IN('vide','negative','negatif','non')),0),\
+           COALESCE(SUM(r IS NOT NULL AND r NOT IN('pleine','positive','positif','oui','vide','negative','negatif','non')),0),COALESCE(SUM(r IS NULL),0) FROM d",
+    )
+    .bind(bande_id)
+    .bind(code)
+    .fetch_one(pool)
+    .await?;
+    Ok(EchosBande { pleines, vides, a_revoir, sans_echo })
+}
+
+#[cfg(test)]
+mod echos_bande_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn seules_les_truies_pleines_comptent_apres_l_echo() -> anyhow::Result<()> {
+        let state = super::documents::tests::state().await;
+        sqlx::raw_sql("INSERT INTO bande(id,code,active) VALUES(1,'B1.47',1); \
+            INSERT INTO truie(id,num_travail,statut,rang,reformee,mere_cochette,bande_code) VALUES \
+              (1,'T1','vide',1,0,0,'B1.47'),(2,'T2','vide',1,0,0,'B1.47'),(3,'T3','vide',1,0,0,'B1.47'),(4,'T4','vide',1,0,0,'B1.47'),(5,'T5','vide',1,1,0,'B1.47'); \
+            INSERT INTO evenement(type,date,truie_id,bande_id,resultat,suivi_actif) VALUES \
+              ('echographie','2026-12-01',1,1,'douteuse',0),('echographie','2026-12-03',1,1,'pleine',0), \
+              ('echo','2026-12-02',2,1,'vide',0),('echographie','2026-12-02',3,1,'douteuse',0),('echographie','2026-12-02',5,1,'pleine',0);")
+            .execute(&state.pool).await?;
+        let e = echos_de_la_bande(&state.pool, 1, "B1.47").await?;
+        assert_eq!(e, EchosBande { pleines: 1, vides: 1, a_revoir: 1, sans_echo: 1 });
+        Ok(())
+    }
+}
+
 async fn actual_band_stage(pool: &SqlitePool, band: &Bande) -> AppResult<Option<String>> {
     // Priorité à l'emplacement physique réel des porcelets/porcs : un
     // sevrage effectué via un simple mouvement de case (sans passer par le
@@ -3231,6 +3275,7 @@ async fn bandes(
     let schedule = load_band_schedule(&state.pool).await?;
     let mut views = Vec::new();
     let mut sevrees: Vec<bool> = Vec::new();
+    let mut echos: Vec<EchosBande> = Vec::new();
     for band in bands {
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM truie WHERE bande_code=? AND reformee=0")
@@ -3250,6 +3295,7 @@ async fn bandes(
         .fetch_one(&state.pool)
         .await?;
         sevrees.push(sevrages > 0 && ouvertes == 0);
+        echos.push(echos_de_la_bande(&state.pool, band.id, &band.code).await?);
         views.push(band_view(
             &band,
             count,
@@ -3261,9 +3307,17 @@ async fn bandes(
     }
     let mut vues = serde_json::to_value(views).unwrap_or_default();
     if let Some(liste) = vues.as_array_mut() {
-        for (vue, sevree) in liste.iter_mut().zip(&sevrees) {
+        for ((vue, sevree), echo) in liste.iter_mut().zip(&sevrees).zip(&echos) {
             if let Some(objet) = vue.as_object_mut() {
                 objet.insert("sevree".into(), json!(sevree));
+                // En gestation, dès qu'une écho est saisie, seules les truies
+                // déclarées pleines comptent comme truies de la bande.
+                if objet.get("stade").and_then(Value::as_str) == Some("Gestation") && echo.pleines + echo.vides + echo.a_revoir > 0 {
+                    objet.insert("truies_pleines".into(), json!(echo.pleines));
+                    objet.insert("truies_vides".into(), json!(echo.vides));
+                    objet.insert("truies_a_revoir".into(), json!(echo.a_revoir));
+                    objet.insert("truies_sans_echo".into(), json!(echo.sans_echo));
+                }
             }
         }
     }
