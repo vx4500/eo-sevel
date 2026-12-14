@@ -1634,6 +1634,34 @@
 })();
 </script>
 <script>
+/* Garder la position dans la page après un enregistrement.
+   Quand un formulaire repart par le navigateur (rechargement complet), on note
+   la position de défilement juste avant ; si la page qui revient est la même
+   (même adresse, sans ancre #), on y redescend. Ne touche pas à l'envoi. */
+(function(){
+  var CLE = 'eo-position-page';
+  document.addEventListener('submit', function(event){
+    try{
+      var form = event.target;
+      if(!(form instanceof HTMLFormElement)) return;
+      if((form.getAttribute('method') || 'get').toLowerCase() !== 'post') return;
+      sessionStorage.setItem(CLE, JSON.stringify({chemin: location.pathname, y: window.scrollY, quand: Date.now()}));
+    } catch(e){ /* silent */ }
+  }, true);
+  // Enregistrement fait sans rechargement : la position est déjà gardée.
+  document.addEventListener('eo:contenu-actualise', function(){
+    try{ sessionStorage.removeItem(CLE); } catch(e){ /* silent */ }
+  });
+  var note = null;
+  try{ note = JSON.parse(sessionStorage.getItem(CLE) || 'null'); sessionStorage.removeItem(CLE); } catch(e){ note = null; }
+  if(!note || location.hash || note.chemin !== location.pathname || Date.now() - note.quand > 60000 || !(note.y > 0)) return;
+  if('scrollRestoration' in history){ try{ history.scrollRestoration = 'manual'; } catch(e){ /* silent */ } }
+  function descendre(){ window.scrollTo(0, Math.min(note.y, document.documentElement.scrollHeight)); }
+  if(document.readyState === 'loading'){ document.addEventListener('DOMContentLoaded', descendre); } else { descendre(); }
+  window.addEventListener('load', descendre);
+})();
+</script>
+<script>
 /* Saisie en cours : prévenir avant de quitter une page où des champs ont été
    modifiés sans être enregistrés (lien, retour, fermeture de l'onglet). */
 (function(){

@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.8** — Économique → Aliment : chaque livraison a un lien « Modifier la saisie » (date, fournisseur, produit, silo, tonnage, montant HT, n° de facture) ; le choix des bandes ne change pas.
+Version actuelle : **2.108.9** — Après un enregistrement (vente directe, photos de détection, type de véhicule…), la page reste à l'endroit où on était au lieu de remonter en haut.
 
+
+Version Rust 2.108.9 : templates/base.html — nouveau script séparé « Garder la position dans la page » : écouteur submit en capture (formulaires POST) qui note chemin + scrollY dans sessionStorage (eo-position-page), effacé sur eo:contenu-actualise ; au chargement, si même pathname, sans #ancre, moins de 60 s, on redescend (DOMContentLoaded + load). Le script global d'envoi n'est pas modifié. Testé dans Chromium sans écran (CDP) : repli 415 → même page garde la position (0 sans la correction), ajax inchangé, autre page et #ancre non touchées, rechargement simple en haut.
 
 Version Rust 2.108.8 : routes/mod.rs — economique_aliment_modifier (POST /economique/aliment/{id}/modifier, rédacteur + CSRF) met à jour date, fournisseur, produit, silo, tonnage, montant_ht (economic_amount, négatif pour un avoir) et num_facture d'une livraisonaliment, sans toucher aux affectations de bandes ; retour sur #aliment-{id}. templates/economique.html — formulaire <details> « Modifier la saisie » sous le produit, visible seulement si session.peut_modifier. Tests modifier_aliment_tests et livraison_aliment_modifiable.
 
