@@ -130,12 +130,12 @@ pub fn ocr_pdf_text(bytes: &[u8]) -> Result<String, String> {
     }
     let dossier = std::env::temp_dir().join(format!("eo-ocr-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dossier).map_err(|error| error.to_string())?;
-    let resultat = ocr_dans_dossier(bytes, &dossier);
+    let resultat = ocr_dans_dossier(bytes, &dossier, "6");
     let _ = std::fs::remove_dir_all(&dossier);
     resultat
 }
 
-fn ocr_dans_dossier(bytes: &[u8], dossier: &std::path::Path) -> Result<String, String> {
+fn ocr_dans_dossier(bytes: &[u8], dossier: &std::path::Path, psm: &str) -> Result<String, String> {
     let source = dossier.join("source.pdf");
     std::fs::write(&source, bytes).map_err(|error| error.to_string())?;
     let sortie = std::process::Command::new("pdftoppm")
@@ -156,7 +156,7 @@ fn ocr_dans_dossier(bytes: &[u8], dossier: &std::path::Path) -> Result<String, S
     images.sort();
     let mut texte = String::new();
     for image in images {
-        texte.push_str(&tesseract_page(&image)?);
+        texte.push_str(&tesseract_page(&image, psm)?);
     }
     if texte.trim().chars().count() < 40 {
         return Err("La reconnaissance de caractères n'a rien donné d'exploitable".into());
@@ -188,7 +188,7 @@ pub fn ocr_image_text(bytes: &[u8]) -> Result<String, String> {
     let image = dossier.join(format!("photo.{extension}"));
     let resultat = std::fs::write(&image, bytes)
         .map_err(|error| error.to_string())
-        .and_then(|_| tesseract_page(&image));
+        .and_then(|_| tesseract_page(&image, "6"));
     let _ = std::fs::remove_dir_all(&dossier);
     let texte = resultat?;
     if texte.trim().chars().count() < 40 {
@@ -197,7 +197,31 @@ pub fn ocr_image_text(bytes: &[u8]) -> Result<String, String> {
     Ok(texte)
 }
 
-fn tesseract_page(image: &std::path::Path) -> Result<String, String> {
+/// Reconnaissance en mise en page automatique (PDF ou photo), sans le mode
+/// « tableau ligne par ligne » des factures : les tableaux à petites cases
+/// quadrillées (bons de livraison de reproducteurs) y sont bien mieux lus.
+/// Appel bloquant : à lancer hors du fil d'exécution des requêtes.
+pub fn ocr_libre(bytes: &[u8]) -> Result<String, String> {
+    if !commande_disponible("tesseract") {
+        return Err(SCAN_SANS_TEXTE.into());
+    }
+    let dossier = std::env::temp_dir().join(format!("eo-ocr-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dossier).map_err(|error| error.to_string())?;
+    let resultat = match extension_image(bytes) {
+        Some(extension) => {
+            let image = dossier.join(format!("photo.{extension}"));
+            std::fs::write(&image, bytes)
+                .map_err(|error| error.to_string())
+                .and_then(|_| tesseract_page(&image, "3"))
+        }
+        None if commande_disponible("pdftoppm") => ocr_dans_dossier(bytes, &dossier, "3"),
+        None => Err(SCAN_SANS_TEXTE.into()),
+    };
+    let _ = std::fs::remove_dir_all(&dossier);
+    resultat
+}
+
+fn tesseract_page(image: &std::path::Path, psm: &str) -> Result<String, String> {
     let mut texte = String::new();
     {
         let page = std::process::Command::new("tesseract")
@@ -206,7 +230,7 @@ fn tesseract_page(image: &std::path::Path) -> Result<String, String> {
             // --psm 6 + espaces conservés : chaque ligne d'un tableau de
             // facture reste sur une seule ligne (sinon les colonnes quantité,
             // désignation, prix et montant sortent en blocs séparés).
-            .args(["-l", "fra", "--psm", "6", "-c", "preserve_interword_spaces=1"])
+            .args(["-l", "fra", "--psm", psm, "-c", "preserve_interword_spaces=1"])
             .output()
             .map_err(|error| error.to_string())?;
         if page.status.success() {

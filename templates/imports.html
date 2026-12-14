@@ -8,7 +8,7 @@
 </div>
 
 <div id="bloc-importer" hidden>
-<p>PDF, ou CSV (facture, truies, historique, génétique, eau/électricité) : <b>un seul dépose-fichier</b>, le type est reconnu automatiquement. Jusqu’à 5 PDF à la fois (8 Mo et 30 pages chacun), un seul CSV à la fois. Les photos de facture et scans de PDF sont lus par reconnaissance de caractères. Si un fichier manque une bande ou un montant, la page suivante vous le demandera avant toute validation.</p>
+<p>PDF, ou CSV (facture, bon de livraison de cochettes, truies, historique, génétique, eau/électricité) : <b>un seul dépose-fichier</b>, le type est reconnu automatiquement. Jusqu’à 5 PDF à la fois (8 Mo et 30 pages chacun), un seul CSV à la fois. Les photos de facture et scans de PDF sont lus par reconnaissance de caractères. Si un fichier manque une bande ou un montant, la page suivante vous le demandera avant toute validation.</p>
 <form method="post" action="/import-fichier" enctype="multipart/form-data" class="rust-dropzone-form"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
 <label class="rust-dropzone" for="fichier-import"><span class="icon" aria-hidden="true">📎</span><span class="texte"><b id="fichier-libelle">Cliquez ici pour choisir un fichier</b><small>PDF (jusqu’à 5 à la fois) ou un seul CSV</small></span><input type="file" id="fichier-import" name="fichier" accept="application/pdf,.pdf,.csv,text/csv" multiple required></label>
 <button>Analyser le fichier</button>

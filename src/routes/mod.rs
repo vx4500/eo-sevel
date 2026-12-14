@@ -6133,6 +6133,8 @@ async fn truies_analyser_bytes(
             "date_naissance": date_naissance,
             "bande_code": field("bande_code"),
             "note": field("note"),
+            "pere_national": field("pere_national"),
+            "mere_national": field("mere_national"),
         });
         sqlx::query("INSERT INTO importligne(token,numero_ligne,action,anomalie,donnees_json) VALUES(?,?,?,?,?)")
             .bind(&token)
@@ -6230,7 +6232,7 @@ async fn truies_import_confirmer(
                 "La truie {number} a été ajoutée depuis l'aperçu ; import entièrement annulé"
             )));
         }
-        sqlx::query("INSERT INTO truie(num_travail,num_national,rfid,race,date_entree,date_naissance,bande_code,note,statut,rang,reformee,mere_cochette,source_import_id) VALUES(?,?,?,?,?,?,?,?,'active',0,0,0,?)")
+        sqlx::query("INSERT INTO truie(num_travail,num_national,rfid,race,date_entree,date_naissance,bande_code,note,pere_national,mere_national,statut,rang,reformee,mere_cochette,source_import_id) VALUES(?,?,?,?,?,?,?,?,?,?,'active',0,0,0,?)")
             .bind(number)
             .bind(value("num_national"))
             .bind(value("rfid"))
@@ -6239,6 +6241,8 @@ async fn truies_import_confirmer(
             .bind(date_naissance)
             .bind(value("bande_code"))
             .bind(value("note"))
+            .bind(value("pere_national"))
+            .bind(value("mere_national"))
             .bind(&token)
             .execute(&mut *tx)
             .await?;
@@ -10938,6 +10942,7 @@ async fn pdf_analyser_bytes(
     // peut l'être et on rend compte des fichiers écartés.
     let mut documents = Vec::new();
     let mut rejected = Vec::<String>::new();
+    let un_seul_fichier = files.len() == 1;
     for (filename, bytes) in files {
         if bytes.len() > 8 * 1024 * 1024 {
             rejected.push(format!("{filename} : dépasse 8 Mo"));
@@ -10973,6 +10978,22 @@ async fn pdf_analyser_bytes(
             if std::fs::create_dir_all(&dossier).is_ok() {
                 let _ = std::fs::write(dossier.join(format!("{nom}.{}", photo.unwrap_or("pdf"))), &bytes);
                 let _ = std::fs::write(dossier.join(format!("{nom}.txt")), texte.as_deref().unwrap_or_else(|e| e.as_str()));
+            }
+        }
+        // Bon de livraison de cochettes : liste de truies à relire avant création.
+        if un_seul_fichier {
+            let mut bon = texte.as_deref().ok().and_then(crate::bon_reproducteurs::lire);
+            let scan_de_bon = texte.as_deref().map(|t| t.to_lowercase().contains("reproducteur")).unwrap_or(false);
+            if bon.is_none() && scan_de_bon {
+                let contenu = bytes.to_vec();
+                let relu = tokio::task::spawn_blocking(move || economic_import::ocr_libre(&contenu))
+                    .await
+                    .map_err(|error| AppError::Internal(error.into()))?;
+                bon = relu.ok().as_deref().and_then(crate::bon_reproducteurs::lire);
+            }
+            if let Some(bon) = bon {
+                let liste = crate::bon_reproducteurs::en_liste(&bon, Local::now().date_naive());
+                return truies_analyser_bytes(state, session, liste.as_bytes(), &filename).await;
             }
         }
         let parsed = texte.and_then(|text| economic_import::parse_document(&text));

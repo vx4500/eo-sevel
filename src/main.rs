@@ -2,6 +2,7 @@
 mod affectation;
 mod ambiance;
 mod auth;
+mod bon_reproducteurs;
 mod cleanup;
 mod config;
 mod cours;

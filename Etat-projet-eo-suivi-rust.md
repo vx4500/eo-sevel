@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.109.2** — Bandes : en gestation, dès qu’une écho est saisie, la colonne Truies compte seulement les truies pleines (détail vides, à revoir, sans écho, total).
+Version actuelle : **2.110.0** — Importer un document : un bon de livraison de jeunes reproducteurs (PDF scanné ou photo) devient une liste de cochettes à relire, puis créées à la confirmation.
 
+
+Version Rust 2.110.0 : nouveau module bon_reproducteurs.rs — lire() reconnaît un bon (« reproducteur » + « tatouage ») et lit chaque ligne (tatouage, n° spécifique, race, naissance, père, mère, sexe ; mâles écartés), n° du bon, vendeur, date de livraison ; numero_travail = 6 derniers chiffres du n° national ; en_liste() produit le CSV de l’import truies. routes/mod.rs — pdf_analyser_bytes : pour un seul fichier, un bon reconnu part vers truies_analyser_bytes (aperçu puis confirmation) ; si le texte parle de reproducteurs sans ligne lisible, relecture economic_import::ocr_libre (tesseract --psm 3, le psm 6 des factures rend le tableau quadrillé illisible). Import truies : pere_national et mere_national repris. Tests lit_un_bon_scanne, une_facture_n_est_pas_un_bon, bon_reel (ignoré, EO_TEST_BON).
 
 Version Rust 2.109.2 : routes/mod.rs — echos_de_la_bande() : dernière écho (echo/echographie, bande_id de la bande) de chaque truie non réformée de bande_code → pleines/vides/à revoir/sans écho ; page /bandes : si stade Gestation et au moins une écho, champs truies_pleines, truies_vides, truies_a_revoir, truies_sans_echo. templates/bandes.html affiche les pleines en gros, le détail en petit. Test echos_bande_tests.
 
