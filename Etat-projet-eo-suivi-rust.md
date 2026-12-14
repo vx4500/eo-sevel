@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.108.9** — Après un enregistrement (vente directe, photos de détection, type de véhicule…), la page reste à l'endroit où on était au lieu de remonter en haut.
+Version actuelle : **2.109.0** — Inséminations : saisie des échographies par groupe (pleine, vide, douteuse) et colonne Écho dans le tableau de la bande ou de la verraterie.
 
+
+Version Rust 2.109.0 : routes/mod.rs — inseminations_echographies (POST /inseminations/echographies) : une evenement 'echographie' par truie cochée non réformée, bande de la page (retour_bande) sinon bande actuelle de la truie (verraterie), case_id de la truie ; etat_inseminations ajoute t.echo (dernière écho echo/echographie de la bande, ou des 60 derniers jours en verraterie). templates/inseminations.html — choix « Échographie » (iaChoix : action, select résultat .ia-echo, champs IA cachés), colonne Écho. Menu : « Chaleurs, IA, échographies ». Test echo_inseminations_tests.
 
 Version Rust 2.108.9 : templates/base.html — nouveau script séparé « Garder la position dans la page » : écouteur submit en capture (formulaires POST) qui note chemin + scrollY dans sessionStorage (eo-position-page), effacé sur eo:contenu-actualise ; au chargement, si même pathname, sans #ancre, moins de 60 s, on redescend (DOMContentLoaded + load). Le script global d'envoi n'est pas modifié. Testé dans Chromium sans écran (CDP) : repli 415 → même page garde la position (0 sans la correction), ajax inchangé, autre page et #ancre non touchées, rechargement simple en haut.
 

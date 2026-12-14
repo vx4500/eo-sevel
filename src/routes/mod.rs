@@ -413,6 +413,7 @@ pub fn router(state: AppState) -> Router {
         .route("/evenement/{id}/modifier", post(evenement_modifier))
         .route("/inseminations", get(inseminations))
         .route("/inseminations/chaleurs", post(inseminations_chaleurs))
+        .route("/inseminations/echographies", post(inseminations_echographies))
         .route(
             "/inseminations/enregistrer",
             post(inseminations_enregistrer),
@@ -5510,6 +5511,22 @@ async fn etat_inseminations(
         }
     }
     notes_rentabilite(&state.pool, &mut truies).await?;
+    // Dernière écho : celle de la bande affichée, ou des 60 derniers jours en verraterie.
+    let bande_id = ctx.get("bande").and_then(|b| b["id"].as_i64());
+    for truie in truies.iter_mut() {
+        let Some(id) = truie["id"].as_i64() else { continue };
+        let echo: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT resultat,date FROM evenement WHERE truie_id=?1 AND type IN ('echo','echographie') \
+             AND ((?2 IS NULL AND date>=date('now','localtime','-60 day')) OR bande_id=?2) ORDER BY date DESC,id DESC LIMIT 1",
+        )
+        .bind(id)
+        .bind(bande_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some((resultat, date)) = echo {
+            truie["echo"] = json!({"resultat": resultat, "date": date});
+        }
+    }
     let inseminees = truies.iter().filter(|t| t["passages"].as_i64().unwrap_or(0) > 0).count();
     let passages: i64 = truies.iter().map(|t| t["passages"].as_i64().unwrap_or(0)).sum();
     ctx.insert("truies".into(), Value::Array(truies));
@@ -5560,6 +5577,52 @@ async fn inseminations_chaleurs(
             .bind(band_id)
             .bind(&slot_text)
             .bind(note)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Redirect::to(&retour_inseminations(&form)).into_response())
+}
+
+/// Échographies saisies par groupe depuis la page Inséminations (bande ou
+/// verraterie) : une échographie par truie cochée, rattachée à la bande de la
+/// page, sinon à la bande actuelle de la truie.
+async fn inseminations_echographies(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let ids = form_selected_ids(&form, "truie_");
+    if ids.is_empty() {
+        return Err(AppError::Invalid("Sélectionne au moins une truie".into()));
+    }
+    let resultat = match form.get("resultat").map(String::as_str) {
+        Some("pleine") => "pleine",
+        Some("vide") => "vide",
+        Some("douteuse") => "douteuse",
+        _ => return Err(AppError::Invalid("Choisis le résultat de l’écho".into())),
+    };
+    let date = form_date_or_today(&form, "date")?;
+    let note = form_text(&form, "note");
+    let bande_page = if form.contains_key("retour_verraterie") { None } else { form_i64(&form, "retour_bande") };
+    let mut tx = state.pool.begin().await?;
+    for id in ids {
+        let truie: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT t.case_id,(SELECT b.id FROM bande b WHERE b.code=t.bande_code) FROM truie t WHERE t.id=? AND t.reformee=0",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((case_id, bande_truie)) = truie else { continue };
+        sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,resultat,case_id,note,suivi_actif) VALUES('echographie',?,?,?,?,?,?,0)")
+            .bind(&date)
+            .bind(id)
+            .bind(bande_page.or(bande_truie))
+            .bind(resultat)
+            .bind(case_id)
+            .bind(&note)
             .execute(&mut *tx)
             .await?;
     }
@@ -16781,6 +16844,44 @@ mod modifier_aliment_tests {
             .fetch_one(&state.pool).await?;
         assert_eq!(ligne, ("2026-12-08".into(), "CROISSANCE".into(), "03".into(), 6.5, 1999.9, "F2".into()));
         assert!(economique_aliment_modifier(State(state.clone()), Extension(super::documents::tests::session()), Path(99), Form(form)).await.is_err(), "ligne inconnue");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod echo_inseminations_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn les_echos_se_saisissent_depuis_la_page_inseminations() -> anyhow::Result<()> {
+        let state = super::documents::tests::state().await;
+        sqlx::raw_sql("INSERT INTO bande(id,code,active) VALUES(1,'B1.52',1),(2,'B2.07',1); \
+            INSERT INTO truie(id,num_travail,statut,rang,reformee,mere_cochette,bande_code) VALUES(1,'T1','vide',1,0,0,'B1.52'),(2,'T2','vide',2,0,0,'B2.07'),(3,'T3','vide',2,1,0,'B1.52');")
+            .execute(&state.pool).await?;
+        let form = |paires: &[(&str, &str)]| -> HashMap<String, String> {
+            paires.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let session = super::documents::tests::session();
+        // Page de la bande 1 : T1 et T3 (réformée, ignorée) cochées.
+        inseminations_echographies(State(state.clone()), Extension(session.clone()), Form(form(&[
+            ("csrf_token", "test"), ("retour_bande", "1"), ("truie_1", "1"), ("truie_3", "1"),
+            ("date", "2026-12-10"), ("resultat", "pleine"),
+        ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        // Verraterie : T2 rattachée à sa propre bande.
+        inseminations_echographies(State(state.clone()), Extension(session.clone()), Form(form(&[
+            ("csrf_token", "test"), ("retour_verraterie", "1"), ("truie_2", "1"),
+            ("date", "2026-12-11"), ("resultat", "vide"),
+        ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let lignes: Vec<(i64, Option<i64>, String, String)> = sqlx::query_as(
+            "SELECT truie_id,bande_id,resultat,date FROM evenement WHERE type='echographie' ORDER BY truie_id")
+            .fetch_all(&state.pool).await?;
+        assert_eq!(lignes, vec![(1, Some(1), "pleine".into(), "2026-12-10".into()), (2, Some(2), "vide".into(), "2026-12-11".into())]);
+        assert!(inseminations_echographies(State(state.clone()), Extension(session.clone()), Form(form(&[
+            ("csrf_token", "test"), ("truie_1", "1"), ("resultat", "bof"),
+        ]))).await.is_err(), "résultat inconnu");
+        assert!(inseminations_echographies(State(state.clone()), Extension(session), Form(form(&[
+            ("csrf_token", "test"), ("resultat", "pleine"),
+        ]))).await.is_err(), "aucune truie cochée");
         Ok(())
     }
 }
