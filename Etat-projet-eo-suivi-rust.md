@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.109.0** — Inséminations : saisie des échographies par groupe (pleine, vide, douteuse) et colonne Écho dans le tableau de la bande ou de la verraterie.
+Version actuelle : **2.109.1** — Inséminations : écho « À revoir » qui crée un rappel 48 h plus tard avec les truies concernées.
 
+
+Version Rust 2.109.1 : routes/mod.rs — inseminations_echographies : résultat douteuse (libellé « À revoir (rappel dans 48 h) ») → une tache type Rappel « Revoir l’écho : truie(s) N° », bande de la page (ou bande unique des truies en verraterie), échéance date de l’écho + 2 jours. Colonne Écho : « à revoir ». Test étendu.
 
 Version Rust 2.109.0 : routes/mod.rs — inseminations_echographies (POST /inseminations/echographies) : une evenement 'echographie' par truie cochée non réformée, bande de la page (retour_bande) sinon bande actuelle de la truie (verraterie), case_id de la truie ; etat_inseminations ajoute t.echo (dernière écho echo/echographie de la bande, ou des 60 derniers jours en verraterie). templates/inseminations.html — choix « Échographie » (iaChoix : action, select résultat .ia-echo, champs IA cachés), colonne Écho. Menu : « Chaleurs, IA, échographies ». Test echo_inseminations_tests.
 

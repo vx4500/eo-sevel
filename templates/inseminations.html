@@ -23,13 +23,13 @@
 <td><ul>{% for i in t.ias %}<li>IA {{ loop.index }} : {{ i.date|date_fr }}{% if i.periode %}<span class="ia-per">{{ i.periode }}</span>{% endif %}</li>{% else %}<li>—</li>{% endfor %}</ul></td>
 <td><ul>{% for i in t.ias %}<li>{{ i.produit or "—" }}</li>{% else %}<li>—</li>{% endfor %}</ul></td>
 <td class="ia-nb{% if not t.passages %} ia-zero{% endif %}">{{ t.passages }}</td>
-<td>{% if t.echo %}<b>{{ t.echo.resultat or "?" }}</b> <small>{{ t.echo.date|date_fr }}</small>{% else %}—{% endif %}</td>
+<td>{% if t.echo %}<b>{% if t.echo.resultat == "douteuse" %}à revoir{% else %}{{ t.echo.resultat or "?" }}{% endif %}</b> <small>{{ t.echo.date|date_fr }}</small>{% else %}—{% endif %}</td>
 </tr>{% else %}<tr><td colspan="8" class="rust-empty">Aucune truie dans cette bande</td></tr>{% endfor %}
 </tbody></table></div>
 {% if session.peut_modifier %}<div class="card ia-layout ia-pas-imprime"><h2>Saisie par groupe (truies cochées)</h2>
 <fieldset class="ia-choix"><legend>Saisir</legend><label class="slot"><input type="radio" name="saisie_type" value="ia" checked onchange="iaChoix(this)"> Insémination</label><label class="slot"><input type="radio" name="saisie_type" value="chaleur" onchange="iaChoix(this)"> Chaleur</label><label class="slot"><input type="radio" name="saisie_type" value="sans_chaleur" onchange="iaChoix(this)"> Pas venue en chaleur</label><label class="slot"><input type="radio" name="saisie_type" value="echo" onchange="iaChoix(this)"> Échographie</label></fieldset>
 <label>Date<input type="date" name="date" value="{{ today }}" required></label>
-<label class="ia-echo" hidden>Résultat<select name="resultat"><option value="pleine">Pleine</option><option value="vide">Vide</option><option value="douteuse">Douteuse</option></select></label>
+<label class="ia-echo" hidden>Résultat<select name="resultat"><option value="pleine">Pleine</option><option value="vide">Vide</option><option value="douteuse">À revoir (rappel dans 48 h)</option></select></label>
 <label class="ia-seule">Pendant<select name="nb_jours"><option value="1">1 jour</option><option value="2">2 jours</option><option value="3">3 jours</option></select></label><fieldset class="ia-moment"><legend>Moment</legend><label class="slot"><input type="checkbox" name="ia_matin" value="1"> Matin</label><label class="slot"><input type="checkbox" name="ia_midi" value="1"> Midi</label><label class="slot"><input type="checkbox" name="ia_soir" value="1"> Soir</label></fieldset>
 <label class="ia-seule">Verrat ou n° de semence<input name="produit"></label><label>Note<input name="note"></label>
 <div class="ia-actions"><button id="ia-enregistrer">Enregistrer les inséminations</button><button type="button" class="ghost" onclick="document.querySelectorAll('.ia-check').forEach(x=>x.checked=true)">Tout cocher</button><button type="button" class="ghost" onclick="document.querySelectorAll('.ia-check').forEach(x=>x.checked=false)">Tout décocher</button></div></div></form>

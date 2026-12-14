@@ -5608,14 +5608,23 @@ async fn inseminations_echographies(
     let note = form_text(&form, "note");
     let bande_page = if form.contains_key("retour_verraterie") { None } else { form_i64(&form, "retour_bande") };
     let mut tx = state.pool.begin().await?;
+    // Écho « à revoir » : un rappel dans 48 h avec les truies concernées.
+    let mut a_revoir: Vec<String> = Vec::new();
+    let mut bandes_a_revoir: Vec<String> = Vec::new();
     for id in ids {
-        let truie: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-            "SELECT t.case_id,(SELECT b.id FROM bande b WHERE b.code=t.bande_code) FROM truie t WHERE t.id=? AND t.reformee=0",
+        let truie: Option<(Option<i64>, Option<i64>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT t.case_id,(SELECT b.id FROM bande b WHERE b.code=t.bande_code),t.num_travail,t.bande_code FROM truie t WHERE t.id=? AND t.reformee=0",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((case_id, bande_truie)) = truie else { continue };
+        let Some((case_id, bande_truie, num, bande_code)) = truie else { continue };
+        if resultat == "douteuse" {
+            a_revoir.push(num.unwrap_or_else(|| id.to_string()));
+            if let Some(code) = bande_code.filter(|c| !bandes_a_revoir.contains(c)) {
+                bandes_a_revoir.push(code);
+            }
+        }
         sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,resultat,case_id,note,suivi_actif) VALUES('echographie',?,?,?,?,?,?,0)")
             .bind(&date)
             .bind(id)
@@ -5623,6 +5632,24 @@ async fn inseminations_echographies(
             .bind(resultat)
             .bind(case_id)
             .bind(&note)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !a_revoir.is_empty() {
+        let bande_code: Option<String> = match bande_page {
+            Some(b) => sqlx::query_scalar("SELECT code FROM bande WHERE id=?").bind(b).fetch_optional(&mut *tx).await?,
+            None => (bandes_a_revoir.len() == 1).then(|| bandes_a_revoir[0].clone()),
+        };
+        let titre = format!(
+            "Revoir l’écho : {} {}",
+            if a_revoir.len() > 1 { "truies" } else { "truie" },
+            a_revoir.join(", ")
+        );
+        sqlx::query("INSERT INTO tache(titre,type,bande_code,echeance,fait,note,cree_le) VALUES(?,'Rappel',?,date(?,'+2 day'),0,?,CURRENT_TIMESTAMP)")
+            .bind(titre)
+            .bind(bande_code)
+            .bind(&date)
+            .bind(format!("Écho à revoir saisie le {date}{}", note.as_deref().map(|n| format!(" : {n}")).unwrap_or_default()))
             .execute(&mut *tx)
             .await?;
     }
@@ -16876,6 +16903,16 @@ mod echo_inseminations_tests {
             "SELECT truie_id,bande_id,resultat,date FROM evenement WHERE type='echographie' ORDER BY truie_id")
             .fetch_all(&state.pool).await?;
         assert_eq!(lignes, vec![(1, Some(1), "pleine".into(), "2026-12-10".into()), (2, Some(2), "vide".into(), "2026-12-11".into())]);
+        let rappels: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tache").fetch_one(&state.pool).await?;
+        assert_eq!(rappels, 0, "pas de rappel pour pleine ou vide");
+        // À revoir : rappel 48 h plus tard avec les numéros.
+        inseminations_echographies(State(state.clone()), Extension(session.clone()), Form(form(&[
+            ("csrf_token", "test"), ("retour_bande", "1"), ("truie_1", "1"), ("truie_2", "1"),
+            ("date", "2026-12-14"), ("resultat", "douteuse"),
+        ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let rappel: (String, String, Option<String>, String, bool) = sqlx::query_as("SELECT titre,type,bande_code,echeance,fait FROM tache")
+            .fetch_one(&state.pool).await?;
+        assert_eq!(rappel, ("Revoir l’écho : truies T1, T2".into(), "Rappel".into(), Some("B1.52".into()), "2026-12-16".into(), false));
         assert!(inseminations_echographies(State(state.clone()), Extension(session.clone()), Form(form(&[
             ("csrf_token", "test"), ("truie_1", "1"), ("resultat", "bof"),
         ]))).await.is_err(), "résultat inconnu");
