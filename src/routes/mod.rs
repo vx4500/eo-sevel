@@ -866,7 +866,9 @@ pub fn router(state: AppState) -> Router {
             post(import_unifie).layer(DefaultBodyLimit::max(42 * 1024 * 1024)),
         )
         .route("/stock", get(stock))
+        .route("/stock/inventaire-tournant/encore", post(inventaire_tournant::encore_route))
         .route("/stock/inventaire-tournant/{id}", post(inventaire_tournant::enregistrer))
+        .route("/stock/produit/{id}/renommer", post(inventaire_tournant::renommer_route))
         .route("/journal", get(journal))
         .route("/entretien", get(entretien).post(entretien_ajouter))
         .route("/entretien/{id}/date", post(entretien_date))

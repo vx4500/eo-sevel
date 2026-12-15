@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.113.1** — Plan de l’élevage : tous les appareils Zigbee se posent (détecteur de vibration du compresseur, contacts…), marche et démarrages affichés.
+Version actuelle : **2.113.2** — Inventaire tournant : renommer un produit partout (✏️) et « Compter un autre produit » dans la journée.
 
+
+Version Rust 2.113.2 : inventaire_tournant — choisir/lignes_du_jour (plus ancien d’abord), encore() ajoute 1 produit (erreur si tous pris), renommer() : nom nettoyé, ≤120 car., refus doublon (casse ignorée), mise à jour produitpharmacie, mouvementpharmacie, traitementstock, code_produit, acteprotocole ; routes POST /stock/inventaire-tournant/encore et /stock/produit/{id}/renommer (journal). inventaire_jour.html — ✏️ renommer par ligne, bouton « ➕ Compter un autre produit ».
 
 Version Rust 2.113.1 : plan_elevage — liste des appareils Zigbee = tous sauf compteurs (present=1) ; état : clés vibration, contact, occupancy, water_leak en booléens ; détecteurs de vibration posés : demarrages_24h et dernier_demarrage_s (zigbee_demarrage). plan_elevage.html — zigTexte affiche marche/arrêt, dernier démarrage, démarrages sur 24 h, contact, présence, fuite ; résumé court 📳/⏸.
 

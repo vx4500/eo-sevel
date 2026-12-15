@@ -42,6 +42,14 @@ pub(super) async fn du_jour(pool: &SqlitePool, date: &str) -> AppResult<Vec<Valu
         .fetch_one(pool)
         .await?;
     if deja < voulu {
+        choisir(pool, date, voulu - deja).await?;
+    }
+    lignes_du_jour(pool, date).await
+}
+
+/// Ajoute au jour `date` jusqu'à `n` produits pas encore prévus ce jour-là,
+/// comptés il y a le plus longtemps d'abord. Renvoie le nombre ajouté.
+async fn choisir(pool: &SqlitePool, date: &str, n: i64) -> AppResult<usize> {
         // Dernier comptage connu : inventaire tournant, ou mouvement
         // « inventaire » (import CSV, saisie pharmacie).
         let choisis: Vec<i64> = sqlx::query_scalar(
@@ -54,20 +62,23 @@ pub(super) async fn du_jour(pool: &SqlitePool, date: &str) -> AppResult<Vec<Valu
              LIMIT ?2",
         )
         .bind(date)
-        .bind(voulu - deja)
+        .bind(n)
         .fetch_all(pool)
         .await?;
-        for id in choisis {
+        for id in &choisis {
             sqlx::query("INSERT OR IGNORE INTO inventairetournant(date,produit_id) VALUES(?,?)")
                 .bind(date)
                 .bind(id)
                 .execute(pool)
                 .await?;
         }
-    }
+        Ok(choisis.len())
+}
+
+async fn lignes_du_jour(pool: &SqlitePool, date: &str) -> AppResult<Vec<Value>> {
     #[allow(clippy::type_complexity)]
-    let lignes: Vec<(i64, String, f64, Option<String>, Option<f64>, Option<f64>)> = sqlx::query_as(
-        "SELECT i.id, p.produit, CAST(COALESCE(p.stock_actuel,0) AS REAL), p.unite, i.attendu, i.compte \
+    let lignes: Vec<(i64, i64, String, f64, Option<String>, Option<f64>, Option<f64>)> = sqlx::query_as(
+        "SELECT i.id, p.id, p.produit, CAST(COALESCE(p.stock_actuel,0) AS REAL), p.unite, i.attendu, i.compte \
          FROM inventairetournant i JOIN produitpharmacie p ON p.id=i.produit_id \
          WHERE i.date=? ORDER BY i.id",
     )
@@ -76,13 +87,13 @@ pub(super) async fn du_jour(pool: &SqlitePool, date: &str) -> AppResult<Vec<Valu
     .await?;
     Ok(lignes
         .into_iter()
-        .map(|(id, produit, stock, unite, attendu, compte)| {
+        .map(|(id, produit_id, produit, stock, unite, attendu, compte)| {
             let ecart = match (attendu, compte) {
                 (Some(a), Some(c)) => Some(c - a),
                 _ => None,
             };
             json!({
-                "id": id, "produit": produit, "unite": unite.unwrap_or_default(),
+                "id": id, "produit_id": produit_id, "produit": produit, "unite": unite.unwrap_or_default(),
                 "stock": quantite(stock), "fait": compte.is_some(), "attendu": attendu.map(quantite),
                 "compte": compte.map(quantite),
                 "ecart": ecart.map(|e| if e > 0.0 { format!("+{}", quantite(e)) } else { quantite(e) }),
@@ -132,6 +143,77 @@ pub(super) async fn compter(pool: &SqlitePool, ligne: i64, compte: f64, qui: &st
     Ok(())
 }
 
+/// « Compter un autre produit » : un produit de plus pour aujourd'hui.
+pub(super) async fn encore(pool: &SqlitePool, date: &str) -> AppResult<()> {
+    if choisir(pool, date, 1).await? == 0 {
+        return Err(AppError::Invalid("Tous les produits de pharmacie sont déjà à compter aujourd’hui".into()));
+    }
+    Ok(())
+}
+
+/// Renomme un produit de pharmacie partout où il est cité par son nom
+/// (mouvements, soins liés au stock, codes-barres, plan sanitaire), pour que
+/// les prochains soins sortent bien du même stock.
+pub(super) async fn renommer(pool: &SqlitePool, produit_id: i64, nouveau: &str) -> AppResult<String> {
+    let nouveau = nouveau.split_whitespace().collect::<Vec<_>>().join(" ");
+    if nouveau.is_empty() || nouveau.chars().count() > 120 {
+        return Err(AppError::Invalid("Nom de produit vide ou trop long".into()));
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let ancien: String = sqlx::query_scalar("SELECT produit FROM produitpharmacie WHERE id=?")
+        .bind(produit_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let pris: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM produitpharmacie WHERE lower(produit)=lower(?) AND id<>?")
+        .bind(&nouveau)
+        .bind(produit_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if pris > 0 {
+        return Err(AppError::Invalid(format!("Un autre produit s’appelle déjà « {nouveau} »")));
+    }
+    sqlx::query("UPDATE produitpharmacie SET produit=? WHERE id=?").bind(&nouveau).bind(produit_id).execute(&mut *tx).await?;
+    for table in ["mouvementpharmacie", "traitementstock", "code_produit", "acteprotocole"] {
+        sqlx::query(&format!("UPDATE {table} SET produit=?1 WHERE lower(produit)=lower(?2)"))
+            .bind(&nouveau)
+            .bind(&ancien)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(ancien)
+}
+
+fn retour(form: &HashMap<String, String>) -> &'static str {
+    if form.get("retour").map(String::as_str) == Some("accueil") { "/" } else { "/stock#inventaire-du-jour" }
+}
+
+pub(super) async fn encore_route(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    encore(&state.pool, &today_iso()).await?;
+    Ok(Redirect::to(retour(&form)).into_response())
+}
+
+pub(super) async fn renommer_route(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let nom = form_text(&form, "nom").unwrap_or_default();
+    let ancien = renommer(&state.pool, id, &nom).await?;
+    db::journal(&state.pool, &session.nom, "renommer", "produit pharmacie", &format!("{ancien} → {nom}"), "/stock").await;
+    Ok(Redirect::to(retour(&form)).into_response())
+}
+
 pub(super) async fn enregistrer(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
@@ -144,8 +226,7 @@ pub(super) async fn enregistrer(
         .ok_or_else(|| AppError::Invalid("Indiquez la quantité comptée (0 si plus rien)".into()))?;
     compter(&state.pool, id, compte, &session.nom).await?;
     db::journal(&state.pool, &session.nom, "compter", "inventaire tournant", &id.to_string(), "/stock").await;
-    let retour = if form.get("retour").map(String::as_str) == Some("accueil") { "/" } else { "/stock#inventaire-du-jour" };
-    Ok(Redirect::to(retour).into_response())
+    Ok(Redirect::to(retour(&form)).into_response())
 }
 
 #[cfg(test)]
@@ -162,6 +243,9 @@ mod tests {
             "CREATE TABLE parametre(cle TEXT PRIMARY KEY, valeur TEXT);",
             "CREATE TABLE produitpharmacie(id INTEGER PRIMARY KEY, produit TEXT NOT NULL, stock_actuel REAL, unite TEXT, seuil_alerte REAL, note TEXT, maj TEXT);",
             "CREATE TABLE mouvementpharmacie(id INTEGER PRIMARY KEY, produit TEXT NOT NULL, date TEXT, type TEXT, quantite REAL, note TEXT, bande_code TEXT, lot TEXT, peremption TEXT, code_scanne TEXT);",
+            "CREATE TABLE traitementstock(evenement_id INTEGER PRIMARY KEY, produit TEXT NOT NULL, quantite_reelle REAL NOT NULL, mouvement_id INTEGER NOT NULL);",
+            "CREATE TABLE code_produit(id INTEGER PRIMARY KEY, cle TEXT NOT NULL UNIQUE, domaine TEXT NOT NULL DEFAULT 'pharmacie', produit TEXT NOT NULL);",
+            "CREATE TABLE acteprotocole(id INTEGER PRIMARY KEY, libelle TEXT NOT NULL, produit TEXT);",
             include_str!("../../migrations/0042_inventaire_tournant.sql"),
             "INSERT INTO produitpharmacie(id,produit,stock_actuel,unite) VALUES(1,'Vaccin A',50,'doses'),(2,'Vaccin B',10,'doses'),(3,'Désinfectant',4,'L');",
             "INSERT INTO mouvementpharmacie(produit,date,type,quantite) VALUES('Vaccin A','2026-12-01','inventaire',0);",
@@ -205,5 +289,33 @@ mod tests {
         let jour = du_jour(&pool, "2026-12-16").await.unwrap();
         assert_eq!(jour.len(), 2);
         assert_eq!(jour[1]["produit"], "Vaccin A");
+
+        // Un autre produit si on a le temps : le dernier restant, puis plus rien.
+        encore(&pool, "2026-12-16").await.unwrap();
+        let jour = du_jour(&pool, "2026-12-16").await.unwrap();
+        assert_eq!(jour.len(), 3);
+        assert_eq!(jour[2]["produit"], "Désinfectant");
+        assert!(encore(&pool, "2026-12-16").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn renommer_un_produit_partout() {
+        let pool = base().await;
+        sqlx::raw_sql(concat!(
+            "INSERT INTO acteprotocole(libelle,produit) VALUES('Parvo','VACCIN A');",
+            "INSERT INTO code_produit(cle,produit) VALUES('123','Vaccin A');",
+            "INSERT INTO traitementstock VALUES(1,'Vaccin A',1,1);",
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Nom déjà pris par un autre produit : refusé.
+        assert!(renommer(&pool, 1, " vaccin  b ").await.is_err());
+        assert_eq!(renommer(&pool, 1, "  Parvo  Ery ").await.unwrap(), "Vaccin A");
+        for table in ["produitpharmacie", "mouvementpharmacie", "acteprotocole", "code_produit", "traitementstock"] {
+            let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE produit='Parvo Ery'")).fetch_one(&pool).await.unwrap();
+            assert_eq!(n, 1, "{table}");
+        }
+        assert!(renommer(&pool, 1, "  ").await.is_err());
     }
 }
