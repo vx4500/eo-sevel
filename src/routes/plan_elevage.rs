@@ -106,7 +106,7 @@ pub(super) async fn page(
         &state.pool,
         // Modules supprimés ou disparus de Zigbee2MQTT (present=0) : pas proposés.
         "SELECT ieee, nom, categorie FROM zigbee_appareil \
-         WHERE categorie IN ('sonde','variateur','interrupteur') AND present=1 ORDER BY nom COLLATE NOCASE",
+         WHERE COALESCE(categorie,'')<>'compteur' AND present=1 ORDER BY nom COLLATE NOCASE",
     )
     .await?;
     let compteurs = generic_rows(
@@ -219,7 +219,7 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
         "SELECT a.ieee, a.nom, v.cle, v.valeur, v.texte, v.ts FROM zigbee_appareil a \
          JOIN zigbee_valeur v ON v.ieee=a.ieee \
          WHERE a.ieee IN (SELECT libelle FROM plan_repere WHERE type='zigbee') \
-           AND v.cle IN ('temperature','humidity','brightness','state')",
+           AND v.cle IN ('temperature','humidity','brightness','state','vibration','contact','occupancy','water_leak')",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -233,10 +233,32 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
         let valeur = match cle.as_str() {
             "brightness" => valeur.map(|b| json!((b / 254.0 * 100.0).round())),
             "state" => Some(json!(texte.as_deref() == Some("ON"))),
+            "vibration" | "contact" | "occupancy" | "water_leak" => valeur.map(|v| json!(v > 0.0)),
             _ => valeur.map(|v| json!(v)),
         };
         objet.insert(cle, valeur.unwrap_or(Value::Null));
         cle_mesure_age(objet, instant - ts);
+    }
+    // Détecteurs de vibration (marche d'une machine : compresseur…) :
+    // démarrages des dernières 24 h et ancienneté du dernier.
+    let marches: Vec<(String, String, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT a.ieee, a.nom, \
+           (SELECT COUNT(*) FROM zigbee_demarrage d WHERE d.ieee=a.ieee AND d.ts>=?1-86400), \
+           (SELECT MAX(d.ts) FROM zigbee_demarrage d WHERE d.ieee=a.ieee) \
+         FROM zigbee_appareil a WHERE a.categorie='vibration' \
+           AND a.ieee IN (SELECT libelle FROM plan_repere WHERE type='zigbee')",
+    )
+    .bind(instant)
+    .fetch_all(&state.pool)
+    .await?;
+    for (ieee, nom, jour, dernier) in marches {
+        let entree = zigbee
+            .entry(ieee)
+            .or_insert_with(|| json!({ "nom": nom, "age_s": Value::Null }));
+        if let Some(objet) = entree.as_object_mut() {
+            objet.insert("demarrages_24h".into(), json!(jour));
+            objet.insert("dernier_demarrage_s".into(), json!(dernier.map(|d| (instant - d).max(0))));
+        }
     }
     // Interrupteurs Zigbee commandables (point pilotable sur leur `state`) :
     // toucher le repère allume ou éteint.

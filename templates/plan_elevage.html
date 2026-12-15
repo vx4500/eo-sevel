@@ -217,7 +217,16 @@
     if (z.humidity != null) p.push('💧 ' + nb(z.humidity, 0) + ' %');
     if (z.brightness != null) p.push('🌀 <b>' + (z.state === false ? 0 : nb(z.brightness, 0)) + '</b> %');
     else if (z.state != null) p.push(z.state ? '💡' : '⚫');
+    if (z.vibration != null) p.push(z.vibration ? '📳 <b>en marche</b>' : '⏸ arrêt');
+    if (z.dernier_demarrage_s != null) p.push('démarré il y a ' + depuis(z.dernier_demarrage_s));
+    if (z.demarrages_24h != null) p.push(z.demarrages_24h + ' démarrage(s) / 24 h');
+    if (z.contact != null) p.push(z.contact ? '🚪 fermé' : '🚪 <b>ouvert</b>');
+    if (z.occupancy != null) p.push(z.occupancy ? '🚶 <b>présence</b>' : '🚶 personne');
+    if (z.water_leak != null) p.push(z.water_leak ? '💦 <b>fuite</b>' : '💧 sec');
     return p.join(' ') || '—';
+  }
+  function depuis(s){
+    return s < 3600 ? Math.max(1, Math.round(s / 60)) + ' min' : s < 86400 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' j';
   }
   function relais(id){ return (etat.relais || []).find(function(p){ return p.id == id; }); }
   function programme(id){ return etat.programmes.find(function(p){ return p.id == id; }); }
@@ -409,6 +418,8 @@
         var z = zig(r.libelle); if (!z) return '📡';
         if (z.temperature != null) return '<b>' + nb(z.temperature, 1) + '°</b>';
         if (z.brightness != null) return '🌀<b>' + nb(z.brightness, 0) + '%</b>';
+        if (z.vibration != null || z.demarrages_24h != null) return (z.vibration ? '📳' : '⏸') + (court ? '' : ' ' + esc(z.nom));
+        if (z.contact != null) return '🚪' + (court ? '' : ' ' + esc(z.nom));
         return (z.state ? '💡' : '⚫') + (court ? '' : ' ' + esc(z.nom));
       case 'compteur':
         var k = compteur(r.libelle); return '⚡<b>' + (k ? puissance(k.w) : '?') + '</b>';

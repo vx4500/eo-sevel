@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.113.0** — Inventaire tournant des produits de pharmacie (option des modules, N produits par jour sur l’accueil) ; poids d’entrée des cochettes à l’import ; période des mesures de truie en liste (lieu + entrée/sortie).
+Version actuelle : **2.113.1** — Plan de l’élevage : tous les appareils Zigbee se posent (détecteur de vibration du compresseur, contacts…), marche et démarrages affichés.
 
+
+Version Rust 2.113.1 : plan_elevage — liste des appareils Zigbee = tous sauf compteurs (present=1) ; état : clés vibration, contact, occupancy, water_leak en booléens ; détecteurs de vibration posés : demarrages_24h et dernier_demarrage_s (zigbee_demarrage). plan_elevage.html — zigTexte affiche marche/arrêt, dernier démarrage, démarrages sur 24 h, contact, présence, fuite ; résumé court 📳/⏸.
 
 Version Rust 2.113.0 : migration 0042 inventairetournant (date, produit, attendu, compté, fait le, par). routes::inventaire_tournant — option module_inventaire_tournant (coupée par défaut) et inventaire_tournant_par_jour (1 à 20) ; du_jour choisit les produits comptés il y a le plus longtemps (tournant ou mouvement inventaire), jamais comptés d’abord, choix gardé pour la journée ; POST /stock/inventaire-tournant/{id} remplace le stock et écrit l’écart en mouvement inventaire. inventaire_jour.html sur l’accueil (cockpit et classique) et la page Stocks ; case dans Paramètres → modules. Import truies : colonne Poids entrée → mesuretruie « Entrée élevage » à la date d’entrée. periode_mesure : listes Élevage/Verraterie/Gestante/Maternité + Entrée/Sortie (fiche truie, saisie rapide). Tests un_produit_par_jour_le_plus_ancien_d_abord, periode_choisie_dans_la_liste, poids dans le_numero_de_travail_se_personnalise_dans_l_apercu.
 
