@@ -673,7 +673,9 @@ fn parse_semence(text: &str) -> Result<ImportDocument, String> {
                 .and_then(|value| integer(&value))
                 .unwrap_or_default();
         } else if line_upper.contains("DOSE IA") {
+            // « 44,00 » dans la colonne quantité, ou « 44 DOSE IA » collé au libellé.
             doses += capture(&line_upper, r"([0-9]+),00\b", 1)
+                .or_else(|| capture(&line_upper, r"\b([0-9]+)\s*DOSES?\s+IA", 1))
                 .and_then(|value| integer(&value))
                 .unwrap_or_default();
         }
@@ -1474,7 +1476,7 @@ fn last_amount(line: &str) -> Option<f64> {
 fn labeled_amount(text: &str, labels: &[&str]) -> Option<f64> {
     labels.iter().find_map(|label| {
         let pattern = format!(
-            r"(?i){}[^\n0-9-]{{0,14}}(-?[0-9][0-9 .\u{{00a0}}\u{{202f}}]*,[0-9]{{2}}-?)",
+            r"(?i){}[ \t]*[^\n0-9-]{{0,14}}(-?[0-9][0-9 .\u{{00a0}}\u{{202f}}]*,[0-9]{{2}}-?)",
             regex::escape(label)
         );
         capture(text, &pattern, 1).and_then(|value| number(&value))
@@ -2062,6 +2064,33 @@ mod tests {
 
     fn import_test_detail<'a>(line: &'a ImportLine, key: &str) -> Option<&'a str> {
         line.details.get(key).and_then(Value::as_str)
+    }
+
+    #[test]
+    fn semence_yxia_total_ht_loin_du_libelle() {
+        // Facture Yxia du 30/11/2026 : 26 espaces séparent « Total HT » du montant.
+        let text = "YXIA\nFACTURE\nN° pièce                              Date            Client\nFAC2611COB0850                           30/11/2026 70831\nArticle                    Quantité          Prix Net HT           Total HT\nDBLLOS22DB          LANDRACE DANBRED       4 Blister Life\nTotal lignes HT                                        60,68 €\nFrais de prépa/Envoi                               21,65 €\nTVA ACQUITTEE SUR LES DEBITS                            Total HT                          82,43 €\nTVA                    82,43 HT 10,00 %                  8,24 €\nTOTAL TTC                                                   90,67 €";
+        let parsed = parse_document(text).expect("la facture Yxia doit être lue");
+        assert_eq!(parsed.document_type, "semence");
+        let line = &parsed.lines[0];
+        assert_eq!(line.amount, Some(82.43));
+        assert_eq!(line.details["montant_ttc"], serde_json::json!(90.67));
+        assert_eq!(line.quantity, Some(4.0));
+        assert_eq!(line.reference.as_deref(), Some("FAC2611COB0850"));
+        assert_eq!(line.date.as_deref(), Some("2026-11-30"));
+    }
+
+    #[test]
+    fn semence_lbcia_total_ht_et_doses() {
+        // Facture LB-CIA du 30/11/2026 : « 44 DOSE IA » et 32 espaces avant le Total HT.
+        let text = "LB CIA PIETRAIN\nFACTURE\nN° pièce                             Date            Client\nFAC2611LBC0059                         30/11/2026 LB254\nLC440S79NU               PN3         44 DOSE IA                                                             169,40\nPN3                                                    2,250                    44                     99,00\nTotal lignes HT                                       268,40 €\nTVA ACQUITTEE SUR LES DEBITS                                          Total HT                                290,90 €\nTOTAL TTC                                                310,16 €";
+        let parsed = parse_document(text).expect("la facture LB-CIA doit être lue");
+        let line = &parsed.lines[0];
+        assert_eq!(line.amount, Some(290.90));
+        assert_eq!(line.details["montant_ttc"], serde_json::json!(310.16));
+        assert_eq!(line.quantity, Some(44.0));
+        assert_eq!(line.reference.as_deref(), Some("FAC2611LBC0059"));
+        assert_eq!(line.date.as_deref(), Some("2026-11-30"));
     }
 
     #[test]

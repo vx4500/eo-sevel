@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.113.2** — Inventaire tournant : renommer un produit partout (✏️) et « Compter un autre produit » dans la journée.
+Version actuelle : **2.113.3** — Factures de semence Yxia et LB-CIA : Total HT lu même loin du libellé, doses « 44 DOSE IA » comptées.
 
+
+Version Rust 2.113.3 : economic_import — labeled_amount accepte des espaces en nombre quelconque entre libellé et montant ; parse_semence compte aussi « N DOSE IA » ; tests semence_yxia_total_ht_loin_du_libelle et semence_lbcia_total_ht_et_doses.
 
 Version Rust 2.113.2 : inventaire_tournant — choisir/lignes_du_jour (plus ancien d’abord), encore() ajoute 1 produit (erreur si tous pris), renommer() : nom nettoyé, ≤120 car., refus doublon (casse ignorée), mise à jour produitpharmacie, mouvementpharmacie, traitementstock, code_produit, acteprotocole ; routes POST /stock/inventaire-tournant/encore et /stock/produit/{id}/renommer (journal). inventaire_jour.html — ✏️ renommer par ligne, bouton « ➕ Compter un autre produit ».
 
