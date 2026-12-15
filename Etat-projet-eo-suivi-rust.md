@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.114.0** — Truies non pleines sorties de leur bande 15 jours après l’écho (réglable dans Paramètres, 0 = jamais).
+Version actuelle : **2.115.0** — Aliment porcs réparti entre toutes les bandes qui le mangent : soupe réellement servie, porcs nés sur place comptés, âge des porcs pris en compte.
 
+
+Version Rust 2.115.0 : affectation.rs — présence par salle puis par site (porcelets nés sur place comptés après sevrage) dans present() et effectifs_sur_sites() ; parts_soupe() : sur le site de la machine à soupe (site_des_vannes, casesalle.num_vanne), part = soupe servie aux cases de chaque bande, de la livraison à la suivante du même stade (30 j max) ; mange_aliment() commun à cycle_present et parts_presence : croissance/finition mangés par toutes les bandes en engraissement sur le site à soupe, l’autre stade exclu seulement si son aliment est livré sur le site à ±15 j, finition au-delà de l’âge de départ ; consommation_jour() pèse les porcs selon l’âge. Tests aliment_soupe_reparti_selon_la_soupe_servie, porcs_nes_sur_le_site_comptes_apres_sevrage.
 
 Version Rust 2.114.0 : routes/sortie_bande.rs — paramètre sortie_bande_sans_echo_jours (15 par défaut, 0–60, 0 = coupé) ; boucle horaire (main.rs) : truie non réformée de la bande, sans écho « pleine » ni mise-bas depuis sa dernière IA dans la bande, sort (bande_code=NULL) N jours après la première écho de la bande suivant cette IA ; entrée de journal « sortie_bande ». Réglage dans parametres.html (bloc modules). Tests non_pleines_sortent_15_jours_apres_l_echo et zero_jour_coupe_la_regle.
 
