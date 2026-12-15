@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "eo-sevel"
-version = "2.110.3"
+version = "2.111.0"
 dependencies = [
  "anyhow",
  "axum",

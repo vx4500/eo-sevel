@@ -914,9 +914,48 @@ pub(super) async fn soins_a_faire(pool: &SqlitePool, jours: i64, retard_max: i64
             "detail": format!("{nombre} portée{}", if nombre > 1 { "s" } else { "" }),
         })));
     }
+    // Cochettes : actes de la ligne « Cochettes » du plan, comptés depuis la
+    // date d'entrée de chacune (pas besoin d'être dans une bande). Celles
+    // entrées le même jour font une seule ligne.
+    let cochettes: Vec<(i64, String, String, i64)> = sqlx::query_as(&format!(
+        "SELECT a.id,a.libelle||COALESCE(' ('||a.produit||')',''),{DATE_ACTE_COCHETTE} AS prevue,COUNT(*) \
+         FROM acteprotocole a JOIN truie t ON {COCHETTE_A_VACCINER} \
+         WHERE {ACTE_COCHETTE} AND {DATE_ACTE_COCHETTE} BETWEEN ? AND ? GROUP BY a.id,prevue"
+    ))
+    .bind(debut.to_string())
+    .bind(fin.to_string())
+    .fetch_all(pool)
+    .await?;
+    for (acte_id, libelle, prevue, nombre) in cochettes {
+        let Some(date) = parse_stored_date(&prevue) else {
+            continue;
+        };
+        lignes.push((date, json!({
+            "date": date.to_string(),
+            "quand": quand((date - aujourd_hui).num_days(), date),
+            "en_retard": date < aujourd_hui,
+            "qui": "cochettes",
+            "bande": "—",
+            "bande_id": 0,
+            "acte_id": acte_id,
+            "libelle": format!("Cochettes : {libelle}"),
+            "nombre": nombre,
+            "detail": format!("{nombre} cochette{}", if nombre > 1 { "s" } else { "" }),
+        })));
+    }
     lignes.sort_by_key(|(date, _)| *date);
     Ok(lignes.into_iter().map(|(_, ligne)| ligne).collect())
 }
+
+/// Acte de la ligne « Cochettes » du plan sanitaire (alias `a`).
+pub(super) const ACTE_COCHETTE: &str = "a.actif=1 AND lower(a.cible) LIKE '%cochette%'";
+/// Date prévue de l'acte `a` pour la cochette `t` : entrée + jour de l'acte.
+pub(super) const DATE_ACTE_COCHETTE: &str = "date(t.date_entree,printf('%+d day',a.jour))";
+/// Cochette `t` encore à vacciner pour l'acte `a` : présente, entrée connue,
+/// jamais mise bas, acte pas encore fait.
+pub(super) const COCHETTE_A_VACCINER: &str = "t.reformee=0 AND t.date_entree IS NOT NULL AND COALESCE(t.rang,0)=0 \
+    AND NOT EXISTS(SELECT 1 FROM evenement m WHERE m.truie_id=t.id AND m.type='mise_bas') \
+    AND NOT EXISTS(SELECT 1 FROM acterealisetruie r WHERE r.acte_id=a.id AND r.truie_id=t.id)";
 
 /// Vaccins et soins du plan sanitaire de chaque bande active, pour la page
 /// Planning : date prévue et état (fait, en retard, à venir). Truies : actes

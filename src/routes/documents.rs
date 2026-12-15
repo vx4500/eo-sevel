@@ -211,6 +211,10 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0040_vaccin_cochettes.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0015_plan.sql"))
             .execute(&pool)
             .await

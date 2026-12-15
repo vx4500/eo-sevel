@@ -38,6 +38,7 @@
   input.addEventListener('change', function(){
     var f = input.files[0]; if(!f) return;
     libelle.textContent = 'Envoi et lecture de la photo…';
+    if(window.eoImportEnCours) window.eoImportEnCours('Lecture de la photo en cours…');
     // Photo redressée (orientation EXIF) et réduite avant l'envoi.
     var img = new Image(), url = URL.createObjectURL(f);
     img.onload = function(){

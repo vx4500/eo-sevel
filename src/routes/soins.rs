@@ -393,6 +393,39 @@ pub(super) async fn fait(
     let code: Option<String> = sqlx::query_scalar("SELECT code FROM bande WHERE id=?")
         .bind(bande).fetch_optional(&state.pool).await?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    if form.get("qui").map(String::as_str) == Some("cochettes") {
+        // Une ligne « Cochettes » = les cochettes entrées le même jour : un
+        // soin par cochette (sur sa fiche, une dose sortie du stock chacune).
+        let prevue = form_text(&form, "prevue")
+            .and_then(|d| parse_iso_date(&d))
+            .ok_or_else(|| AppError::Invalid("Date prévue manquante".into()))?;
+        let truies: Vec<(i64, Option<i64>)> = sqlx::query_as(&format!(
+            "SELECT t.id,(SELECT b.id FROM bande b WHERE b.code=t.bande_code ORDER BY b.active DESC,b.id DESC LIMIT 1) \
+             FROM acteprotocole a JOIN truie t ON {} WHERE a.id=? AND {} AND {}=? ORDER BY t.num_travail",
+            conduite::COCHETTE_A_VACCINER,
+            conduite::ACTE_COCHETTE,
+            conduite::DATE_ACTE_COCHETTE
+        ))
+        .bind(acte)
+        .bind(&prevue)
+        .fetch_all(&mut *tx)
+        .await?;
+        if truies.is_empty() {
+            return Err(AppError::Invalid("Plus aucune cochette à vacciner pour cette ligne".into()));
+        }
+        let note = format!("Plan sanitaire : {}", acte_info.0);
+        for (truie, bande_truie) in &truies {
+            let event = sqlx::query("INSERT INTO evenement(type,date,truie_id,bande_id,produit,motif,nb_doses,note,suivi_actif) VALUES('traitement',?,?,?,?,?,1,?,0)")
+                .bind(&date).bind(truie).bind(bande_truie).bind(&acte_info.1).bind(&acte_info.0).bind(&note)
+                .execute(&mut *tx).await?.last_insert_rowid();
+            traitement_stock::appliquer(&mut tx, event).await?;
+            sqlx::query("INSERT OR IGNORE INTO acterealisetruie(acte_id,truie_id,date_realise,evenement_id) VALUES(?,?,?,?)")
+                .bind(acte).bind(truie).bind(&date).bind(event).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        db::journal(&state.pool, &session.nom, "ajouter", "soin", &format!("{} cochette(s) : {}", truies.len(), acte_info.0), "/soins").await;
+        return Ok(Redirect::to(&retour(&form, "/soins?ok=fait")).into_response());
+    }
     if form.get("qui").map(String::as_str) == Some("portees") {
         sqlx::query("UPDATE soinportee SET date_realisee=? WHERE protocole_id=? AND COALESCE(bande_id,0)=? AND date_realisee IS NULL AND date(date_prevue)<=date(?,'+7 day')")
             .bind(&date).bind(acte).bind(bande).bind(&date).execute(&mut *tx).await?;
@@ -419,6 +452,44 @@ pub(super) async fn fait(
     }
     tx.commit().await?;
     Ok(Redirect::to(&retour(&form, "/soins?ok=fait")).into_response())
+}
+
+#[cfg(test)]
+mod cochettes_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn vaccin_des_cochettes_depuis_leur_entree() -> anyhow::Result<()> {
+        let state = super::super::documents::tests::state().await;
+        let session = super::super::documents::tests::session();
+        let pool = &state.pool;
+        let j = |n: i64| (Local::now().date_naive() + Duration::days(n)).to_string();
+        // Entrées il y a 5 jours (2), il y a 6 jours (1) ; une truie qui a déjà mis bas ; une réformée.
+        sqlx::query("INSERT INTO acteprotocole(id,libelle,cible,reference,jour,produit,actif) VALUES(901,'Parvo','Cochette','arrivee',7,'PARVO',1),(902,'Gesta','toutes_femelles','gestation',80,'X',1)")
+            .execute(pool).await?;
+        sqlx::query("INSERT INTO truie(id,num_travail,statut,rang,reformee,mere_cochette,date_entree) VALUES(1,'C1','active',0,0,0,?1),(2,'C2','active',0,0,0,?1),(3,'C3','active',0,0,0,?2),(4,'T4','active',2,0,0,?1),(5,'C5','reformee',0,1,0,?1)")
+            .bind(j(-5)).bind(j(-6)).execute(pool).await?;
+        let a_faire = conduite::soins_a_faire(pool, 7, 30).await?;
+        let lignes: Vec<_> = a_faire.iter().filter(|l| l["qui"] == "cochettes").collect();
+        assert_eq!(lignes.len(), 2, "{a_faire:?}");
+        assert_eq!(lignes[0]["date"], j(1));
+        assert_eq!(lignes[0]["nombre"], 1);
+        assert_eq!(lignes[1]["date"], j(2));
+        assert_eq!(lignes[1]["nombre"], 2);
+        let form: HashMap<String, String> = [("csrf_token", "test".to_string()), ("acte_id", "901".into()), ("qui", "cochettes".into()), ("prevue", j(2)), ("date", j(0))]
+            .into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        fait(State(state.clone()), Extension(session.clone()), Form(form.clone())).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let soins: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT truie_id,produit FROM evenement WHERE type='traitement' ORDER BY truie_id").fetch_all(pool).await?;
+        assert_eq!(soins, vec![(1, Some("PARVO".into())), (2, Some("PARVO".into()))]);
+        let stock: f64 = sqlx::query_scalar("SELECT stock_actuel FROM produitpharmacie WHERE produit='PARVO'").fetch_one(pool).await?;
+        assert_eq!(stock, -2.0);
+        // Faites : la ligne disparaît, la cochette entrée un autre jour reste ; un second clic est refusé.
+        let reste: Vec<_> = conduite::soins_a_faire(pool, 7, 30).await?.into_iter().filter(|l| l["qui"] == "cochettes").collect();
+        assert_eq!(reste.len(), 1);
+        assert_eq!(reste[0]["date"], j(1));
+        assert!(fait(State(state.clone()), Extension(session), Form(form)).await.is_err());
+        Ok(())
+    }
 }
 
 /// Annule un soin de bande (remet les doses en stock).

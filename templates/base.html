@@ -1662,6 +1662,77 @@
 })();
 </script>
 <script>
+/* Import en cours : barre qui défile pendant l'envoi et la lecture d'un
+   fichier (un PDF scanné peut demander une minute de lecture). Script à part :
+   il ne touche pas à l'envoi des formulaires, il ne fait que l'afficher. */
+(function(){
+  var boite = null, minuteur = null, observateur = null;
+  function montrer(texte){
+    try{
+      if(!boite){
+        boite = document.createElement('div');
+        boite.id = 'import-en-cours';
+        boite.setAttribute('role', 'status');
+        boite.setAttribute('aria-live', 'polite');
+        boite.innerHTML = '<style>'
+          + '#import-en-cours{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(20,40,30,.35)}'
+          + '#import-en-cours[hidden]{display:none}'
+          + '#import-en-cours .boite{background:#fff;color:#1d3a2c;border-radius:12px;padding:1.2em 1.5em;box-shadow:0 8px 30px rgba(0,0,0,.25);width:min(90vw,26em);text-align:center}'
+          + '#import-en-cours .piste{margin-top:.9em;height:12px;border-radius:6px;background:#e3ece6;overflow:hidden;position:relative}'
+          + '#import-en-cours .chenille{position:absolute;top:0;left:-40%;width:40%;height:100%;border-radius:6px;background:repeating-linear-gradient(45deg,#b5652c 0 10px,#d08a52 10px 20px);animation:eo-chenille 1.4s ease-in-out infinite}'
+          + '@keyframes eo-chenille{0%{left:-40%}100%{left:100%}}'
+          + '#import-en-cours small{display:block;margin-top:.7em;color:#5a6b62}'
+          + '</style><div class="boite"><b class="texte"></b><div class="piste"><div class="chenille"></div></div><small class="temps"></small></div>';
+        document.body.appendChild(boite);
+      }
+      boite.querySelector('.texte').textContent = texte || 'Import en cours…';
+      boite.hidden = false;
+      var debut = Date.now(), temps = boite.querySelector('.temps');
+      clearInterval(minuteur);
+      var maj = function(){
+        temps.textContent = 'Lecture du document… ' + Math.round((Date.now() - debut) / 1000) + ' s · ne fermez pas la page';
+      };
+      maj();
+      minuteur = setInterval(maj, 1000);
+      // Erreur affichée (la zone d'alerte peut être recréée avec la page).
+      if(!observateur && 'MutationObserver' in window){
+        observateur = new MutationObserver(function(){
+          var alerte = document.getElementById('page-alert');
+          if(alerte && !alerte.hidden) cacher();
+        });
+      }
+      if(observateur) observateur.observe(document.body, {attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true});
+    } catch(e){ /* silent */ }
+  }
+  function cacher(){
+    clearInterval(minuteur);
+    if(observateur) observateur.disconnect();
+    if(boite) boite.hidden = true;
+  }
+  window.eoImportEnCours = montrer;
+  window.eoImportFini = cacher;
+  document.addEventListener('submit', function(event){
+    try{
+      var form = event.target;
+      if(!(form instanceof HTMLFormElement)) return;
+      if((form.getAttribute('enctype') || '').toLowerCase() !== 'multipart/form-data') return;
+      // Seulement les imports : un autre envoi peut répondre par un
+      // téléchargement, la page ne changerait pas et la barre resterait.
+      if(!/import/i.test(form.getAttribute('action') || '')) return;
+      var n = 0;
+      Array.prototype.forEach.call(form.querySelectorAll('input[type="file"]'), function(champ){
+        n += champ.files ? champ.files.length : 0;
+      });
+      if(n === 0) return;
+      montrer(n > 1 ? 'Import de ' + n + ' fichiers en cours…' : 'Import en cours…');
+    } catch(e){ /* silent */ }
+  });
+  // Fin : page remplacée sans rechargement, retour arrière, ou erreur affichée.
+  document.addEventListener('eo:contenu-actualise', cacher);
+  window.addEventListener('pageshow', cacher);
+})();
+</script>
+<script>
 /* Saisie en cours : prévenir avant de quitter une page où des champs ont été
    modifiés sans être enregistrés (lien, retour, fermeture de l'onglet). */
 (function(){

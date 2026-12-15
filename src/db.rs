@@ -412,6 +412,10 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0039_visite_commande.sql"))
         .execute(pool)
         .await?;
+    // (2.111) Vaccins du plan faits aux cochettes (depuis leur entrée).
+    sqlx::raw_sql(include_str!("../migrations/0040_vaccin_cochettes.sql"))
+        .execute(pool)
+        .await?;
     // (2.100.0) Couleurs EDF Tempo pour l'encart du plan.
     sqlx::raw_sql(crate::tempo::TABLE_SQL).execute(pool).await?;
     // Photos déposées à la main pour apprendre les véhicules (page Exemples) :

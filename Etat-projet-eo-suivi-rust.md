@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.110.3** — Aliment des truies réparti selon le nombre de truies de chaque bande à la date de livraison.
+Version actuelle : **2.111.0** — Vaccins des cochettes rappelés depuis leur date d’entrée (Soins → À faire, bouton Fait pour toutes) ; barre qui défile pendant un import ; colonne Race sur la page Truies.
 
+
+Version Rust 2.111.0 : migration 0040 acterealisetruie (acte, truie, date, événement). conduite::soins_a_faire — lignes « cochettes » : actes de cible cochette, date = date_entree + jour, cochettes présentes sans mise-bas ni acte fait, regroupées par acte et date ; soins::fait qui=cochettes — un événement traitement par cochette (1 dose, traitement_stock::appliquer) + acterealisetruie. base.html — script séparé « Import en cours » : voile et barre animée sur l’envoi d’un formulaire multipart dont l’action contient import, masqué sur eo:contenu-actualise, pageshow ou alerte ; imports.html l’appelle pour la photo. truies.html — colonne Race. Tests vaccin_des_cochettes_depuis_leur_entree ; banc Chromium (import réussi, erreur, autre envoi, sans fichier).
 
 Version Rust 2.110.3 : affectation.rs — parts_presence() : pour un aliment truies sans mouvement de truies sur le site, compte les truies de la bande (bande_code) entrées et non réformées à la date, sur un site livré quand salle_id est connu ; repli sur charger_presence ensuite. Test aliment_truies_reparti_selon_les_truies_de_la_bande.
 
