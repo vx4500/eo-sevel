@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.113.3** — Factures de semence Yxia et LB-CIA : Total HT lu même loin du libellé, doses « 44 DOSE IA » comptées.
+Version actuelle : **2.114.0** — Truies non pleines sorties de leur bande 15 jours après l’écho (réglable dans Paramètres, 0 = jamais).
 
+
+Version Rust 2.114.0 : routes/sortie_bande.rs — paramètre sortie_bande_sans_echo_jours (15 par défaut, 0–60, 0 = coupé) ; boucle horaire (main.rs) : truie non réformée de la bande, sans écho « pleine » ni mise-bas depuis sa dernière IA dans la bande, sort (bande_code=NULL) N jours après la première écho de la bande suivant cette IA ; entrée de journal « sortie_bande ». Réglage dans parametres.html (bloc modules). Tests non_pleines_sortent_15_jours_apres_l_echo et zero_jour_coupe_la_regle.
 
 Version Rust 2.113.3 : economic_import — labeled_amount accepte des espaces en nombre quelconque entre libellé et montant ; parse_semence compte aussi « N DOSE IA » ; tests semence_yxia_total_ht_loin_du_libelle et semence_lbcia_total_ht_et_doses.
 

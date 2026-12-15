@@ -43,6 +43,7 @@ mod departs;
 mod planning_departs;
 mod inventaire;
 mod inventaire_tournant;
+pub(crate) mod sortie_bande;
 mod verrats;
 mod demandes_ia;
 mod vaccination;
@@ -16520,6 +16521,7 @@ async fn parametres(
     ctx.insert("module_machine_soupe".into(), json!(module_actif(&state.pool, "module_machine_soupe", false).await?));
     ctx.insert("module_inventaire_tournant".into(), json!(module_actif(&state.pool, inventaire_tournant::CLE_MODULE, false).await?));
     ctx.insert("inventaire_tournant_par_jour".into(), json!(inventaire_tournant::par_jour(&state.pool).await));
+    ctx.insert("sortie_bande_sans_echo_jours".into(), json!(sortie_bande::jours(&state.pool).await));
     render(&state, "parametres.html", Value::Object(ctx))
 }
 

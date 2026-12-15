@@ -211,6 +211,12 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Truies non pleines sorties de leur bande N jours après l'écho (Paramètres).
+    let sortie_bande_pool = pool.clone();
+    tokio::spawn(async move {
+        routes::sortie_bande::boucle(sortie_bande_pool).await;
+    });
+
     // Signal d'installation anonyme, une fois par jour (coupable dans Paramètres).
     let signal_pool = pool.clone();
     tokio::spawn(async move {

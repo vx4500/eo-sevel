@@ -1141,6 +1141,9 @@ pub(super) async fn parametres_maj(
         if let Some(n) = form.get("inventaire_tournant_par_jour").and_then(|v| v.trim().parse::<i64>().ok()) {
             sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(super::inventaire_tournant::CLE_PAR_JOUR).bind(n.clamp(1, 20).to_string()).execute(&mut *tx).await?;
         }
+        if let Some(n) = form.get("sortie_bande_sans_echo_jours").and_then(|v| v.trim().parse::<i64>().ok()) {
+            sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(super::sortie_bande::CLE_JOURS).bind(n.clamp(0, 60).to_string()).execute(&mut *tx).await?;
+        }
         sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('module_machine_soupe',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(if module_machine_soupe{"1"}else{"0"}).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('module_equipements',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(if module_equipements{"1"}else{"0"}).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('module_genetique',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(if module_genetique{"1"}else{"0"}).execute(&mut *tx).await?;
