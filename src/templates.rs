@@ -162,6 +162,7 @@ pub fn build() -> anyhow::Result<Environment<'static>> {
     env.add_template("diagramme_resultat.html", include_str!("../templates/diagramme_resultat.html"))?;
     env.add_template("inventaire.html", include_str!("../templates/inventaire.html"))?;
     env.add_template("inventaire_feuille.html", include_str!("../templates/inventaire_feuille.html"))?;
+    env.add_template("inventaire_jour.html", include_str!("../templates/inventaire_jour.html"))?;
     env.add_template("verrats.html", include_str!("../templates/verrats.html"))?;
     env.add_template("verrat.html", include_str!("../templates/verrat.html"))?;
     env.add_template("sanitaire_plan.html", include_str!("../templates/sanitaire_plan.html"))?;

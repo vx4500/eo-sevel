@@ -42,6 +42,7 @@ mod demo_portal;
 mod departs;
 mod planning_departs;
 mod inventaire;
+mod inventaire_tournant;
 mod verrats;
 mod demandes_ia;
 mod vaccination;
@@ -865,6 +866,7 @@ pub fn router(state: AppState) -> Router {
             post(import_unifie).layer(DefaultBodyLimit::max(42 * 1024 * 1024)),
         )
         .route("/stock", get(stock))
+        .route("/stock/inventaire-tournant/{id}", post(inventaire_tournant::enregistrer))
         .route("/journal", get(journal))
         .route("/entretien", get(entretien).post(entretien_ajouter))
         .route("/entretien/{id}/date", post(entretien_date))
@@ -1467,6 +1469,25 @@ fn ia_slots(form: &HashMap<String, String>) -> Vec<&'static str> {
 
 fn form_f64(form: &HashMap<String, String>, key: &str) -> Option<f64> {
     parse_french_number(&form_text(form, key)?)
+}
+
+/// Lieux proposés pour la période d'une pesée / mesure de truie.
+const PERIODES_MESURE: [&str; 4] = ["élevage", "verraterie", "gestante", "maternité"];
+
+/// Période d'une mesure : liste « période » + « entrée ou sortie »
+/// (ex. « Entrée maternité »), sinon le texte libre `periode`.
+fn periode_mesure(form: &HashMap<String, String>) -> AppResult<Option<String>> {
+    let Some(lieu) = form_text(form, "periode_lieu") else {
+        return Ok(form_text(form, "periode"));
+    };
+    if !PERIODES_MESURE.contains(&lieu.as_str()) {
+        return Err(AppError::Invalid("Choisissez une période dans la liste".into()));
+    }
+    let moment = match form_text(form, "periode_moment").as_deref() {
+        Some("Sortie") => "Sortie",
+        _ => "Entrée",
+    };
+    Ok(Some(format!("{moment} {lieu}")))
 }
 
 fn today_iso() -> String {
@@ -3236,6 +3257,7 @@ async fn dashboard(
         serde_json::to_value(views).unwrap_or_default(),
     );
     ctx.insert("taches".into(), Value::Array(taches));
+    ctx.insert("inventaire_jour".into(), Value::Array(inventaire_tournant::du_jour(&state.pool, &today_iso()).await?));
     ctx.insert("inseminations".into(), Value::Array(inseminations));
     ctx.insert("prix_tendance".into(), Value::Array(price_trend));
     ctx.insert("dernieres_ventes".into(), Value::Array(latest_sales));
@@ -4693,7 +4715,7 @@ async fn truie_mesure(
     .bind(form_f64(&form, "poids"))
     .bind(form_f64(&form, "nec"))
     .bind(form_text(&form, "note"))
-    .bind(form_text(&form, "periode"))
+    .bind(periode_mesure(&form)?)
     .execute(&state.pool)
     .await?;
     Ok(Redirect::to(&format!("/truie/{id}#mesures")).into_response())
@@ -6262,7 +6284,7 @@ async fn truies_import_confirmer(
             .bind(value("num_national"))
             .bind(value("rfid"))
             .bind(value("race"))
-            .bind(date_entree)
+            .bind(&date_entree)
             .bind(date_naissance)
             .bind(value("bande_code"))
             .bind(value("note"))
@@ -6271,6 +6293,19 @@ async fn truies_import_confirmer(
             .bind(&token)
             .execute(&mut *tx)
             .await?;
+        // Poids saisi dans l'aperçu : pesée « Entrée élevage » sur sa fiche.
+        if let Some(texte) = form_text(&form, &format!("poids_{line}")) {
+            let poids = parse_french_number(&texte)
+                .filter(|p| p.is_finite() && *p > 0.0 && *p < 1000.0)
+                .ok_or_else(|| AppError::Invalid(format!("Poids invalide à la ligne {line} : « {texte} »")))?;
+            let truie_id: i64 = sqlx::query_scalar("SELECT last_insert_rowid()").fetch_one(&mut *tx).await?;
+            sqlx::query("INSERT INTO mesuretruie(truie_id,date,poids,periode) VALUES(?,?,?,'Entrée élevage')")
+                .bind(truie_id)
+                .bind(date_entree.clone().unwrap_or_else(today_iso))
+                .bind(poids)
+                .execute(&mut *tx)
+                .await?;
+        }
         added += 1;
     }
     sqlx::query(
@@ -15021,6 +15056,8 @@ async fn stock(
     ctx.insert("pharmacie".into(), Value::Array(pharmacy));
     ctx.insert("achats_veto".into(), Value::Array(purchases));
     ctx.insert("bandes_stock".into(), Value::Array(bands_view));
+    ctx.insert("inventaire_jour".into(), Value::Array(inventaire_tournant::du_jour(&state.pool, &today_iso()).await?));
+    ctx.insert("inventaire_tournant_actif".into(), json!(module_actif(&state.pool, inventaire_tournant::CLE_MODULE, false).await?));
     render(&state, "stock.html", Value::Object(ctx))
 }
 async fn journal(
@@ -16479,6 +16516,8 @@ async fn parametres(
     ctx.insert("demo_actif".into(), json!(demo > 0));
     ctx.insert("types_elevage".into(), Value::Array(types_elevage));
     ctx.insert("module_machine_soupe".into(), json!(module_actif(&state.pool, "module_machine_soupe", false).await?));
+    ctx.insert("module_inventaire_tournant".into(), json!(module_actif(&state.pool, inventaire_tournant::CLE_MODULE, false).await?));
+    ctx.insert("inventaire_tournant_par_jour".into(), json!(inventaire_tournant::par_jour(&state.pool).await));
     render(&state, "parametres.html", Value::Object(ctx))
 }
 
@@ -17193,6 +17232,21 @@ mod modifier_factures_tests {
 }
 
 #[cfg(test)]
+mod periode_mesure_tests {
+    use super::*;
+
+    #[test]
+    fn periode_choisie_dans_la_liste() {
+        let f = |p: &[(&str, &str)]| -> HashMap<String, String> { p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        assert_eq!(periode_mesure(&f(&[("periode_lieu", "maternité"), ("periode_moment", "Sortie")])).unwrap().as_deref(), Some("Sortie maternité"));
+        assert_eq!(periode_mesure(&f(&[("periode_lieu", "élevage"), ("periode_moment", "Entrée")])).unwrap().as_deref(), Some("Entrée élevage"));
+        assert_eq!(periode_mesure(&f(&[("periode_lieu", ""), ("periode", "IA/Régumate")])).unwrap().as_deref(), Some("IA/Régumate"));
+        assert_eq!(periode_mesure(&f(&[("periode_moment", "Entrée")])).unwrap(), None);
+        assert!(periode_mesure(&f(&[("periode_lieu", "cuisine")])).is_err());
+    }
+}
+
+#[cfg(test)]
 mod import_truies_numero_tests {
     use super::*;
 
@@ -17212,9 +17266,18 @@ mod import_truies_numero_tests {
         assert!(truies_import_confirmer(State(state.clone()), Extension(session.clone()), Form(form(&[
             ("csrf_token", "test"), ("token", &token), ("num_travail_2", "C1"), ("num_travail_3", "c1"),
         ]))).await.is_err());
+        // Poids illisible : refusé, rien n'est créé.
+        assert!(truies_import_confirmer(State(state.clone()), Extension(session.clone()), Form(form(&[
+            ("csrf_token", "test"), ("token", &token), ("poids_2", "beaucoup"),
+        ]))).await.is_err());
         truies_import_confirmer(State(state.clone()), Extension(session.clone()), Form(form(&[
             ("csrf_token", "test"), ("token", &token), ("num_travail_2", "C1"), ("num_travail_3", ""),
+            ("poids_2", "112,5"), ("poids_3", ""),
         ]))).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        // Poids d'entrée : une pesée « Entrée élevage » à la date d'entrée.
+        let pesees: Vec<(String, String, f64, String)> = sqlx::query_as(
+            "SELECT t.num_travail,m.date,m.poids,m.periode FROM mesuretruie m JOIN truie t ON t.id=m.truie_id").fetch_all(&state.pool).await?;
+        assert_eq!(pesees, vec![("C1".into(), "2026-12-14".into(), 112.5, "Entrée élevage".into())]);
         let truies: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT num_travail,num_national,pere_national,mere_national FROM truie ORDER BY num_national").fetch_all(&state.pool).await?;
         assert_eq!(truies, vec![

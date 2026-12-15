@@ -1136,6 +1136,11 @@ pub(super) async fn parametres_maj(
         let module_vente_directe = form.contains_key("module_vente_directe");
         let module_equipements = form.contains_key("module_equipements");
         let module_machine_soupe = form.contains_key("module_machine_soupe");
+        let module_inventaire_tournant = form.contains_key("module_inventaire_tournant");
+        sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(super::inventaire_tournant::CLE_MODULE).bind(if module_inventaire_tournant{"1"}else{"0"}).execute(&mut *tx).await?;
+        if let Some(n) = form.get("inventaire_tournant_par_jour").and_then(|v| v.trim().parse::<i64>().ok()) {
+            sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(super::inventaire_tournant::CLE_PAR_JOUR).bind(n.clamp(1, 20).to_string()).execute(&mut *tx).await?;
+        }
         sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('module_machine_soupe',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(if module_machine_soupe{"1"}else{"0"}).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('module_equipements',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(if module_equipements{"1"}else{"0"}).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('module_genetique',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(if module_genetique{"1"}else{"0"}).execute(&mut *tx).await?;
@@ -1529,7 +1534,7 @@ pub(super) async fn saisie_rapide(
                     "Saisissez au moins l’ELD, le poids ou la NEC".into(),
                 ));
             }
-            sqlx::query("INSERT INTO mesuretruie(truie_id,date,periode,eld,poids,nec,note) VALUES(?,?,?,?,?,?,?)").bind(sow_id).bind(date).bind(form_text(&form,"periode")).bind(eld).bind(poids).bind(nec).bind(form_text(&form,"note")).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO mesuretruie(truie_id,date,periode,eld,poids,nec,note) VALUES(?,?,?,?,?,?,?)").bind(sow_id).bind(date).bind(super::periode_mesure(&form)?).bind(eld).bind(poids).bind(nec).bind(form_text(&form,"note")).execute(&state.pool).await?;
         }
         // Une cochette entre au cheptel avec tout ce qui servira ensuite à la
         // juger : sa filiation, sa lignée, son poids et sa date de naissance.

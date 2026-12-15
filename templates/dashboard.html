@@ -134,7 +134,7 @@
 
   <section class="dashboard-panel action-panel">
     <div class="dashboard-section-head compact"><div><span class="section-code">À FAIRE</span><div><h2>Tâches ouvertes</h2><p>Travaux restant à traiter.</p></div></div><a href="/taches">Tout afficher</a></div>
-    <div class="dashboard-action-list">{% for t in taches %}<div><strong>{{ t.titre }}</strong><span>{% if t.echeance %}{{ t.echeance|date_fr }}{% else %}Sans échéance{% endif %}</span></div>{% else %}<p class="muted">Aucune tâche ouverte.</p>{% endfor %}</div>
+    {% set retour_inventaire = "accueil" %}{% include "inventaire_jour.html" %}<div class="dashboard-action-list">{% for t in taches %}<div><strong>{{ t.titre }}</strong><span>{% if t.echeance %}{{ t.echeance|date_fr }}{% else %}Sans échéance{% endif %}</span></div>{% else %}<p class="muted">Aucune tâche ouverte.</p>{% endfor %}</div>
   </section>
 
   <section class="dashboard-panel monthly-panel">

@@ -1,0 +1,209 @@
+//! Inventaire tournant (option « Inventaire tournant » dans Paramètres →
+//! modules) : chaque jour, le logiciel choisit un ou quelques produits de
+//! pharmacie à compter — ceux comptés il y a le plus longtemps, jamais
+//! comptés d'abord. Le choix du jour est gardé : compter un produit ne fait
+//! pas apparaître le suivant avant le lendemain. La quantité comptée remplace
+//! le stock et l'écart part en mouvement « inventaire », comme l'import CSV.
+
+use super::*;
+
+pub(super) const CLE_MODULE: &str = "module_inventaire_tournant";
+pub(super) const CLE_PAR_JOUR: &str = "inventaire_tournant_par_jour";
+
+/// Nombre de produits à compter par jour (1 par défaut, 1 à 20).
+pub(super) async fn par_jour(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar::<_, Option<String>>("SELECT valeur FROM parametre WHERE cle=?")
+        .bind(CLE_PAR_JOUR)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(1)
+        .clamp(1, 20)
+}
+
+/// Quantité lisible : « 55 », « 2,5 ».
+fn quantite(n: f64) -> String {
+    let arrondi = (n * 1000.0).round() / 1000.0;
+    let texte = format!("{arrondi}");
+    texte.replace('.', ",")
+}
+
+/// Produits à compter le jour `date` (vide si l'option est coupée).
+pub(super) async fn du_jour(pool: &SqlitePool, date: &str) -> AppResult<Vec<Value>> {
+    if !module_actif(pool, CLE_MODULE, false).await? {
+        return Ok(Vec::new());
+    }
+    let voulu = par_jour(pool).await;
+    let deja: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inventairetournant WHERE date=?")
+        .bind(date)
+        .fetch_one(pool)
+        .await?;
+    if deja < voulu {
+        // Dernier comptage connu : inventaire tournant, ou mouvement
+        // « inventaire » (import CSV, saisie pharmacie).
+        let choisis: Vec<i64> = sqlx::query_scalar(
+            "SELECT p.id FROM produitpharmacie p \
+             WHERE p.id NOT IN (SELECT produit_id FROM inventairetournant WHERE date=?1) \
+             ORDER BY max(COALESCE((SELECT MAX(substr(i.fait_le,1,10)) FROM inventairetournant i WHERE i.produit_id=p.id AND i.fait_le IS NOT NULL),''), \
+                          COALESCE((SELECT MAX(substr(m.date,1,10)) FROM mouvementpharmacie m WHERE m.produit=p.produit AND m.type='inventaire'),'')), \
+                      COALESCE((SELECT MAX(i.date) FROM inventairetournant i WHERE i.produit_id=p.id),''), \
+                      p.produit, p.id \
+             LIMIT ?2",
+        )
+        .bind(date)
+        .bind(voulu - deja)
+        .fetch_all(pool)
+        .await?;
+        for id in choisis {
+            sqlx::query("INSERT OR IGNORE INTO inventairetournant(date,produit_id) VALUES(?,?)")
+                .bind(date)
+                .bind(id)
+                .execute(pool)
+                .await?;
+        }
+    }
+    #[allow(clippy::type_complexity)]
+    let lignes: Vec<(i64, String, f64, Option<String>, Option<f64>, Option<f64>)> = sqlx::query_as(
+        "SELECT i.id, p.produit, CAST(COALESCE(p.stock_actuel,0) AS REAL), p.unite, i.attendu, i.compte \
+         FROM inventairetournant i JOIN produitpharmacie p ON p.id=i.produit_id \
+         WHERE i.date=? ORDER BY i.id",
+    )
+    .bind(date)
+    .fetch_all(pool)
+    .await?;
+    Ok(lignes
+        .into_iter()
+        .map(|(id, produit, stock, unite, attendu, compte)| {
+            let ecart = match (attendu, compte) {
+                (Some(a), Some(c)) => Some(c - a),
+                _ => None,
+            };
+            json!({
+                "id": id, "produit": produit, "unite": unite.unwrap_or_default(),
+                "stock": quantite(stock), "fait": compte.is_some(), "attendu": attendu.map(quantite),
+                "compte": compte.map(quantite),
+                "ecart": ecart.map(|e| if e > 0.0 { format!("+{}", quantite(e)) } else { quantite(e) }),
+                "juste": ecart.map(|e| e.abs() < 0.0005),
+            })
+        })
+        .collect())
+}
+
+/// Enregistre le comptage d'une ligne : nouveau stock, mouvement d'écart.
+pub(super) async fn compter(pool: &SqlitePool, ligne: i64, compte: f64, qui: &str) -> AppResult<()> {
+    if !compte.is_finite() || compte < 0.0 {
+        return Err(AppError::Invalid("Quantité comptée invalide".into()));
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let (produit_id, produit, avant): (i64, String, f64) = sqlx::query_as(
+        "SELECT p.id, p.produit, CAST(COALESCE(p.stock_actuel,0) AS REAL) \
+         FROM inventairetournant i JOIN produitpharmacie p ON p.id=i.produit_id WHERE i.id=?",
+    )
+    .bind(ligne)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let maintenant = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    sqlx::query("UPDATE produitpharmacie SET stock_actuel=?, maj=? WHERE id=?")
+        .bind(compte)
+        .bind(&maintenant)
+        .bind(produit_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO mouvementpharmacie(produit,date,type,quantite,note) VALUES(?,?,'inventaire',?,?)")
+        .bind(&produit)
+        .bind(today_iso())
+        .bind(compte - avant)
+        .bind(format!("Inventaire tournant par {qui} : {} → {}", quantite(avant), quantite(compte)))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE inventairetournant SET attendu=?, compte=?, fait_le=?, par=? WHERE id=?")
+        .bind(avant)
+        .bind(compte)
+        .bind(&maintenant)
+        .bind(qui)
+        .bind(ligne)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn enregistrer(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let compte = form_f64(&form, "quantite")
+        .ok_or_else(|| AppError::Invalid("Indiquez la quantité comptée (0 si plus rien)".into()))?;
+    compter(&state.pool, id, compte, &session.nom).await?;
+    db::journal(&state.pool, &session.nom, "compter", "inventaire tournant", &id.to_string(), "/stock").await;
+    let retour = if form.get("retour").map(String::as_str) == Some("accueil") { "/" } else { "/stock#inventaire-du-jour" };
+    Ok(Redirect::to(retour).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn base() -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(concat!(
+            "CREATE TABLE parametre(cle TEXT PRIMARY KEY, valeur TEXT);",
+            "CREATE TABLE produitpharmacie(id INTEGER PRIMARY KEY, produit TEXT NOT NULL, stock_actuel REAL, unite TEXT, seuil_alerte REAL, note TEXT, maj TEXT);",
+            "CREATE TABLE mouvementpharmacie(id INTEGER PRIMARY KEY, produit TEXT NOT NULL, date TEXT, type TEXT, quantite REAL, note TEXT, bande_code TEXT, lot TEXT, peremption TEXT, code_scanne TEXT);",
+            include_str!("../../migrations/0042_inventaire_tournant.sql"),
+            "INSERT INTO produitpharmacie(id,produit,stock_actuel,unite) VALUES(1,'Vaccin A',50,'doses'),(2,'Vaccin B',10,'doses'),(3,'Désinfectant',4,'L');",
+            "INSERT INTO mouvementpharmacie(produit,date,type,quantite) VALUES('Vaccin A','2026-12-01','inventaire',0);",
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn un_produit_par_jour_le_plus_ancien_d_abord() {
+        let pool = base().await;
+        // Option coupée : rien à compter.
+        assert!(du_jour(&pool, "2026-12-15").await.unwrap().is_empty());
+        sqlx::query("INSERT INTO parametre VALUES('module_inventaire_tournant','1')").execute(&pool).await.unwrap();
+
+        // Jamais comptés d'abord (ordre alphabétique) : Désinfectant.
+        let jour = du_jour(&pool, "2026-12-15").await.unwrap();
+        assert_eq!(jour.len(), 1);
+        assert_eq!(jour[0]["produit"], "Désinfectant");
+        assert_eq!(jour[0]["stock"], "4");
+        let ligne = jour[0]["id"].as_i64().unwrap();
+        compter(&pool, ligne, 3.5, "Test").await.unwrap();
+        let stock: f64 = sqlx::query_scalar("SELECT stock_actuel FROM produitpharmacie WHERE id=3").fetch_one(&pool).await.unwrap();
+        assert_eq!(stock, 3.5);
+        let ecart: f64 = sqlx::query_scalar("SELECT quantite FROM mouvementpharmacie WHERE produit='Désinfectant' AND type='inventaire'").fetch_one(&pool).await.unwrap();
+        assert_eq!(ecart, -0.5);
+
+        // Même jour : le produit compté reste affiché, pas de nouveau.
+        let jour = du_jour(&pool, "2026-12-15").await.unwrap();
+        assert_eq!(jour.len(), 1);
+        assert_eq!(jour[0]["fait"], true);
+        assert_eq!(jour[0]["ecart"], "-0,5");
+
+        // Lendemain : Vaccin B (jamais compté) avant Vaccin A (compté le 01/12).
+        let jour = du_jour(&pool, "2026-12-16").await.unwrap();
+        assert_eq!(jour[0]["produit"], "Vaccin B");
+        // Deux par jour : on complète avec Vaccin A.
+        sqlx::query("INSERT INTO parametre VALUES('inventaire_tournant_par_jour','2')").execute(&pool).await.unwrap();
+        let jour = du_jour(&pool, "2026-12-16").await.unwrap();
+        assert_eq!(jour.len(), 2);
+        assert_eq!(jour[1]["produit"], "Vaccin A");
+    }
+}

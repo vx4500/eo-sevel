@@ -398,13 +398,7 @@
     <label>Date<input type="date" name="date" id="fab-date" required></label>
 
     <div class="fab-f" data-for="eld">
-      <label>Période
-        <select name="periode">
-          <option value="">—</option><option>Entrée quarantaine</option><option>Sortie quarantaine</option>
-          <option>Verraterie (IA / Régumate)</option><option>Entrée gestante</option>
-          <option>Entrée maternité</option><option>Sortie maternité</option><option>Autre</option>
-        </select>
-      </label>
+      <label>Période<select name="periode_lieu"><option value="">—</option><option value="élevage">Élevage</option><option value="verraterie">Verraterie</option><option value="gestante">Gestante</option><option value="maternité">Maternité</option></select></label><label>Entrée ou sortie<select name="periode_moment"><option>Entrée</option><option>Sortie</option></select></label>
       <label>ELD (mm)<input name="eld" inputmode="decimal" placeholder="ex. 17"></label>
       <label>Poids (kg)<input name="poids" inputmode="decimal"></label>
       <label>NEC (1 à 5)<input name="nec" inputmode="decimal"></label>

@@ -955,6 +955,7 @@ async fn comme_un_elevage_equipe(pool: &SqlitePool) -> anyhow::Result<()> {
         ("module_charcutiers_rfid", "1".to_string()),
         ("module_genetique", "1".to_string()),
         ("module_vente_directe", "1".to_string()),
+        ("module_inventaire_tournant", "1".to_string()),
         ("type_elevage", "naisseur_engraisseur".to_string()),
         ("equipements_masques", "laezh,treizh,kren".to_string()),
         ("nombre_bandes", bandes.max(1).to_string()),
