@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.111.0** — Vaccins des cochettes rappelés depuis leur date d’entrée (Soins → À faire, bouton Fait pour toutes) ; barre qui défile pendant un import ; colonne Race sur la page Truies.
+Version actuelle : **2.112.0** — Aliment réparti seulement entre les bandes au stade de l’aliment ; alerte « À vérifier » si une bande cochée n’est pas au bon stade ; part des truies hors bande en attente puis rattachée à leur bande.
 
+
+Version Rust 2.112.0 : migration 0041 partattente (facture, truie, part, bande figée) + colonne affectationfacturebande.attente. affectation::parts_presence — poids nul pour les bandes hors stade (âge à la date + 3 j via stage_bounds) dès qu’une bande cochée est au stade ; aliment truies compté par truies de la bande hors truies en attente ; controle_stade_aliment pour l’alerte ; repartir_aliment — truies sans bande présentes sur le site (factures gestante ≤ 30 j) en partattente, lignes attente=1 vers la bande où elles entrent ; rattacher_attente appelée par la page économique. economique.html — alerte ⚠, repère « au stade », ligne « truies hors bande (en attente de bande) ». Tests aliment_finition_seulement_aux_bandes_en_finition, truies_hors_bande_en_attente_puis_dans_leur_bande.
 
 Version Rust 2.111.0 : migration 0040 acterealisetruie (acte, truie, date, événement). conduite::soins_a_faire — lignes « cochettes » : actes de cible cochette, date = date_entree + jour, cochettes présentes sans mise-bas ni acte fait, regroupées par acte et date ; soins::fait qui=cochettes — un événement traitement par cochette (1 dose, traitement_stock::appliquer) + acterealisetruie. base.html — script séparé « Import en cours » : voile et barre animée sur l’envoi d’un formulaire multipart dont l’action contient import, masqué sur eo:contenu-actualise, pageshow ou alerte ; imports.html l’appelle pour la photo. truies.html — colonne Race. Tests vaccin_des_cochettes_depuis_leur_entree ; banc Chromium (import réussi, erreur, autre envoi, sans fichier).
 

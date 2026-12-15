@@ -215,6 +215,10 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::raw_sql(concat!(include_str!("../../migrations/0041_part_attente.sql"), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0015_plan.sql"))
             .execute(&pool)
             .await

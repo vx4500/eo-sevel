@@ -392,6 +392,9 @@ mod tests {
         sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql"))
             .execute(&pool)
             .await?;
+        sqlx::raw_sql(concat!(include_str!("../../migrations/0041_part_attente.sql"), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
+            .execute(&pool)
+            .await?;
         sqlx::raw_sql(
             "INSERT INTO bande(id,code,active) VALUES(1,'B1.26',1); \
              INSERT INTO utilisateur(id,identifiant,hash_mdp,role,actif) VALUES(1,'test','x','eleveur',1);",

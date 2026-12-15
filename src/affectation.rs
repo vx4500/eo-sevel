@@ -264,67 +264,145 @@ async fn parts_presence(
     date: Option<&str>,
     stage: &str,
     sites: &[i64],
-) -> anyhow::Result<Vec<Option<f64>>> {
+    hors_bande: &[i64],
+) -> anyhow::Result<(Vec<Option<f64>>, Option<f64>)> {
     let Some(day) = date.and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) else {
-        return Ok(vec![None; bands.len()]);
+        return Ok((vec![None; bands.len()], None));
     };
     let espece = match stage {
         "gestation" | "lactation" | "sous_mere" | "truies" => Some("truie"),
         "ps" | "croissance" | "finition" => Some("porc"),
         _ => None,
     };
-    let sur_site = effectifs_sur_sites(pool, &day.format("%Y-%m-%d").to_string(), sites, espece).await?;
-    let poids_site: Vec<f64> = bands.iter().map(|b| *sur_site.get(b).unwrap_or(&0) as f64).collect();
-    let total_site: f64 = poids_site.iter().sum();
-    if total_site > 0.0 {
-        return Ok(poids_site.iter().map(|p| Some(p / total_site)).collect());
+    let jour = day.format("%Y-%m-%d").to_string();
+    // Bandes au stade de l'aliment (âge depuis la mise-bas, quelques jours
+    // de consommation compris) : si au moins une des bandes choisies y est,
+    // les autres ne mangent pas cet aliment et ont une part nulle.
+    let schedule = crate::routes::load_band_schedule(pool).await?;
+    let mut au_stade = Vec::new();
+    for band in bands {
+        let mb: Option<String> = sqlx::query_scalar("SELECT date_mb FROM bande WHERE id=?")
+            .bind(band)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+        let age = mb
+            .and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+            .map(|d| (day - d).num_days());
+        au_stade.push(
+            stage_bounds(stage, schedule).is_some()
+                && age.is_some_and(|a| stage_matches(stage, a + JOURS_CONSOMMATION, schedule)),
+        );
     }
-    // Aliment des truies : leurs déplacements sont rarement saisis comme
-    // transferts ; on compte les truies rattachées à chaque bande ce jour-là
-    // (entrées, pas encore sorties, sur un site livré quand leur salle est connue).
-    if espece == Some("truie") {
-        let jour = day.format("%Y-%m-%d").to_string();
-        let json = serde_json::to_string(sites)?;
-        let mut poids_truies = Vec::new();
-        for band in bands {
-            let n: i64 = sqlx::query_scalar(
+    let filtre_stade = au_stade.iter().any(|x| *x);
+    let sur_site = effectifs_sur_sites(pool, &jour, sites, espece).await?;
+    let json = serde_json::to_string(sites)?;
+    let mut poids = Vec::new();
+    for (index, band) in bands.iter().enumerate() {
+        if filtre_stade && !au_stade[index] {
+            poids.push(0.0);
+            continue;
+        }
+        // Bande suivie par ses entrées/sorties : ses animaux sur les sites
+        // livrés. Sinon (mouvements non saisis) : truies rattachées à la bande,
+        // ou effectif calculé d'après le cycle.
+        let suivie: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM transfert t WHERE t.bande_id=?1 AND date(t.date)<=date(?2) AND (?3 IS NULL OR COALESCE(t.espece,'porc')=?3))",
+        )
+        .bind(band)
+        .bind(&jour)
+        .bind(espece)
+        .fetch_one(pool)
+        .await?;
+        let n = if suivie == 1 {
+            *sur_site.get(band).unwrap_or(&0)
+        } else if espece == Some("truie") {
+            sqlx::query_scalar(
                 "SELECT COUNT(*) FROM truie t JOIN bande b ON b.code=t.bande_code WHERE b.id=?1 \
                  AND (t.reformee=0 OR (t.date_reforme IS NOT NULL AND date(t.date_reforme)>date(?2))) \
                  AND (t.date_entree IS NULL OR date(t.date_entree)<=date(?2)) \
                  AND (json_array_length(?3)=0 OR t.salle_id IS NULL \
-                      OR (SELECT s.site_id FROM salle s WHERE s.id=t.salle_id) IN (SELECT value FROM json_each(?3)))",
+                      OR (SELECT s.site_id FROM salle s WHERE s.id=t.salle_id) IN (SELECT value FROM json_each(?3))) \
+                 AND t.id NOT IN (SELECT value FROM json_each(?4))",
             )
             .bind(band)
             .bind(&jour)
             .bind(&json)
+            .bind(serde_json::to_string(hors_bande)?)
             .fetch_one(pool)
-            .await?;
-            poids_truies.push(n as f64);
-        }
-        let total_truies: f64 = poids_truies.iter().sum();
-        if total_truies > 0.0 {
-            return Ok(poids_truies.iter().map(|p| Some(p / total_truies)).collect());
-        }
-    }
-    let mut poids = Vec::new();
-    for band in bands {
-        let (truies, porcs) = match crate::routes::charger_presence(pool, *band).await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
-            Some(p) => p.effectifs(day),
-            None => (0, 0),
+            .await?
+        } else {
+            let (truies, porcs) = match crate::routes::charger_presence(pool, *band).await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
+                Some(p) => p.effectifs(day),
+                None => (0, 0),
+            };
+            match espece {
+                Some(_) => porcs,
+                None => truies + porcs,
+            }
         };
-        poids.push(match stage {
-            // Sous la mère : au prorata des portées (truies en maternité).
-            "gestation" | "lactation" | "sous_mere" | "truies" => truies,
-            "ps" | "croissance" | "finition" => porcs,
-            _ => truies + porcs,
-        } as f64);
+        poids.push(n as f64);
     }
-    let total: f64 = poids.iter().sum();
+    // Chaque truie hors bande compte comme une truie d'une bande.
+    let total: f64 = poids.iter().sum::<f64>() + hors_bande.len() as f64;
     Ok(if total > 0.0 {
-        poids.iter().map(|p| Some(p / total)).collect()
+        (poids.iter().map(|p| Some(p / total)).collect(), (!hors_bande.is_empty()).then(|| 1.0 / total))
+    } else if filtre_stade {
+        // Effectifs inconnus : parts égales entre les bandes au stade.
+        let n = au_stade.iter().filter(|x| **x).count() as f64;
+        (au_stade.iter().map(|x| Some(if *x { 1.0 / n } else { 0.0 })).collect(), None)
     } else {
-        vec![None; bands.len()]
+        (vec![None; bands.len()], None)
     })
+}
+
+/// Bandes au stade de l'aliment sur les sites livrés, et texte d'alerte quand
+/// une bande choisie n'y est pas (page Économique).
+pub async fn controle_stade_aliment(
+    pool: &SqlitePool,
+    date: &str,
+    sites: &[i64],
+    stade: &str,
+    produit: &str,
+    choisies: &[i64],
+) -> anyhow::Result<(Vec<i64>, Option<String>)> {
+    let stage = if stade == "auto" { feed_stage(produit) } else { stade };
+    let schedule = crate::routes::load_band_schedule(pool).await?;
+    if sites.is_empty() || stage_bounds(stage, schedule).is_none() {
+        return Ok((vec![], None));
+    }
+    let au_stade = cycle_present(pool, date, sites, stage).await?;
+    let hors: Vec<i64> = choisies.iter().copied().filter(|b| !au_stade.contains(b)).collect();
+    if hors.is_empty() || au_stade.is_empty() {
+        return Ok((au_stade, None));
+    }
+    let code = |id: i64| async move {
+        sqlx::query_scalar::<_, String>("SELECT code FROM bande WHERE id=?").bind(id).fetch_optional(pool).await
+    };
+    let mut hors_codes = Vec::new();
+    for b in &hors {
+        hors_codes.push(code(*b).await?.unwrap_or_else(|| format!("#{b}")));
+    }
+    let mut bons = Vec::new();
+    for b in &au_stade {
+        bons.push(code(*b).await?.unwrap_or_else(|| format!("#{b}")));
+    }
+    let nom = match stage {
+        "gestation" => "gestante",
+        "lactation" => "maternité",
+        "sous_mere" => "sous la mère",
+        "ps" => "post-sevrage",
+        other => other,
+    };
+    Ok((
+        au_stade,
+        Some(format!(
+            "À vérifier : {} {} pas en {nom} à cette date (part nulle si une bande cochée l’est). Au stade sur ce site : {}.",
+            hors_codes.join(", "),
+            if hors_codes.len() > 1 { "ne sont" } else { "n’est" },
+            bons.join(", ")
+        )),
+    ))
 }
 
 pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::Result<u64> {
@@ -348,7 +426,6 @@ pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::
     let rows:Vec<InvoiceContext>=sqlx::query_as(&format!("SELECT id,COALESCE(NULLIF(trim(date_reference),''),trim(date)),sites_json,site,produit,{extra} FROM {table} x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturecontrole c WHERE c.categorie=? AND c.facture_id=x.id AND c.verrou_manuel=1) AND NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie=? AND a.facture_id=x.id AND a.automatique=0)")).bind(category).bind(category).fetch_all(pool).await?;
     let mut count = 0;
     for (id, date, raw, site, product, stage) in rows {
-        let date_livraison = date.clone();
         let sites = selected_sites(pool, &raw, site.as_deref()).await?;
         let stage = if stage == "auto" {
             feed_stage(product.as_deref().unwrap_or_default())
@@ -366,25 +443,24 @@ pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::
         // présents le jour de la livraison (truies pour gestation/lactation,
         // porcs pour post-sevrage/croissance/finition, tous sinon). Sans
         // effectif connu, parts égales (part NULL).
-        let parts = if category == "aliment" {
-            parts_presence(pool, &bands, date_livraison.as_deref(), stage, &sites).await?
-        } else {
-            vec![None; bands.len()]
-        };
         let mut tx = pool.begin().await?;
         sqlx::query("DELETE FROM affectationfacturebande WHERE categorie=? AND facture_id=? AND automatique=1").bind(category).bind(id).execute(&mut *tx).await?;
-        for (band, part) in bands.into_iter().zip(parts) {
-            count+=sqlx::query("INSERT OR IGNORE INTO affectationfacturebande(categorie,facture_id,bande_id,automatique,part) VALUES(?,?,?,1,?)").bind(category).bind(id).bind(band).bind(part).execute(&mut *tx).await?.rows_affected();
+        for band in bands {
+            count+=sqlx::query("INSERT OR IGNORE INTO affectationfacturebande(categorie,facture_id,bande_id,automatique) VALUES(?,?,?,1)").bind(category).bind(id).bind(band).execute(&mut *tx).await?.rows_affected();
         }
         tx.commit().await?;
+        if category == "aliment" {
+            repartir_aliment(pool, id).await?;
+        }
     }
     if category == "aliment" {
         // Factures partagées à la main entre plusieurs bandes : le choix des
         // bandes reste celui de l'éleveur, seule la part suit la présence.
         let partagees: Vec<i64> = sqlx::query_scalar(
             "SELECT x.id FROM livraisonaliment x \
-             WHERE (SELECT COUNT(*) FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id)>1 \
-             AND EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id AND a.automatique=0)",
+             WHERE ((SELECT COUNT(*) FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id)>1 \
+             AND EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id AND a.automatique=0)) \
+             OR EXISTS(SELECT 1 FROM partattente p WHERE p.facture_id=x.id)",
         )
         .fetch_all(pool)
         .await?;
@@ -395,9 +471,15 @@ pub async fn refresh(pool: &SqlitePool, category: &str, table: &str) -> anyhow::
     Ok(count)
 }
 
+/// Jours pendant lesquels une facture d'aliment gestante peut encore prendre
+/// les truies hors bande : au-delà, on ne sait plus lesquelles l'ont mangé.
+const JOURS_ATTENTE: i64 = 30;
+
 /// Recalcule la part de chaque bande d'une livraison d'aliment (bandes
 /// choisies à la main ou proposées) selon les animaux présents sur les
-/// sites livrés à la date de livraison.
+/// sites livrés à la date de livraison. Aliment gestante : les truies hors
+/// bande présentes ont aussi leur part, en attente jusqu'à leur mise en bande,
+/// puis comptée dans cette bande.
 pub async fn repartir_aliment(pool: &SqlitePool, id: i64) -> anyhow::Result<()> {
     type Ligne = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
     let ligne: Option<Ligne> = sqlx::query_as(
@@ -411,23 +493,121 @@ pub async fn repartir_aliment(pool: &SqlitePool, id: i64) -> anyhow::Result<()> 
     let stade = stade.unwrap_or_else(|| "auto".into());
     let stage = if stade == "auto" { feed_stage(produit.as_deref().unwrap_or_default()) } else { stade.as_str() };
     let bands: Vec<i64> = sqlx::query_scalar(
-        "SELECT bande_id FROM affectationfacturebande WHERE categorie='aliment' AND facture_id=? ORDER BY id",
+        "SELECT bande_id FROM affectationfacturebande WHERE categorie='aliment' AND facture_id=? AND attente=0 ORDER BY id",
     )
     .bind(id)
     .fetch_all(pool)
     .await?;
-    let parts = if bands.len() > 1 {
-        parts_presence(pool, &bands, date.as_deref(), stage, &sites).await?
+    let jour = date
+        .as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    // Truies hors bande : celles déjà retenues pour cette facture, sinon
+    // celles présentes à la livraison (facture récente seulement).
+    let mut hors: Vec<i64> = sqlx::query_scalar("SELECT truie_id FROM partattente WHERE facture_id=? ORDER BY truie_id")
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+    if stage != "gestation" {
+        hors.clear();
+    } else if hors.is_empty() {
+        let recente = jour.is_some_and(|j| (chrono::Local::now().date_naive() - j).num_days() <= JOURS_ATTENTE);
+        if let (true, Some(j)) = (recente, jour) {
+            hors = sqlx::query_scalar(
+                "SELECT t.id FROM truie t WHERE COALESCE(t.bande_code,'')='' \
+                 AND (t.reformee=0 OR (t.date_reforme IS NOT NULL AND date(t.date_reforme)>date(?1))) \
+                 AND (t.date_entree IS NULL OR date(t.date_entree)<=date(?1)) \
+                 AND (json_array_length(?2)=0 OR t.salle_id IS NULL \
+                      OR (SELECT s.site_id FROM salle s WHERE s.id=t.salle_id) IN (SELECT value FROM json_each(?2))) ORDER BY t.id",
+            )
+            .bind(j.format("%Y-%m-%d").to_string())
+            .bind(serde_json::to_string(&sites)?)
+            .fetch_all(pool)
+            .await?;
+        }
+    }
+    let (parts, part_truie) = if bands.len() > 1 || !hors.is_empty() {
+        parts_presence(pool, &bands, date.as_deref(), stage, &sites, &hors).await?
     } else {
-        vec![None; bands.len()]
+        (vec![None; bands.len()], None)
     };
-    for (band, part) in bands.into_iter().zip(parts) {
+    let mut tx = pool.begin().await?;
+    for (band, part) in bands.iter().zip(&parts) {
         sqlx::query("UPDATE affectationfacturebande SET part=? WHERE categorie='aliment' AND facture_id=? AND bande_id=?")
             .bind(part)
             .bind(id)
             .bind(band)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
+    }
+    match part_truie {
+        Some(part) => {
+            sqlx::query("DELETE FROM partattente WHERE facture_id=? AND truie_id NOT IN (SELECT value FROM json_each(?))")
+                .bind(id)
+                .bind(serde_json::to_string(&hors)?)
+                .execute(&mut *tx)
+                .await?;
+            for truie in &hors {
+                sqlx::query("INSERT INTO partattente(facture_id,truie_id,part) VALUES(?,?,?) ON CONFLICT(facture_id,truie_id) DO UPDATE SET part=excluded.part")
+                    .bind(id)
+                    .bind(truie)
+                    .bind(part)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        None => {
+            sqlx::query("DELETE FROM partattente WHERE facture_id=?").bind(id).execute(&mut *tx).await?;
+        }
+    }
+    // Truie mise en bande depuis : sa part va à cette bande, définitivement.
+    sqlx::query(
+        "UPDATE partattente SET bande_id=(SELECT b.id FROM truie t JOIN bande b ON b.code=t.bande_code WHERE t.id=partattente.truie_id ORDER BY b.active DESC,b.id DESC LIMIT 1) \
+         WHERE facture_id=? AND bande_id IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM affectationfacturebande WHERE categorie='aliment' AND facture_id=? AND attente=1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let rattachees: Vec<(i64, f64)> = sqlx::query_as(
+        "SELECT bande_id,CAST(SUM(part) AS REAL) FROM partattente WHERE facture_id=? AND bande_id IS NOT NULL GROUP BY bande_id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (band, part) in rattachees {
+        if bands.contains(&band) {
+            sqlx::query("UPDATE affectationfacturebande SET part=COALESCE(part,0)+? WHERE categorie='aliment' AND facture_id=? AND bande_id=?")
+                .bind(part)
+                .bind(id)
+                .bind(band)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("INSERT INTO affectationfacturebande(categorie,facture_id,bande_id,automatique,part,attente) VALUES('aliment',?,?,1,?,1)")
+                .bind(id)
+                .bind(band)
+                .bind(part)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Truies hors bande mises en bande depuis une facture d'aliment gestante :
+/// leur part passe à leur bande.
+pub async fn rattacher_attente(pool: &SqlitePool) -> anyhow::Result<()> {
+    let factures: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT p.facture_id FROM partattente p JOIN truie t ON t.id=p.truie_id WHERE p.bande_id IS NULL AND COALESCE(t.bande_code,'')<>''",
+    )
+    .fetch_all(pool)
+    .await?;
+    for id in factures {
+        repartir_aliment(pool, id).await?;
     }
     Ok(())
 }
@@ -637,6 +817,9 @@ mod tests {
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql"))
             .execute(&p)
             .await?;
+        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
+            .execute(&p)
+            .await?;
         sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'A'),(2,2,'B'); INSERT INTO bande(id,code) VALUES(1,'B1'),(2,'B2'),(3,'B3'); INSERT INTO transfert(date,bande_id,salle_dest_id,nombre) VALUES('2026-01-01',1,1,10),('2026-01-01',2,1,20),('2026-01-01',3,2,30); INSERT INTO transfert(date,bande_id,salle_source_id,salle_dest_id,nombre) VALUES('2026-02-01',1,1,2,10); INSERT INTO transfert(date,bande_id,salle_source_id,nombre) VALUES('2026-03-01',1,2,10);").execute(&p).await?;
         assert_eq!(present(&p, "2026-01-15", &[1]).await?, vec![1, 2]);
         assert_eq!(present(&p, "2026-01-15", &[1, 2]).await?, vec![1, 2, 3]);
@@ -660,6 +843,8 @@ mod tests {
     async fn aliment_reparti_selon_les_porcs_du_site_livre() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
         // Site 2 : B1 231 porcs, B2 87 ; site 1 : B1 72 porcs (non compté pour une livraison au site 2).
         sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'A'),(2,2,'B'); \
             INSERT INTO bande(id,code) VALUES(1,'B1'),(2,'B2'),(3,'B3'); \
@@ -679,9 +864,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aliment_finition_seulement_aux_bandes_en_finition() -> anyhow::Result<()> {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
+        // Livraison du 2026-10-27. B1 : 200 j (finition), 100 porcs ; B2 : 111 j (croissance), 300 porcs.
+        sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'E'); \
+            INSERT INTO bande(id,code,date_mb) VALUES(1,'B1','2026-04-10'),(2,'B2','2026-07-08'); \
+            INSERT INTO transfert(date,bande_id,nombre,salle_dest_id,espece) VALUES('2026-09-01',1,100,1,'porc'),('2026-09-20',2,300,1,'porc'); \
+            INSERT INTO livraisonaliment(id,date,montant_ht,sites_json,stade_aliment,produit) VALUES(9,'2026-10-27',1000,'[1]','auto','MULTI BE FINITION'); \
+            INSERT INTO affectationfacturebande(categorie,facture_id,bande_id,automatique) VALUES('aliment',9,1,0),('aliment',9,2,0);").execute(&p).await?;
+        repartir_aliment(&p, 9).await?;
+        let parts: Vec<Option<f64>> = sqlx::query_scalar("SELECT part FROM affectationfacturebande WHERE facture_id=9 ORDER BY bande_id").fetch_all(&p).await?;
+        assert_eq!(parts, vec![Some(1.0), Some(0.0)]);
+        // Alerte : B2 cochée n'est pas en finition, B1 l'est.
+        let (au_stade, alerte) = controle_stade_aliment(&p, "2026-10-27", &[1], "auto", "MULTI BE FINITION", &[1, 2]).await?;
+        assert_eq!(au_stade, vec![1]);
+        let alerte = alerte.unwrap_or_default();
+        assert!(alerte.contains("B2 n’est pas en finition") && alerte.contains("Au stade sur ce site : B1"), "{alerte}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn truies_hors_bande_en_attente_puis_dans_leur_bande() -> anyhow::Result<()> {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
+        let j = |n: i64| (chrono::Local::now().date_naive() + chrono::Duration::days(n)).to_string();
+        // B1 en gestation : 3 truies ; 1 truie hors bande sur le site ; 1 hors bande arrivée après la livraison.
+        sqlx::query("INSERT INTO site(id,code) VALUES(1,'S1'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'G')").execute(&p).await?;
+        sqlx::query("INSERT INTO bande(id,code,date_mb) VALUES(1,'B1',?),(2,'B2',?)").bind(j(60)).bind(j(100)).execute(&p).await?;
+        sqlx::query("INSERT INTO truie(id,num_travail,statut,rang,reformee,mere_cochette,bande_code,date_entree,salle_id) VALUES \
+            (1,'T1','active',2,0,0,'B1',NULL,1),(2,'T2','active',2,0,0,'B1',NULL,1),(3,'T3','active',2,0,0,'B1',NULL,1),\
+            (4,'H4','active',0,0,0,NULL,?1,1),(5,'H5','active',0,0,0,NULL,?2,1)").bind(j(-20)).bind(j(-1)).execute(&p).await?;
+        sqlx::query("INSERT INTO livraisonaliment(id,date,montant_ht,sites_json,stade_aliment,produit) VALUES(7,?,800,'[1]','auto','GESTA PLUS'); \
+            INSERT INTO affectationfacturebande(categorie,facture_id,bande_id,automatique) VALUES('aliment',7,1,0)").bind(j(-5)).execute(&p).await?;
+        repartir_aliment(&p, 7).await?;
+        let parts: Vec<(i64, Option<f64>)> = sqlx::query_as("SELECT bande_id,part FROM affectationfacturebande WHERE facture_id=7 ORDER BY bande_id").fetch_all(&p).await?;
+        assert_eq!(parts, vec![(1, Some(0.75))]);
+        let attente: Vec<(i64, f64, Option<i64>)> = sqlx::query_as("SELECT truie_id,part,bande_id FROM partattente WHERE facture_id=7").fetch_all(&p).await?;
+        assert_eq!(attente, vec![(4, 0.25, None)]);
+        // H4 mise en bande B2 : sa part va à B2 ; plus tard dans B1, elle reste à B2.
+        sqlx::query("UPDATE truie SET bande_code='B2' WHERE id=4").execute(&p).await?;
+        rattacher_attente(&p).await?;
+        let parts: Vec<(i64, Option<f64>, i64)> = sqlx::query_as("SELECT bande_id,part,attente FROM affectationfacturebande WHERE facture_id=7 ORDER BY bande_id").fetch_all(&p).await?;
+        assert_eq!(parts, vec![(1, Some(0.75), 0), (2, Some(0.25), 1)]);
+        sqlx::query("UPDATE truie SET bande_code='B1' WHERE id=4").execute(&p).await?;
+        repartir_aliment(&p, 7).await?;
+        let parts: Vec<(i64, Option<f64>)> = sqlx::query_as("SELECT bande_id,part FROM affectationfacturebande WHERE facture_id=7 ORDER BY bande_id").fetch_all(&p).await?;
+        assert_eq!(parts, vec![(1, Some(0.75)), (2, Some(0.25))]);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn aliment_truies_reparti_selon_les_truies_de_la_bande() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
         // B1 : 3 truies (dont une réformée avant, une entrée après) → 1 ; B2 : 3 truies, une à l'autre site → 2.
         sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'G'),(2,2,'G2'); \
             INSERT INTO bande(id,code) VALUES(1,'B1'),(2,'B2'); \

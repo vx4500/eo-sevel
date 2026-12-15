@@ -416,6 +416,11 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0040_vaccin_cochettes.sql"))
         .execute(pool)
         .await?;
+    // (2.112) Part d'aliment des truies hors bande, puis de leur bande.
+    sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql"))
+        .execute(pool)
+        .await?;
+    ensure_column(pool, "affectationfacturebande", "attente", "INTEGER NOT NULL DEFAULT 0").await?;
     // (2.100.0) Couleurs EDF Tempo pour l'encart du plan.
     sqlx::raw_sql(crate::tempo::TABLE_SQL).execute(pool).await?;
     // Photos déposées à la main pour apprendre les véhicules (page Exemples) :
@@ -800,6 +805,9 @@ mod economic_assignment_tests {
             .connect("sqlite::memory:")
             .await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
             .execute(&pool)
             .await?;
         let first =
