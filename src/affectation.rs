@@ -258,6 +258,77 @@ pub async fn bandes_pour_facture(
     }
     Ok(trouvees)
 }
+/// Jours autour de la facture où une truie entrée est une cochette de cette facture.
+const JOURS_ENTREE_COCHETTES: i64 = 20;
+
+/// Factures de cochettes : chaque cochette achetée paie sa part dans la bande
+/// où elle entre (bande de sa première IA). Les cochettes de la facture sont
+/// les truies entrées à 20 jours près, les plus proches de la date, autant
+/// que d'animaux facturés. Une cochette réformée sans IA ne compte pas ; une
+/// cochette pas encore inséminée garde sa part en attente (non affectée).
+/// Les factures vérifiées à la main ne sont pas touchées.
+pub async fn repartir_cochettes(pool: &SqlitePool) -> anyhow::Result<u64> {
+    let factures: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT g.id,g.date,ABS(g.nb_animaux) FROM achatgenetique g WHERE g.toutes_bandes=0 AND COALESCE(g.nb_animaux,0)<>0 \
+         AND lower(COALESCE(g.designation,'')) LIKE '%cochette%' AND g.date IS NOT NULL \
+         AND NOT EXISTS(SELECT 1 FROM affectationfacturecontrole c WHERE c.categorie='genetique' AND c.facture_id=g.id AND c.verrou_manuel=1)",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut changed = 0;
+    for (id, date, nombre) in factures {
+        // (bande de la première IA, réformée)
+        let cochettes: Vec<(Option<i64>, i64)> = sqlx::query_as(
+            "SELECT (SELECT e.bande_id FROM evenement e WHERE e.truie_id=t.id AND e.type='ia' AND e.bande_id IS NOT NULL ORDER BY e.date,e.id LIMIT 1),t.reformee \
+             FROM truie t WHERE t.date_entree IS NOT NULL AND ABS(julianday(t.date_entree)-julianday(?1))<=?2 \
+             ORDER BY ABS(julianday(t.date_entree)-julianday(?1)),t.id LIMIT ?3",
+        )
+        .bind(&date)
+        .bind(JOURS_ENTREE_COCHETTES)
+        .bind(nombre)
+        .fetch_all(pool)
+        .await?;
+        let comptees: Vec<Option<i64>> = cochettes.into_iter().filter(|(b, r)| b.is_some() || *r == 0).map(|(b, _)| b).collect();
+        if comptees.is_empty() {
+            continue;
+        }
+        let total = comptees.len() as f64;
+        let mut parts: std::collections::BTreeMap<i64, f64> = Default::default();
+        for b in comptees.into_iter().flatten() {
+            *parts.entry(b).or_default() += 1.0 / total;
+        }
+        let actuelles: Vec<(i64, Option<f64>, i64)> = sqlx::query_as(
+            "SELECT bande_id,part,automatique FROM affectationfacturebande WHERE categorie='genetique' AND facture_id=? ORDER BY bande_id",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        let voulues: Vec<(i64, Option<f64>, i64)> = parts.iter().map(|(b, p)| (*b, Some(*p), 1)).collect();
+        let pareil = actuelles.len() == voulues.len()
+            && actuelles.iter().zip(&voulues).all(|(a, v)| a.0 == v.0 && a.2 == 1 && a.1.zip(v.1).is_some_and(|(x, y)| (x - y).abs() < 1e-9));
+        if pareil {
+            continue;
+        }
+        let mut tx = pool.begin().await?;
+        sqlx::query("DELETE FROM affectationfacturebande WHERE categorie='genetique' AND facture_id=?").bind(id).execute(&mut *tx).await?;
+        for (b, p) in &parts {
+            sqlx::query("INSERT INTO affectationfacturebande(categorie,facture_id,bande_id,automatique,part) VALUES('genetique',?,?,1,?)")
+                .bind(id)
+                .bind(b)
+                .bind(p)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // Aucune cochette encore en bande : la facture reste non affectée.
+        if parts.is_empty() {
+            sqlx::query("UPDATE achatgenetique SET bande_code=NULL WHERE id=?").bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        changed += u64::from(!parts.is_empty());
+    }
+    Ok(changed)
+}
+
 pub async fn boars(pool: &SqlitePool) -> anyhow::Result<u64> {
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM affectationfacturebande WHERE categorie='genetique' AND facture_id IN(SELECT id FROM achatgenetique WHERE toutes_bandes=1)").execute(&mut *tx).await?;
@@ -1217,6 +1288,36 @@ mod tests {
         repartir_aliment(&p, 9).await?;
         let parts: Vec<Option<f64>> = sqlx::query_scalar("SELECT part FROM affectationfacturebande WHERE facture_id=9 ORDER BY bande_id").fetch_all(&p).await?;
         assert_eq!(parts, vec![Some(1.0), Some(0.0)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cochettes_payees_par_la_bande_de_leur_premiere_ia() -> anyhow::Result<()> {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
+        let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
+        let _ = sqlx::raw_sql("ALTER TABLE achatgenetique ADD COLUMN toutes_bandes INTEGER NOT NULL DEFAULT 0").execute(&p).await;
+        // Facture de 4 cochettes le 2026-03-10 : entrées le 03-05 (3) et le 03-20 (1),
+        // une autre truie entrée bien plus tôt. Première IA : 2 en B1, 1 en B2
+        // (puis une IA en B1 ensuite, sans effet), 1 pas encore inséminée.
+        sqlx::raw_sql("INSERT INTO bande(id,code) VALUES(1,'B1'),(2,'B2'); \
+            INSERT INTO truie(id,num_travail,date_entree,reformee) VALUES(1,'C1','2026-03-05',0),(2,'C2','2026-03-05',0),(3,'C3','2026-03-05',0),(4,'C4','2026-03-20',0),(5,'V1','2025-01-01',0); \
+            INSERT INTO evenement(type,date,truie_id,bande_id) VALUES('ia','2026-04-01',1,1),('ia','2026-04-01',2,1),('ia','2026-04-22',3,2),('ia','2026-05-13',3,1),('ia','2026-04-01',5,2); \
+            INSERT INTO achatgenetique(id,date,designation,nb_animaux,montant_ht,bande_code) VALUES(1,'2026-03-10','4 cochettes',4,1600,'B2'),(2,'2026-03-10','AVOIR — 4 cochettes',-4,-1600,'B2'),(3,'2026-03-10','1 verrat',1,700,'B2');").execute(&p).await?;
+        assert_eq!(repartir_cochettes(&p).await?, 2);
+        let parts: Vec<(i64, i64, f64)> = sqlx::query_as("SELECT facture_id,bande_id,part FROM affectationfacturebande WHERE categorie='genetique' ORDER BY facture_id,bande_id").fetch_all(&p).await?;
+        assert_eq!(parts, vec![(1, 1, 0.5), (1, 2, 0.25), (2, 1, 0.5), (2, 2, 0.25)]);
+        // Deuxième passage : rien ne change. C4 inséminée en B2 : sa part y va.
+        assert_eq!(repartir_cochettes(&p).await?, 0);
+        sqlx::raw_sql("INSERT INTO evenement(type,date,truie_id,bande_id) VALUES('ia','2026-05-13',4,2);").execute(&p).await?;
+        repartir_cochettes(&p).await?;
+        let parts: Vec<f64> = sqlx::query_scalar("SELECT part FROM affectationfacturebande WHERE categorie='genetique' AND facture_id=1 ORDER BY bande_id").fetch_all(&p).await?;
+        assert_eq!(parts, vec![0.5, 0.5]);
+        // Vérifiée à la main : on n'y touche plus.
+        sqlx::raw_sql("INSERT INTO affectationfacturecontrole(categorie,facture_id,verrou_manuel) VALUES('genetique',1,1); DELETE FROM affectationfacturebande WHERE facture_id=1 AND bande_id=1;").execute(&p).await?;
+        repartir_cochettes(&p).await?;
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM affectationfacturebande WHERE categorie='genetique' AND facture_id=1").fetch_one(&p).await?;
+        assert_eq!(n, 1);
         Ok(())
     }
 

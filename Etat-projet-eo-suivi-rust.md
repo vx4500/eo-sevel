@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.115.0** — Aliment porcs réparti entre toutes les bandes qui le mangent : soupe réellement servie, porcs nés sur place comptés, âge des porcs pris en compte.
+Version actuelle : **2.116.0** — Factures cochettes réparties sur les bandes où entrent les cochettes (première IA).
 
+
+Version Rust 2.116.0 : affectation.rs — repartir_cochettes() : pour chaque facture génétique « cochette » non verrouillée, les cochettes = truies entrées à ±20 j de la date, autant que facturées ; chacune paie dans la bande de sa première IA ; réformées sans IA écartées ; pas encore inséminées = part en attente. Appelée dans auto_assign_economic_invoices (db.rs). Coût génétique des bandes avec COALESCE(part, 1/n). Test cochettes_payees_par_la_bande_de_leur_premiere_ia.
 
 Version Rust 2.115.0 : affectation.rs — présence par salle puis par site (porcelets nés sur place comptés après sevrage) dans present() et effectifs_sur_sites() ; parts_soupe() : sur le site de la machine à soupe (site_des_vannes, casesalle.num_vanne), part = soupe servie aux cases de chaque bande, de la livraison à la suivante du même stade (30 j max) ; mange_aliment() commun à cycle_present et parts_presence : croissance/finition mangés par toutes les bandes en engraissement sur le site à soupe, l’autre stade exclu seulement si son aliment est livré sur le site à ±15 j, finition au-delà de l’âge de départ ; consommation_jour() pèse les porcs selon l’âge. Tests aliment_soupe_reparti_selon_la_soupe_servie, porcs_nes_sur_le_site_comptes_apres_sevrage.
 
