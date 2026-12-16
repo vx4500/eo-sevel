@@ -1734,7 +1734,7 @@
   document.addEventListener('input', function(e){
     var champ = e.target;
     if(!champ || !champ.form) return;
-    if(champ.form.closest('#fab-panel') || champ.form.getAttribute('role') === 'search') return;
+    if(champ.form.closest('#fab-panel') || champ.form.getAttribute('role') === 'search' || champ.form.hasAttribute('data-sans-alerte')) return;
     if((champ.form.getAttribute('method') || 'get').toLowerCase() !== 'post') return;
     window.eoSaisieEnCours = true;
   }, true);

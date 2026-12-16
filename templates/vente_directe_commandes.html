@@ -5,7 +5,7 @@
 {% set terminees = commandes|selectattr('statut','in',['livree','annulee'])|list %}
 {% macro carte(c) %}
 <article class="cmd-carte cmd-{{ c.statut }}" id="cmd-{{ c.id }}">
-  <header><div><b class="cmd-client">{{ c.nom_client }}</b><small>{{ c.cree_le[8:10] }}/{{ c.cree_le[5:7] }} à {{ c.cree_le[11:16] }}{% if c.session_nom %} · {{ c.session_nom }}{% endif %}</small></div><b class="cmd-total">{{ c.total|euro }}</b></header>
+  <header><label class="cmd-coche" title="Cocher pour changer le statut de plusieurs commandes"><input type="checkbox" form="f-groupe" name="cmd_{{ c.id }}" value="1" aria-label="Cocher la commande de {{ c.nom_client }}"></label><div class="grow"><b class="cmd-client">{{ c.nom_client }}</b><small>{{ c.cree_le[8:10] }}/{{ c.cree_le[5:7] }} à {{ c.cree_le[11:16] }}{% if c.session_nom %} · {{ c.session_nom }}{% endif %}</small></div><b class="cmd-total">{{ c.total|euro }}</b></header>
   <p class="cmd-produits">{{ c.lignes or '—' }}{% if c.kg_commandes %} <b>({{ c.kg_commandes }} kg commandés)</b>{% endif %}</p>
   {% if c.notes %}<p class="cmd-note">📝 {{ c.notes }}</p>{% endif %}
   <p class="cmd-contact">📞 <a href="tel:{{ c.telephone }}">{{ c.telephone }}</a>{% if c.email %} · {{ c.email }}{% endif %}</p>
@@ -35,15 +35,59 @@
 
 <p class="cmd-resume"><span><b>{{ nouvelles|length }}</b> nouvelle{% if nouvelles|length > 1 %}s{% endif %}</span><span><b>{{ en_cours|length }}</b> en cours</span><span><b>{{ terminees|length }}</b> terminée{% if terminees|length > 1 %}s{% endif %}</span></p>
 
-{% if nouvelles %}<section><h2>Nouvelles commandes</h2><div class="cmd-grille">{% for c in nouvelles %}{{ carte(c) }}{% endfor %}</div></section>{% endif %}
+<p class="muted">Pour changer le statut de plusieurs commandes en une fois : cochez-les (case en haut à gauche de chaque commande), choisissez le statut dans la barre du bas, puis « Appliquer ».</p>
 
-<section><h2>À préparer et à livrer</h2>{% if en_cours %}<div class="cmd-grille">{% for c in en_cours %}{{ carte(c) }}{% endfor %}</div>{% else %}<p class="rust-empty">Rien en cours.</p>{% endif %}</section>
+{% if nouvelles %}<section><h2>Nouvelles commandes <button type="button" class="ghost cmd-tout">Tout cocher</button></h2><div class="cmd-grille">{% for c in nouvelles %}{{ carte(c) }}{% endfor %}</div></section>{% endif %}
 
-<section><h2>Livrées et annulées</h2>{% if terminees %}<div class="rust-scroll"><table><thead><tr><th>Date</th><th>Client</th><th>Produits</th><th>Total</th><th>Statut</th><th></th></tr></thead><tbody>
-{% for c in terminees %}<tr><td>{{ c.cree_le[8:10] }}/{{ c.cree_le[5:7] }}/{{ c.cree_le[:4] }}</td><td>{{ c.nom_client }}</td><td><small>{{ c.lignes or '—' }}</small></td><td>{{ c.total|euro }}</td><td>{{ libelles[c.statut] }}</td><td><div class="rust-actions"><a href="/vente-directe/commande/{{ c.id }}">Voir</a><form method="post" action="/vente-directe/commande/{{ c.id }}/supprimer" onsubmit="return confirm('Supprimer définitivement cette commande ?')"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost danger">Supprimer</button></form></div></td></tr>{% endfor %}
+<section><h2>À préparer et à livrer{% if en_cours %} <button type="button" class="ghost cmd-tout">Tout cocher</button>{% endif %}</h2>{% if en_cours %}<div class="cmd-grille">{% for c in en_cours %}{{ carte(c) }}{% endfor %}</div>{% else %}<p class="rust-empty">Rien en cours.</p>{% endif %}</section>
+
+<section><h2>Livrées et annulées{% if terminees %} <button type="button" class="ghost cmd-tout">Tout cocher</button>{% endif %}</h2>{% if terminees %}<div class="rust-scroll"><table><thead><tr><th></th><th>Date</th><th>Client</th><th>Produits</th><th>Total</th><th>Statut</th><th></th></tr></thead><tbody>
+{% for c in terminees %}<tr><td><input type="checkbox" form="f-groupe" name="cmd_{{ c.id }}" value="1" aria-label="Cocher la commande de {{ c.nom_client }}"></td><td>{{ c.cree_le[8:10] }}/{{ c.cree_le[5:7] }}/{{ c.cree_le[:4] }}</td><td>{{ c.nom_client }}</td><td><small>{{ c.lignes or '—' }}</small></td><td>{{ c.total|euro }}</td><td>{{ libelles[c.statut] }}</td><td><div class="rust-actions"><a href="/vente-directe/commande/{{ c.id }}">Voir</a><form method="post" action="/vente-directe/commande/{{ c.id }}/supprimer" onsubmit="return confirm('Supprimer définitivement cette commande ?')"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost danger">Supprimer</button></form></div></td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p class="rust-empty">Aucune commande terminée.</p>{% endif %}</section>
 
+<form id="f-groupe" class="cmd-groupe" method="post" action="/vente-directe/commandes/statut" data-sans-alerte hidden onsubmit="return this.statut.value !== 'annulee' || confirm('Annuler toutes les commandes cochées ?')"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+  <b id="cmd-coches"></b>
+  <label>Nouveau statut <select name="statut">{% for st in ['validee','preparation','prete','livree','nouvelle','annulee'] %}<option value="{{ st }}">{{ libelles[st] }}</option>{% endfor %}</select></label>
+  <button>Appliquer aux commandes cochées</button>
+  <button type="button" class="ghost" id="cmd-decocher">Tout décocher</button>
+</form>
+<script>
+(function(){
+  var f = document.getElementById('f-groupe');
+  if(!f) return;
+  var info = document.getElementById('cmd-coches');
+  function cases(racine){ return Array.prototype.slice.call((racine || document).querySelectorAll('input[type=checkbox][form="f-groupe"]')); }
+  function maj(){
+    var n = cases().filter(function(c){ return c.checked; }).length;
+    f.hidden = n === 0;
+    info.textContent = n + ' commande' + (n > 1 ? 's cochées' : ' cochée');
+    cases().forEach(function(c){ var carte = c.closest('.cmd-carte, tr'); if(carte) carte.classList.toggle('cmd-cochee', c.checked); });
+  }
+  document.addEventListener('change', function(e){ if(e.target && e.target.getAttribute && e.target.getAttribute('form') === 'f-groupe') maj(); });
+  document.querySelectorAll('.cmd-tout').forEach(function(b){
+    b.addEventListener('click', function(){
+      var liste = cases(b.closest('section'));
+      var cocher = liste.some(function(c){ return !c.checked; });
+      liste.forEach(function(c){ c.checked = cocher; });
+      maj();
+    });
+  });
+  document.getElementById('cmd-decocher').addEventListener('click', function(){ cases().forEach(function(c){ c.checked = false; }); maj(); });
+  window.addEventListener('pageshow', maj);
+  maj();
+})();
+</script>
 <style>
+.cmd-groupe{position:sticky;bottom:12px;z-index:20;display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 70px 0 0;padding:10px 14px;background:#1e4d3a;color:#fff;border-radius:12px;box-shadow:0 4px 16px #0004}
+.cmd-groupe[hidden]{display:none}
+.cmd-groupe label{display:flex;gap:6px;align-items:center}
+.cmd-groupe .ghost{color:#fff;border-color:#fff8}
+.cmd-coche{display:flex;align-items:flex-start;padding-top:3px}
+.cmd-coche input,td input[form="f-groupe"]{width:22px;height:22px;accent-color:#b06a2c;margin:0}
+.cmd-carte.cmd-cochee{outline:3px solid #b06a2c;outline-offset:1px}
+tr.cmd-cochee{background:#fff3e8}
+h2 .cmd-tout{font-size:.6em;vertical-align:middle;margin-left:8px}
+.cmd-carte header .grow{flex:1}
 .cmd-annonce{background:#fff3cd;color:#664d03;border:1px solid #ffda6a;border-radius:10px;padding:12px 16px;margin:12px 0;font-size:1.1em}
 .cmd-resume{display:flex;gap:18px;flex-wrap:wrap}
 .cmd-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}

@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.117.1** — Plus de fenêtre « Quitter le site ? » après un changement par liste (statut de commande…).
+Version actuelle : **2.118.0** — Commandes clients : changer le statut de plusieurs commandes cochées en une fois.
 
+
+Version Rust 2.118.0 : routes/mod.rs — POST /vente-directe/commandes/statut (commandes_statut_groupe, cases cmd_<id>, tout ou rien) ; logique du statut extraite dans appliquer_statut_commande (stock rendu/repris), aussi utilisée par commande_statut. vente_directe_commandes.html : case par commande, « Tout cocher » par partie, barre du bas (data-sans-alerte, confirmation pour Annulée). base.html : l'alerte de saisie ignore un formulaire data-sans-alerte. Test statut_change_pour_toutes_les_commandes_cochees ; essai Chromium sans tête.
 
 Version Rust 2.117.1 : base.html (script « Saisie en cours ») — HTMLFormElement.prototype.submit enveloppé pour remettre eoSaisieEnCours à faux : les listes onchange="this.form.submit()" n'envoient pas d'événement submit et laissaient l'alerte beforeunload armée. Gestionnaire global de submit non modifié. Vérifié dans Chromium sans tête (avant : fenêtre ; après : aucune ; texte tapé puis lien : toujours prévenu).
 

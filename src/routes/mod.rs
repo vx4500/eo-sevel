@@ -710,6 +710,7 @@ pub fn router(state: AppState) -> Router {
             get(vente_preparation_imprimer),
         )
         .route("/vente-directe/commande/{id}/statut", post(commande_statut))
+        .route("/vente-directe/commandes/statut", post(commandes_statut_groupe))
         .route(
             "/vente-directe/commande/{id}/renvoyer-code",
             post(vente_directe::renvoyer_code),
@@ -12729,17 +12730,56 @@ async fn commande_statut(
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
     let new_status = form_text(&form, "statut").unwrap_or_else(|| "nouvelle".into());
+    let mut tx = state.pool.begin().await?;
+    appliquer_statut_commande(&mut tx, id, &new_status).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/vente-directe/commandes").into_response())
+}
+
+/// Change le statut de toutes les commandes cochées (cases cmd_<id>) en une
+/// fois. Tout ou rien : si une commande ne peut pas changer (stock
+/// insuffisant pour la réactiver), aucune ne change.
+async fn commandes_statut_groupe(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let new_status = form_text(&form, "statut").unwrap_or_default();
+    let mut ids: Vec<i64> = form
+        .iter()
+        .filter(|(_, v)| v.as_str() == "1")
+        .filter_map(|(k, _)| k.strip_prefix("cmd_")?.parse().ok())
+        .collect();
+    ids.sort_unstable();
+    if !ids.is_empty() {
+        let mut tx = state.pool.begin().await?;
+        for id in ids {
+            appliquer_statut_commande(&mut tx, id, &new_status).await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(Redirect::to("/vente-directe/commandes").into_response())
+}
+
+/// Nouveau statut d'une commande : l'annuler rend ses quantités au stock
+/// limité, la réactiver les reprend (refusé si le stock ne suffit plus).
+async fn appliquer_statut_commande(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: i64,
+    new_status: &str,
+) -> AppResult<()> {
     if !matches!(
-        new_status.as_str(),
+        new_status,
         "nouvelle" | "validee" | "preparation" | "prete" | "livree" | "annulee"
     ) {
         return Err(AppError::Invalid("Statut invalide".into()));
     }
-    let mut tx = state.pool.begin().await?;
     let old: Option<String> =
         sqlx::query_scalar("SELECT statut FROM commandeventedirecte WHERE id=?")
             .bind(id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
     let Some(old) = old else {
         return Err(AppError::NotFound);
@@ -12748,12 +12788,12 @@ async fn commande_statut(
         "SELECT produit_id,quantite FROM lignecommandeventedirecte WHERE commande_id=?",
     )
     .bind(id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     if new_status == "annulee" && old != "annulee" {
         for (product_id, quantity) in &lines {
             if let Some(product_id) = product_id {
-                sqlx::query("UPDATE produitventedirecte SET quantite_disponible=quantite_disponible+? WHERE id=? AND quantite_disponible IS NOT NULL").bind(quantity).bind(product_id).execute(&mut *tx).await?;
+                sqlx::query("UPDATE produitventedirecte SET quantite_disponible=quantite_disponible+? WHERE id=? AND quantite_disponible IS NOT NULL").bind(quantity).bind(product_id).execute(&mut **tx).await?;
             }
         }
     } else if old == "annulee" && new_status != "annulee" {
@@ -12763,7 +12803,7 @@ async fn commande_statut(
                     "SELECT quantite_disponible FROM produitventedirecte WHERE id=?",
                 )
                 .bind(product_id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?
                 .flatten();
                 if stock.is_some_and(|value| value < *quantity) {
@@ -12775,17 +12815,16 @@ async fn commande_statut(
         }
         for (product_id, quantity) in &lines {
             if let Some(product_id) = product_id {
-                sqlx::query("UPDATE produitventedirecte SET quantite_disponible=quantite_disponible-? WHERE id=? AND quantite_disponible IS NOT NULL").bind(quantity).bind(product_id).execute(&mut *tx).await?;
+                sqlx::query("UPDATE produitventedirecte SET quantite_disponible=quantite_disponible-? WHERE id=? AND quantite_disponible IS NOT NULL").bind(quantity).bind(product_id).execute(&mut **tx).await?;
             }
         }
     }
     sqlx::query("UPDATE commandeventedirecte SET statut=? WHERE id=?")
         .bind(new_status)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
-    Ok(Redirect::to("/vente-directe/commandes").into_response())
+    Ok(())
 }
 
 async fn commande_supprimer(

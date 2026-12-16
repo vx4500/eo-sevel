@@ -1525,6 +1525,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn statut_change_pour_toutes_les_commandes_cochees() {
+        let state = vente().await;
+        ouvrir_vente(&state).await;
+        for nom in ["Alice", "Bruno", "Chloé"] {
+            let r = commander(&state, &[("nom_client", nom), ("telephone", "0600000000"), ("q_1", "1")]).await;
+            assert!(location(&r).starts_with("/commande/confirmation/"), "{}", location(&r));
+        }
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM commandeventedirecte ORDER BY id").fetch_all(&state.pool).await.unwrap();
+        let (a, b) = (format!("cmd_{}", ids[0]), format!("cmd_{}", ids[1]));
+        commandes_statut_groupe(State(state.clone()), Extension(session()), Form(form(&[(a.as_str(), "1"), (b.as_str(), "1"), ("statut", "preparation")]))).await.unwrap();
+        let statuts: Vec<String> = sqlx::query_scalar("SELECT statut FROM commandeventedirecte ORDER BY id").fetch_all(&state.pool).await.unwrap();
+        assert_eq!(statuts, ["preparation", "preparation", "nouvelle"]);
+        // Statut inconnu : rien ne change.
+        assert!(commandes_statut_groupe(State(state.clone()), Extension(session()), Form(form(&[(a.as_str(), "1"), ("statut", "n_importe")]))).await.is_err());
+        let statut: String = sqlx::query_scalar("SELECT statut FROM commandeventedirecte WHERE id=?").bind(ids[0]).fetch_one(&state.pool).await.unwrap();
+        assert_eq!(statut, "preparation");
+    }
+
+    #[tokio::test]
     async fn produits_d_une_meme_piece_additionnent_leurs_commandes() {
         let state = vente().await;
         ouvrir_vente(&state).await;
