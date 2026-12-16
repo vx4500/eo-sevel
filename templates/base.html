@@ -1739,6 +1739,13 @@
     window.eoSaisieEnCours = true;
   }, true);
   document.addEventListener('submit', function(){ window.eoSaisieEnCours = false; }, true);
+  // form.submit() (liste qui enregistre dès qu'on la change) n'envoie pas
+  // d'événement « submit » : on note quand même que la saisie part.
+  var envoyerFormulaire = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function(){
+    window.eoSaisieEnCours = false;
+    return envoyerFormulaire.apply(this, arguments);
+  };
   document.addEventListener('eo:contenu-actualise', function(){ window.eoSaisieEnCours = false; });
   window.addEventListener('beforeunload', function(e){
     if(!window.eoSaisieEnCours) return;

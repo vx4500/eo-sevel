@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.117.0** — Vente directe : pièces du cochon partagées par plusieurs produits ; caméras : véhicule garé photographié une seule fois.
+Version actuelle : **2.117.1** — Plus de fenêtre « Quitter le site ? » après un changement par liste (statut de commande…).
 
+
+Version Rust 2.117.1 : base.html (script « Saisie en cours ») — HTMLFormElement.prototype.submit enveloppé pour remettre eoSaisieEnCours à faux : les listes onchange="this.form.submit()" n'envoient pas d'événement submit et laissaient l'alerte beforeunload armée. Gestionnaire global de submit non modifié. Vérifié dans Chromium sans tête (avant : fenêtre ; après : aucune ; texte tapé puis lien : toujours prévenu).
 
 Version Rust 2.117.0 : vente_directe.rs — table piececochonventedirecte (migration 0043), produitventedirecte.piece_id et poids_piece_kg ; estimation_vente additionne les kg commandés des produits d'une même pièce (produit à la pièce compté pour son poids) ; page rendements : tableau « Pièces du cochon » (ajout, nom vidé = suppression), choix de la pièce par produit. cameras.rs — un véhicule ou animal « déjà là » n'est oublié qu'après ANALYSES_AVANT_OUBLI (8) analyses de suite sans lui, ou 12 h sans être revu : le temps sans analyse (pas de mouvement) ne compte plus. Tests produits_d_une_meme_piece_additionnent_leurs_commandes, un_vehicule_gare_ne_fait_pas_de_nouvelle_photo.
 
