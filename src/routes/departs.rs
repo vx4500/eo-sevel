@@ -177,6 +177,43 @@ pub(super) async fn creer(
     Ok(Redirect::to("/departs").into_response())
 }
 
+/// Change la date, l'heure, le nombre de porcs ou la note d'un départ pas
+/// encore confirmé.
+pub(super) async fn modifier_depart(pool: &SqlitePool, id: i64, dh: &str, nombre: i64, note: Option<String>) -> AppResult<()> {
+    if chrono::NaiveDateTime::parse_from_str(dh, "%Y-%m-%dT%H:%M").is_err() {
+        return Err(AppError::Invalid("Date et heure du départ obligatoires".into()));
+    }
+    if nombre <= 0 {
+        return Err(AppError::Invalid("Nombre de porcs invalide".into()));
+    }
+    let fait = sqlx::query("UPDATE depart_prevu SET date_heure=?, nombre=?, note=? WHERE id=? AND fait=0")
+        .bind(dh)
+        .bind(nombre)
+        .bind(note)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if fait.rows_affected() == 0 {
+        return Err(AppError::Invalid("Ce départ n’existe plus ou est déjà confirmé".into()));
+    }
+    Ok(())
+}
+
+pub(super) async fn modifier(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let dh = form_text(&form, "date_heure").unwrap_or_default();
+    let nombre = form_i64(&form, "nombre").unwrap_or(0);
+    modifier_depart(&state.pool, id, &dh, nombre, form_text(&form, "note")).await?;
+    db::journal(&state.pool, &session.nom, "modifier", "départ", &format!("{id} : {dh} · {nombre} porcs"), "/departs").await;
+    Ok(Redirect::to("/departs").into_response())
+}
+
 pub(super) async fn supprimer(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
@@ -436,6 +473,23 @@ pub(super) async fn quai_annuler(
 mod tests {
     use super::*;
     use super::super::documents::tests::state;
+
+    #[tokio::test]
+    async fn modifier_un_depart_prevu() -> anyhow::Result<()> {
+        let state = state().await;
+        sqlx::raw_sql(include_str!("../../migrations/0025_depart_prevu.sql")).execute(&state.pool).await?;
+        sqlx::raw_sql("INSERT INTO depart_prevu(id,date_heure,nombre,note,fait) VALUES(1,'2026-12-16T16:00',50,NULL,0),(2,'2026-12-08T02:00',67,NULL,1);")
+            .execute(&state.pool)
+            .await?;
+        modifier_depart(&state.pool, 1, "2026-12-17T06:30", 62, Some("Cooperl".into())).await?;
+        let (dh, n, note): (String, i64, Option<String>) = sqlx::query_as("SELECT date_heure,nombre,note FROM depart_prevu WHERE id=1").fetch_one(&state.pool).await?;
+        assert_eq!((dh.as_str(), n, note.as_deref()), ("2026-12-17T06:30", 62, Some("Cooperl")));
+        // Départ déjà confirmé, date ou nombre faux : refusé.
+        assert!(modifier_depart(&state.pool, 2, "2026-12-17T06:30", 62, None).await.is_err());
+        assert!(modifier_depart(&state.pool, 1, "17/12", 62, None).await.is_err());
+        assert!(modifier_depart(&state.pool, 1, "2026-12-17T06:30", 0, None).await.is_err());
+        Ok(())
+    }
 
     /// Les porcs mis sur le quai sans départ annoncé apparaissent dans les
     /// derniers départs, avec la bande et la semaine ; le quai d'un départ

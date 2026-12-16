@@ -215,6 +215,14 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         // vendue à l'unité (pot de pâté) pour compter ce qu'elle prend.
         ("produitventedirecte", "piece_id", "INTEGER"),
         ("produitventedirecte", "poids_piece_kg", "REAL"),
+        // (2.119) Produits en stock autres que la pharmacie (aliments en sac,
+        // asséchant…) : catégorie, poids d'un sac et livraisons d'aliment
+        // reprises toutes seules en entrées de stock.
+        ("produitpharmacie", "categorie", "TEXT NOT NULL DEFAULT 'pharmacie'"),
+        ("produitpharmacie", "kg_par_sac", "REAL"),
+        ("produitpharmacie", "livraison_nom", "TEXT"),
+        ("produitpharmacie", "livraison_depuis_id", "INTEGER"),
+        ("mouvementpharmacie", "livraison_id", "INTEGER"),
         // Tant que l'inventaire n'est pas déclaré, tous les morceaux sont
         // disponibles sans limite pour la vente.
         ("sessionventedirecte", "inventaire_declare_le", "TEXT"),

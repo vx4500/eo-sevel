@@ -783,6 +783,7 @@ pub fn router(state: AppState) -> Router {
         .route("/departs/nouveau", post(departs::creer))
         .route("/departs/{id}/confirmer", post(departs::confirmer))
         .route("/departs/{id}/supprimer", post(departs::supprimer))
+        .route("/departs/{id}/modifier", post(departs::modifier))
         .route("/departs/quai/{id}/annuler", post(departs::quai_annuler))
         .route("/departs/quai/{id}/sortir", post(departs::quai_sortir))
         .route("/salles/{id}", get(salles::fiche))
@@ -871,6 +872,7 @@ pub fn router(state: AppState) -> Router {
         .route("/stock/inventaire-tournant/encore", post(inventaire_tournant::encore_route))
         .route("/stock/inventaire-tournant/{id}", post(inventaire_tournant::enregistrer))
         .route("/stock/produit/{id}/renommer", post(inventaire_tournant::renommer_route))
+        .route("/stock/sacs/suivre", post(inventaire_tournant::suivre_route))
         .route("/journal", get(journal))
         .route("/entretien", get(entretien).post(entretien_ajouter))
         .route("/entretien/{id}/date", post(entretien_date))
@@ -14941,7 +14943,8 @@ async fn pharmacie(
     if !matches!(session.role.as_str(), "admin" | "eleveur") {
         return Err(AppError::Forbidden);
     }
-    let products=generic_rows(&state.pool,"SELECT id,produit,stock_actuel,unite,seuil_alerte,maj,note,CASE WHEN seuil_alerte IS NOT NULL AND stock_actuel<=seuil_alerte THEN 1 ELSE 0 END AS alerte FROM produitpharmacie ORDER BY alerte DESC,produit").await?;
+    inventaire_tournant::sacs_livres(&state.pool).await?;
+    let products=generic_rows(&state.pool,"SELECT id,produit,stock_actuel,unite,seuil_alerte,maj,note,categorie,kg_par_sac,CASE WHEN seuil_alerte IS NOT NULL AND stock_actuel<=seuil_alerte THEN 1 ELSE 0 END AS alerte FROM produitpharmacie ORDER BY alerte DESC,produit").await?;
     let movements=generic_rows(&state.pool,"SELECT id,produit,date,type,quantite,bande_code,note FROM mouvementpharmacie ORDER BY date DESC,id DESC LIMIT 300").await?;
     let bands = generic_rows(
         &state.pool,
@@ -14950,6 +14953,7 @@ async fn pharmacie(
     .await?;
     let mut ctx = context(&session);
     ctx.insert("produits".into(), Value::Array(products));
+    ctx.insert("categories".into(), inventaire_tournant::categories_json());
     ctx.insert("mouvements".into(), Value::Array(movements));
     ctx.insert("bandes".into(), Value::Array(bands));
     ctx.insert(
@@ -14998,8 +15002,8 @@ async fn pharmacie_mouvement(
         return Err(AppError::Invalid("Type de mouvement invalide".into()));
     }
     let mut tx = state.pool.begin().await?;
-    sqlx::query("INSERT INTO produitpharmacie(produit,stock_actuel,unite,maj) SELECT ?,0,?,CURRENT_TIMESTAMP WHERE NOT EXISTS(SELECT 1 FROM produitpharmacie WHERE lower(produit)=lower(?))")
-        .bind(&product).bind(form_text(&form,"unite").unwrap_or_else(||"doses".into())).bind(&product).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO produitpharmacie(produit,stock_actuel,unite,categorie,maj) SELECT ?,0,?,?,CURRENT_TIMESTAMP WHERE NOT EXISTS(SELECT 1 FROM produitpharmacie WHERE lower(produit)=lower(?))")
+        .bind(&product).bind(form_text(&form,"unite").unwrap_or_else(||"doses".into())).bind(inventaire_tournant::categorie_valide(form.get("categorie").map(String::as_str))).bind(&product).execute(&mut *tx).await?;
     let stock: f64=sqlx::query_scalar("SELECT CAST(COALESCE(stock_actuel,0) AS REAL) FROM produitpharmacie WHERE lower(produit)=lower(?) LIMIT 1").bind(&product).fetch_one(&mut *tx).await?;
     let new_stock = match kind {
         "entree" => stock + quantity,
@@ -15024,7 +15028,17 @@ async fn pharmacie_regler(
     }
     verify_csrf(&session, &form)?;
     let id = form_i64(&form, "id").ok_or_else(|| AppError::Invalid("Produit manquant".into()))?;
-    sqlx::query("UPDATE produitpharmacie SET unite=?,seuil_alerte=?,note=?,maj=CURRENT_TIMESTAMP WHERE id=?").bind(form_text(&form,"unite")).bind(form_f64(&form,"seuil_alerte")).bind(form_text(&form,"note")).bind(id).execute(&state.pool).await?;
+    let kg_par_sac = form_f64(&form, "kg_par_sac").filter(|kg| *kg > 0.0);
+    let categorie = match form.get("categorie") {
+        Some(c) => inventaire_tournant::categorie_valide(Some(c)).to_string(),
+        None => sqlx::query_scalar("SELECT categorie FROM produitpharmacie WHERE id=?").bind(id).fetch_optional(&state.pool).await?.unwrap_or_else(|| "pharmacie".into()),
+    };
+    // Avec un poids de sac, les prochaines livraisons d'aliment du même nom
+    // entrent toutes seules dans le stock.
+    sqlx::query("UPDATE produitpharmacie SET unite=?,seuil_alerte=?,note=?,categorie=?,kg_par_sac=?, \
+        livraison_nom=CASE WHEN ?5 IS NULL THEN livraison_nom ELSE COALESCE(livraison_nom,produit) END, \
+        livraison_depuis_id=CASE WHEN ?5 IS NULL THEN livraison_depuis_id ELSE COALESCE(livraison_depuis_id,(SELECT COALESCE(MAX(id),0) FROM livraisonaliment)) END, \
+        maj=CURRENT_TIMESTAMP WHERE id=?6").bind(form_text(&form,"unite")).bind(form_f64(&form,"seuil_alerte")).bind(form_text(&form,"note")).bind(categorie).bind(kg_par_sac).bind(id).execute(&state.pool).await?;
     Ok(Redirect::to("/pharmacie").into_response())
 }
 async fn planning(
@@ -15083,7 +15097,8 @@ async fn stock(
     Extension(session): Extension<SessionData>,
 ) -> AppResult<Html<String>> {
     let movements=generic_rows(&state.pool,"SELECT id,date,bande_code,nombre,poids,montant,libelle,destination,type_saisie,est_stock FROM mouvementstock ORDER BY date DESC,id DESC LIMIT 500").await?;
-    let pharmacy=generic_rows(&state.pool,"SELECT id,produit,stock_actuel,unite,seuil_alerte,CASE WHEN seuil_alerte IS NOT NULL AND stock_actuel<=seuil_alerte THEN 1 ELSE 0 END AS alerte FROM produitpharmacie ORDER BY alerte DESC,produit").await?;
+    inventaire_tournant::sacs_livres(&state.pool).await?;
+    let pharmacy=generic_rows(&state.pool,"SELECT id,produit,stock_actuel,unite,seuil_alerte,CASE categorie WHEN 'aliment' THEN '🌾' WHEN 'hygiene' THEN '🧴' WHEN 'autre' THEN '📦' ELSE '💊' END AS icone,CASE WHEN seuil_alerte IS NOT NULL AND stock_actuel<=seuil_alerte THEN 1 ELSE 0 END AS alerte FROM produitpharmacie ORDER BY alerte DESC,CASE categorie WHEN 'pharmacie' THEN 0 WHEN 'aliment' THEN 1 WHEN 'hygiene' THEN 2 ELSE 3 END,produit").await?;
     let purchases=generic_rows(&state.pool,"SELECT produit,CAST(COALESCE(SUM(quantite*COALESCE(doses_unite,1)),0) AS REAL) AS doses_achetees,MAX(doses_unite) AS doses_unite FROM achatveto GROUP BY produit ORDER BY produit").await?;
     let mut bands_view = Vec::new();
     for band in sqlx::query_as::<_, Bande>(BAND_SELECT_ACTIVE)
@@ -15100,6 +15115,7 @@ async fn stock(
     ctx.insert("bandes_stock".into(), Value::Array(bands_view));
     ctx.insert("inventaire_jour".into(), Value::Array(inventaire_tournant::du_jour(&state.pool, &today_iso()).await?));
     ctx.insert("inventaire_tournant_actif".into(), json!(module_actif(&state.pool, inventaire_tournant::CLE_MODULE, false).await?));
+    ctx.insert("sacs_a_suivre".into(), Value::Array(inventaire_tournant::sacs_a_suivre(&state.pool).await?));
     render(&state, "stock.html", Value::Object(ctx))
 }
 async fn journal(

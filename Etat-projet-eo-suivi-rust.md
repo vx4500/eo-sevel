@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.118.0** — Commandes clients : changer le statut de plusieurs commandes cochées en une fois.
+Version actuelle : **2.119.0** — Inventaire tournant et stocks : aliments en sac, asséchant et autres fournitures en plus de la pharmacie ; départs prévus modifiables.
 
+
+Version Rust 2.119.0 : produitpharmacie gagne categorie (pharmacie, aliment, hygiene, autre), kg_par_sac, livraison_nom, livraison_depuis_id ; mouvementpharmacie.livraison_id. inventaire_tournant.rs : kg_du_nom (« (20) » dans le nom), sacs_livres (livraisons d'aliment reprises une fois en entrées de sacs), sacs_a_suivre, suivre + POST /stock/sacs/suivre ; icône de catégorie dans l'inventaire du jour. Pages Pharmacie (catégorie, kg par sac, regroupement) et Stocks (Produits en stock, Aliments livrés en sacs). departs.rs : modifier_depart + POST /departs/{id}/modifier (« ✏️ Modifier ce départ »). Tests poids_du_sac_lu_dans_le_nom, aliments_en_sac_suivis_et_comptes, modifier_un_depart_prevu.
 
 Version Rust 2.118.0 : routes/mod.rs — POST /vente-directe/commandes/statut (commandes_statut_groupe, cases cmd_<id>, tout ou rien) ; logique du statut extraite dans appliquer_statut_commande (stock rendu/repris), aussi utilisée par commande_statut. vente_directe_commandes.html : case par commande, « Tout cocher » par partie, barre du bas (data-sans-alerte, confirmation pour Annulée). base.html : l'alerte de saisie ignore un formulaire data-sans-alerte. Test statut_change_pour_toutes_les_commandes_cochees ; essai Chromium sans tête.
 

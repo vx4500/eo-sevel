@@ -39,10 +39,21 @@
   {% else %}
   <p class="muted">Les salles seront demandées après l'heure du départ.</p>
   {% endif %}
+  {% if session.peut_modifier %}
+  <details style="margin-top:6px"><summary style="cursor:pointer">✏️ Modifier ce départ</summary>
+  <form method="post" action="/departs/{{ d.id }}/modifier" style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-top:6px">
+    <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+    <label>Date et heure<input type="datetime-local" name="date_heure" value="{{ d.date_heure }}" required></label>
+    <label>Nombre de porcs<input type="number" name="nombre" min="1" value="{{ d.nombre }}" required></label>
+    <label>Note (facultatif)<input type="text" name="note" value="{{ d.note or '' }}" placeholder="abattoir, transporteur…"></label>
+    <button type="submit">Enregistrer</button>
+  </form>
+  </details>
   <form method="post" action="/departs/{{ d.id }}/supprimer" onsubmit="return confirm('Annuler ce départ ?')" style="margin-top:6px">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <button type="submit" class="ghost">Annuler ce départ</button>
   </form>
+  {% endif %}
 </section>
 {% endfor %}
 

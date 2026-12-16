@@ -198,6 +198,17 @@ pub(crate) mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        // (2.119) Colonnes ajoutées par db.rs aux produits en stock.
+        sqlx::raw_sql(concat!(
+            "ALTER TABLE produitpharmacie ADD COLUMN categorie TEXT NOT NULL DEFAULT 'pharmacie';",
+            "ALTER TABLE produitpharmacie ADD COLUMN kg_par_sac REAL;",
+            "ALTER TABLE produitpharmacie ADD COLUMN livraison_nom TEXT;",
+            "ALTER TABLE produitpharmacie ADD COLUMN livraison_depuis_id INTEGER;",
+            "ALTER TABLE mouvementpharmacie ADD COLUMN livraison_id INTEGER;",
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0013_preconditionnement.sql"))
             .execute(&pool)
             .await
