@@ -555,9 +555,9 @@ pub(super) async fn supprimer(
 // pas de détecteur lisible : une image de son flux est analysée toutes les
 // 5 s. Les caméras sont traitées l'une après l'autre, jamais en parallèle.
 // Une photo est gardée quand une personne est vue, ou un véhicule ou un
-// animal qui n'était pas déjà là dans les 10 dernières minutes (un camion
-// garé ne fait qu'une photo, à son arrivée, même si la nuit le détecteur le
-// perd une analyse sur deux) ; au plus une toutes les 30 s par
+// animal qui n'était pas déjà là (un véhicule garé ne fait qu'une photo, à
+// son arrivée, même si la nuit le détecteur le perd une analyse sur deux et
+// même s'il ne se passe rien pendant des heures) ; au plus une toutes les 30 s par
 // caméra, pendant 30 jours. Le SMS ne part que pour une personne.
 
 /// Analyse au plus toutes les 2 s pendant un mouvement (Reolink).
@@ -571,9 +571,14 @@ const PAUSE_SMS: StdDuration = StdDuration::from_secs(600);
 /// Au-delà de ce recouvrement, un véhicule ou un animal est « le même,
 /// toujours au même endroit » que celui de l'analyse précédente.
 const MEME_PLACE: f32 = 0.6;
-/// Un véhicule ou un animal plus revu à sa place depuis ce délai est oublié :
-/// s'il revient, il refait une photo.
-const OUBLI_DEJA_LA: StdDuration = StdDuration::from_secs(600);
+/// Un véhicule ou un animal absent de sa place sur ce nombre d'analyses de
+/// suite est parti : s'il revient, il refait une photo. Le temps passé sans
+/// analyse (rien ne bouge devant la caméra) ne compte pas : une voiture garée
+/// toute la matinée ne refait pas de photo à chaque passage devant elle.
+const ANALYSES_AVANT_OUBLI: u32 = 8;
+/// Au-delà de ce délai sans être revu, un véhicule ou un animal est oublié
+/// quoi qu'il arrive.
+const OUBLI_DEJA_LA: StdDuration = StdDuration::from_secs(12 * 3600);
 /// Taches sur l'objectif : à partir de 3 en 2 heures, on demande de nettoyer.
 const REFLETS_AVANT_ALERTE: usize = 3;
 const FENETRE_REFLETS: StdDuration = StdDuration::from_secs(2 * 3600);
@@ -760,8 +765,9 @@ struct Suivi {
     derniere_photo: Option<Instant>,
     dernier_sms: Option<Instant>,
     en_panne: bool,
-    /// Véhicules et animaux vus récemment, avec l'heure où ils ont été revus.
-    deja_la: Vec<(crate::detection::Boite, Instant)>,
+    /// Véhicules et animaux en place : (boîte, dernière fois revu, analyses
+    /// de suite où il manquait).
+    deja_la: Vec<(crate::detection::Boite, Instant, u32)>,
     /// Taches collées à l'objectif vues la nuit (toile d'araignée).
     reflets: Vec<Instant>,
     /// « Personnes » vues à la même place : (boîte, première fois, dernière fois).
@@ -811,25 +817,29 @@ async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
 }
 
 /// Ce qui mérite une photo : les personnes, et les véhicules ou animaux qui
-/// n'étaient pas à la même place à l'analyse précédente.
-fn nouveautes(objets: &[crate::detection::Boite], deja_la: &[(crate::detection::Boite, Instant)]) -> bool {
+/// n'étaient pas déjà en place.
+fn nouveautes(objets: &[crate::detection::Boite], deja_la: &[(crate::detection::Boite, Instant, u32)]) -> bool {
     use crate::detection::{recouvrement, Genre};
     objets.iter().any(|o| {
         o.genre == Genre::Personne
-            || !deja_la.iter().any(|(d, _)| d.genre == o.genre && recouvrement(d, o) > MEME_PLACE)
+            || !deja_la.iter().any(|(d, _, _)| d.genre == o.genre && recouvrement(d, o) > MEME_PLACE)
     })
 }
 
 /// Note les véhicules et animaux de cette analyse comme « déjà là » et oublie
-/// ceux qui n'ont pas été revus depuis OUBLI_DEJA_LA. Un camion garé que le
-/// détecteur perd sur une image (la nuit) reste donc connu.
-fn retenir(deja_la: &mut Vec<(crate::detection::Boite, Instant)>, objets: &[crate::detection::Boite], maintenant: Instant) {
+/// ceux qui ont manqué ANALYSES_AVANT_OUBLI analyses de suite (ou plus revus
+/// depuis OUBLI_DEJA_LA). Un camion garé que le détecteur perd sur une image
+/// (la nuit) reste donc connu, et le temps sans analyse ne l'efface pas.
+fn retenir(deja_la: &mut Vec<(crate::detection::Boite, Instant, u32)>, objets: &[crate::detection::Boite], maintenant: Instant) {
     use crate::detection::{recouvrement, Genre};
-    for o in objets.iter().filter(|o| o.genre != Genre::Personne) {
-        deja_la.retain(|(d, _)| !(d.genre == o.genre && recouvrement(d, o) > MEME_PLACE));
-        deja_la.push((*o, maintenant));
+    for (_, _, manques) in deja_la.iter_mut() {
+        *manques += 1;
     }
-    deja_la.retain(|(_, vu)| maintenant.saturating_duration_since(*vu) < OUBLI_DEJA_LA);
+    for o in objets.iter().filter(|o| o.genre != Genre::Personne) {
+        deja_la.retain(|(d, _, _)| !(d.genre == o.genre && recouvrement(d, o) > MEME_PLACE));
+        deja_la.push((*o, maintenant, 0));
+    }
+    deja_la.retain(|(_, vu, manques)| *manques < ANALYSES_AVANT_OUBLI && maintenant.saturating_duration_since(*vu) < OUBLI_DEJA_LA);
 }
 
 /// Une « personne » qui reste exactement à la même place plus de 5 minutes,
@@ -1609,10 +1619,24 @@ mod tests {
         assert!(!nouveautes(&[camion], &deja_la), "camion perdu une fois, toujours connu");
         retenir(&mut deja_la, &[camion], t0 + StdDuration::from_secs(120));
         assert_eq!(deja_la.len(), 1, "pas de doublon");
-        // Plus revu pendant 10 minutes : oublié, son retour refait une photo.
-        retenir(&mut deja_la, &[], t0 + StdDuration::from_secs(120) + OUBLI_DEJA_LA);
+        // Rien ne bouge pendant 3 heures (aucune analyse), puis quelqu'un
+        // passe : le camion toujours garé ne refait pas de photo.
+        let t3h = t0 + StdDuration::from_secs(3 * 3600);
+        retenir(&mut deja_la, &[camion, personne], t3h);
+        assert!(!nouveautes(&[camion], &deja_la), "garé depuis 3 h, toujours connu");
+        // Il part : absent sur 8 analyses de suite, il est oublié et son
+        // retour refait une photo.
+        for i in 1..ANALYSES_AVANT_OUBLI {
+            retenir(&mut deja_la, &[], t3h + StdDuration::from_secs(2 * u64::from(i)));
+            assert_eq!(deja_la.len(), 1, "encore connu après {i} analyses sans lui");
+        }
+        retenir(&mut deja_la, &[], t3h + StdDuration::from_secs(20));
         assert!(deja_la.is_empty());
-        assert!(nouveautes(&[camion], &deja_la), "retour après 10 min");
+        assert!(nouveautes(&[camion], &deja_la), "retour après son départ");
+        // Plus revu depuis 12 h : oublié quoi qu'il arrive.
+        retenir(&mut deja_la, &[camion], t0);
+        retenir(&mut deja_la, &[], t0 + OUBLI_DEJA_LA);
+        assert!(deja_la.is_empty());
         let (_, resume) = boites_et_resume(Some(r#"[{"x":0,"y":0,"l":0.1,"h":0.1},{"x":0.5,"y":0,"l":0.1,"h":0.1}]"#));
         assert_eq!(resume, "2 personnes", "anciens passages sans genre");
     }

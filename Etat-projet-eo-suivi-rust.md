@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.116.0** — Factures cochettes réparties sur les bandes où entrent les cochettes (première IA).
+Version actuelle : **2.117.0** — Vente directe : pièces du cochon partagées par plusieurs produits ; caméras : véhicule garé photographié une seule fois.
 
+
+Version Rust 2.117.0 : vente_directe.rs — table piececochonventedirecte (migration 0043), produitventedirecte.piece_id et poids_piece_kg ; estimation_vente additionne les kg commandés des produits d'une même pièce (produit à la pièce compté pour son poids) ; page rendements : tableau « Pièces du cochon » (ajout, nom vidé = suppression), choix de la pièce par produit. cameras.rs — un véhicule ou animal « déjà là » n'est oublié qu'après ANALYSES_AVANT_OUBLI (8) analyses de suite sans lui, ou 12 h sans être revu : le temps sans analyse (pas de mouvement) ne compte plus. Tests produits_d_une_meme_piece_additionnent_leurs_commandes, un_vehicule_gare_ne_fait_pas_de_nouvelle_photo.
 
 Version Rust 2.116.0 : affectation.rs — repartir_cochettes() : pour chaque facture génétique « cochette » non verrouillée, les cochettes = truies entrées à ±20 j de la date, autant que facturées ; chacune paie dans la bande de sa première IA ; réformées sans IA écartées ; pas encore inséminées = part en attente. Appelée dans auto_assign_economic_invoices (db.rs). Coût génétique des bandes avec COALESCE(part, 1/n). Test cochettes_payees_par_la_bande_de_leur_premiere_ia.
 

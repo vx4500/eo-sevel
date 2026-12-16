@@ -214,17 +214,28 @@ pub(super) fn arrondi_cochons(value: f64) -> i64 {
     }
 }
 
+type LigneEstimation = (i64, String, String, bool, Option<f64>, Option<f64>, f64, Option<i64>, Option<f64>);
+
 /// Lignes « produit / commandé / rendement / cochons » de la vente active.
+/// Les produits rangés dans une même pièce du cochon additionnent leurs
+/// commandes (en kg) face à ce qu'un cochon donne de cette pièce.
 pub(super) async fn estimation_vente(pool: &SqlitePool, session_id: i64) -> AppResult<Value> {
-    let rows: Vec<(i64, String, String, bool, Option<f64>, Option<f64>, f64)> = sqlx::query_as(
+    let rows: Vec<LigneEstimation> = sqlx::query_as(
         "SELECT p.id,p.nom,p.unite,p.actif,p.quantite_disponible,p.quantite_par_porc,
                 CAST(COALESCE((SELECT SUM(l.quantite) FROM lignecommandeventedirecte l JOIN commandeventedirecte c ON c.id=l.commande_id
-                  WHERE l.produit_id=p.id AND c.session_vente_id=? AND c.statut<>'annulee'),0) AS REAL)
+                  WHERE l.produit_id=p.id AND c.session_vente_id=? AND c.statut<>'annulee'),0) AS REAL),
+                p.piece_id,p.poids_piece_kg
          FROM produitventedirecte p ORDER BY p.ordre,p.nom",
     )
     .bind(session_id)
     .fetch_all(pool)
     .await?;
+    let pieces: Vec<(i64, String, Option<f64>)> =
+        sqlx::query_as("SELECT id,nom,kg_par_porc FROM piececochonventedirecte ORDER BY ordre,nom,id")
+            .fetch_all(pool)
+            .await?;
+    // Par pièce : kg commandés et noms des produits qui en sont tirés.
+    let mut par_piece: HashMap<i64, (f64, Vec<String>)> = HashMap::new();
     let kg_par_porc: Option<f64> =
         sqlx::query_scalar("SELECT kg_par_porc FROM reglageventedirecte WHERE id=1")
             .fetch_optional(pool)
@@ -235,9 +246,27 @@ pub(super) async fn estimation_vente(pool: &SqlitePool, session_id: i64) -> AppR
     let mut produit_limitant: Option<String> = None;
     let mut total_kg = 0.0;
     let mut sans_rendement = 0;
-    for (id, nom, unite, actif, dispo, par_porc, commande) in rows {
+    for (id, nom, unite, actif, dispo, par_porc, commande, piece_id, poids_piece) in rows {
         if unite == "kg" {
             total_kg += commande;
+        }
+        if let Some(piece) = piece_id.filter(|p| pieces.iter().any(|(id, _, _)| id == p)) {
+            let poids = poids_piece.filter(|v| *v > 0.0);
+            let kg = if unite == "kg" { Some(commande) } else { poids.map(|w| commande * w) };
+            let entree = par_piece.entry(piece).or_default();
+            entree.1.push(nom.clone());
+            match kg {
+                Some(kg) => entree.0 += kg.max(0.0),
+                None if commande > 0.0 => sans_rendement += 1,
+                None => {}
+            }
+            lignes.push(json!({
+                "id": id, "nom": nom, "unite": unite, "actif": actif,
+                "quantite_disponible": dispo, "quantite_par_porc": par_porc,
+                "commande": (commande * 100.0).round() / 100.0,
+                "cochons": Value::Null, "piece_id": piece, "poids_piece_kg": poids_piece,
+            }));
+            continue;
         }
         let cochons = cochons_pour(commande, par_porc);
         if let Some(value) = cochons {
@@ -253,12 +282,32 @@ pub(super) async fn estimation_vente(pool: &SqlitePool, session_id: i64) -> AppR
             "quantite_disponible": dispo, "quantite_par_porc": par_porc,
             "commande": (commande * 100.0).round() / 100.0,
             "cochons": cochons.map(|v| (v * 10.0).round() / 10.0),
+            "piece_id": Value::Null, "poids_piece_kg": poids_piece,
+        }));
+    }
+    let mut pieces_json = Vec::new();
+    for (id, nom, kg_piece) in pieces {
+        let (kg, produits) = par_piece.remove(&id).unwrap_or_default();
+        let cochons = cochons_pour(kg, kg_piece);
+        if let Some(value) = cochons {
+            if value > max_cochons {
+                max_cochons = value;
+                produit_limitant = Some(if produits.is_empty() { nom.clone() } else { format!("{nom} ({})", produits.join(", ")) });
+            }
+        } else if kg > 0.0 {
+            sans_rendement += 1;
+        }
+        pieces_json.push(json!({
+            "id": id, "nom": nom, "kg_par_porc": kg_piece, "produits": produits,
+            "commande_kg": (kg * 100.0).round() / 100.0,
+            "cochons": cochons.map(|v| (v * 10.0).round() / 10.0),
         }));
     }
     let par_poids = cochons_pour(total_kg, kg_par_porc);
     let estimation = max_cochons.max(par_poids.unwrap_or(0.0));
     Ok(json!({
         "lignes": lignes,
+        "pieces": pieces_json,
         "total_kg": (total_kg * 100.0).round() / 100.0,
         "kg_par_porc": kg_par_porc,
         "cochons_par_poids": par_poids.map(|v| (v * 10.0).round() / 10.0),
@@ -287,18 +336,63 @@ pub(super) async fn rendements(
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM produitventedirecte")
         .fetch_all(&state.pool)
         .await?;
+    let pieces: Vec<i64> = sqlx::query_scalar("SELECT id FROM piececochonventedirecte")
+        .fetch_all(&state.pool)
+        .await?;
     let mut tx = state.pool.begin().await?;
-    for id in ids {
-        let key = format!("par_porc_{id}");
-        if !form.contains_key(&key) {
+    // Pièces du cochon : nom vidé = pièce supprimée (ses produits redeviennent seuls).
+    for &piece in &pieces {
+        let Some(nom) = form.get(&format!("piece_nom_{piece}")) else { continue };
+        let nom = nom.trim();
+        if nom.is_empty() {
+            sqlx::query("UPDATE produitventedirecte SET piece_id=NULL WHERE piece_id=?").bind(piece).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM piececochonventedirecte WHERE id=?").bind(piece).execute(&mut *tx).await?;
             continue;
         }
-        let value = form_f64(&form, &key).filter(|v| *v > 0.0 && *v < 10_000.0);
-        sqlx::query("UPDATE produitventedirecte SET quantite_par_porc=? WHERE id=?")
-            .bind(value)
-            .bind(id)
+        let kg = form_f64(&form, &format!("piece_kg_{piece}")).filter(|v| *v > 0.0 && *v < 1_000.0);
+        sqlx::query("UPDATE piececochonventedirecte SET nom=?, kg_par_porc=? WHERE id=?")
+            .bind(nom)
+            .bind(kg)
+            .bind(piece)
             .execute(&mut *tx)
             .await?;
+    }
+    let nouvelle = form.get("nouvelle_piece_nom").map(|n| n.trim()).unwrap_or("");
+    if !nouvelle.is_empty() {
+        let kg = form_f64(&form, "nouvelle_piece_kg").filter(|v| *v > 0.0 && *v < 1_000.0);
+        sqlx::query("INSERT INTO piececochonventedirecte(nom,kg_par_porc,ordre) VALUES(?,?,(SELECT COALESCE(MAX(ordre),0)+1 FROM piececochonventedirecte))")
+            .bind(nouvelle)
+            .bind(kg)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for id in ids {
+        let key = format!("par_porc_{id}");
+        if form.contains_key(&key) {
+            let value = form_f64(&form, &key).filter(|v| *v > 0.0 && *v < 10_000.0);
+            sqlx::query("UPDATE produitventedirecte SET quantite_par_porc=? WHERE id=?")
+                .bind(value)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some(choix) = form.get(&format!("piece_de_{id}")) {
+            let piece = choix.trim().parse::<i64>().ok().filter(|p| pieces.contains(p));
+            sqlx::query("UPDATE produitventedirecte SET piece_id=? WHERE id=?")
+                .bind(piece)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let key = format!("poids_piece_{id}");
+        if form.contains_key(&key) {
+            let value = form_f64(&form, &key).filter(|v| *v > 0.0 && *v < 1_000.0);
+            sqlx::query("UPDATE produitventedirecte SET poids_piece_kg=? WHERE id=?")
+                .bind(value)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     if form.contains_key("kg_par_porc") {
         let value = form_f64(&form, "kg_par_porc").filter(|v| *v > 0.0 && *v < 1_000.0);
@@ -1315,6 +1409,8 @@ mod tests {
              ALTER TABLE sessionventedirecte ADD COLUMN annonce_sujet TEXT;
              ALTER TABLE sessionventedirecte ADD COLUMN annonce_message TEXT;
              ALTER TABLE reglageventedirecte ADD COLUMN kg_par_porc REAL;
+             ALTER TABLE produitventedirecte ADD COLUMN piece_id INTEGER;
+             ALTER TABLE produitventedirecte ADD COLUMN poids_piece_kg REAL;
              ALTER TABLE clientventedirecte ADD COLUMN desinscrit_le TEXT;
              ALTER TABLE lignecommandeventedirecte ADD COLUMN options_ids TEXT;
              ALTER TABLE lignecommandeventedirecte ADD COLUMN options TEXT;
@@ -1327,6 +1423,7 @@ mod tests {
         .execute(&state.pool)
         .await
         .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0043_pieces_cochon.sql")).execute(&state.pool).await.unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0038_options_vente_directe.sql"))
             .execute(&state.pool)
             .await
@@ -1425,6 +1522,35 @@ mod tests {
         assert_eq!(arrondi_cochons(2.1), 3);
         assert_eq!(arrondi_cochons(0.2), 1);
         assert_eq!(arrondi_cochons(0.0), 0);
+    }
+
+    #[tokio::test]
+    async fn produits_d_une_meme_piece_additionnent_leurs_commandes() {
+        let state = vente().await;
+        ouvrir_vente(&state).await;
+        let r = commander(&state, &[("nom_client", "Alice"), ("telephone", "0600000000"), ("email", "alice@example.fr"), ("q_1", "6"), ("q_2", "6"), ("q_3", "1")]).await;
+        assert!(location(&r).starts_with("/commande/confirmation/"), "{}", location(&r));
+        // Chaque produit seul : 6 kg pour 10 kg par cochon = moins d'un cochon.
+        rendements(State(state.clone()), Extension(session()), Form(form(&[("par_porc_1", "10"), ("par_porc_2", "10"), ("nouvelle_piece_nom", "Échine"), ("nouvelle_piece_kg", "10")]))).await.unwrap();
+        let sid: i64 = sqlx::query_scalar("SELECT id FROM sessionventedirecte WHERE active=1").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(estimation_vente(&state.pool, sid).await.unwrap()["cochons_a_tuer"], json!(1));
+        // Rangés dans la même pièce, avec la tête comptée 2 kg : 6 + 6 + 2 = 14 kg → 2 cochons.
+        let piece: i64 = sqlx::query_scalar("SELECT id FROM piececochonventedirecte").fetch_one(&state.pool).await.unwrap();
+        let p = piece.to_string();
+        rendements(State(state.clone()), Extension(session()), Form(form(&[("piece_de_1", p.as_str()), ("piece_de_2", p.as_str()), ("piece_de_3", p.as_str()), ("poids_piece_3", "2")]))).await.unwrap();
+        let est = estimation_vente(&state.pool, sid).await.unwrap();
+        assert_eq!(est["cochons_a_tuer"], json!(2));
+        assert_eq!(est["pieces"][0]["commande_kg"], json!(14.0));
+        assert_eq!(est["produit_limitant"], json!("Échine (Côte échine, Filet mignon, Tête)"));
+        assert_eq!(est["lignes"][0]["piece_id"], json!(piece));
+        // Nom vidé : la pièce disparaît, les produits redeviennent seuls.
+        let cle = format!("piece_nom_{piece}");
+        rendements(State(state.clone()), Extension(session()), Form(form(&[(cle.as_str(), "")]))).await.unwrap();
+        let est = estimation_vente(&state.pool, sid).await.unwrap();
+        assert_eq!(est["pieces"], json!([]));
+        assert_eq!(est["cochons_a_tuer"], json!(1));
+        let ranges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM produitventedirecte WHERE piece_id IS NOT NULL").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(ranges, 0);
     }
 
     #[tokio::test]

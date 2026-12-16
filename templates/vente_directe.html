@@ -54,15 +54,28 @@
 
 <form id="f-rendements" method="post" action="/vente-directe/rendements"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"></form>
 <form id="f-inventaire" method="post" action="/vente-directe/inventaire-declarer" onsubmit="return confirm('Déclarer cet inventaire ? Les commandes seront ensuite limitées au reste disponible.')"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"></form>
+<details class="vd-pli vd-tableau" open><summary>Pièces du cochon</summary>
+<p class="muted">Quand plusieurs produits sont tirés du même morceau (côte et rôti d’échine, rouelle et rôti de jambon), rangez-les dans une même pièce : leurs commandes s’additionnent face à ce qu’un cochon donne de cette pièce. Pour un produit vendu à la pièce (pot de pâté), indiquez son poids dans le tableau suivant. Videz le nom d’une pièce pour la supprimer.</p>
+<div class="rust-scroll"><table><thead><tr><th>Pièce</th><th>Un cochon donne</th><th>Produits tirés de cette pièce</th><th>Commandé</th><th>Cochons</th></tr></thead><tbody>
+{% for p in estimation.pieces %}<tr><td><input form="f-rendements" name="piece_nom_{{ p.id }}" value="{{ p.nom }}"></td>
+<td><input form="f-rendements" name="piece_kg_{{ p.id }}" value="{{ p.kg_par_porc if p.kg_par_porc is not none else '' }}" inputmode="decimal" placeholder="kg" class="vd-petit"> kg</td>
+<td>{% if p.produits %}{{ p.produits|join(", ") }}{% else %}<span class="muted">aucun produit rangé ici</span>{% endif %}</td>
+<td>{% if p.commande_kg %}<b>{{ p.commande_kg }}</b> kg{% else %}—{% endif %}</td>
+<td>{% if p.cochons is not none %}<b>{{ p.cochons }}</b>{% else %}—{% endif %}</td></tr>{% endfor %}
+<tr><td><input form="f-rendements" name="nouvelle_piece_nom" placeholder="Nouvelle pièce (ex. Échine)"></td><td><input form="f-rendements" name="nouvelle_piece_kg" inputmode="decimal" placeholder="kg" class="vd-petit"> kg</td><td colspan="3" class="muted">Ajoutez la pièce, enregistrez, puis choisissez-la pour chaque produit ci-dessous.</td></tr>
+</tbody></table></div>
+<div class="rust-actions"><button form="f-rendements" class="ghost">Enregistrer les pièces et rendements</button></div>
+</details>
 <details class="vd-pli vd-tableau" open><summary>Commandes par morceau, rendement et inventaire</summary>
-<p class="muted">« Un cochon donne » : quantité vendable d’un cochon pour ce morceau (kg ou pièces). « Produit » : ce que vous avez réellement après la découpe ; le reste disponible = produit − déjà commandé. Laissez « Produit » vide pour garder un morceau sans limite.</p>
-<div class="rust-scroll"><table><thead><tr><th>Morceau</th><th>Commandé</th><th>Un cochon donne</th><th>Cochons</th><th>Produit</th><th>Reste dispo</th></tr></thead><tbody>
+<p class="muted">« Un cochon donne » : quantité vendable d’un cochon pour ce morceau (kg ou pièces), pour un produit qui n’est rangé dans aucune pièce. « Produit » : ce que vous avez réellement après la découpe ; le reste disponible = produit − déjà commandé. Laissez « Produit » vide pour garder un morceau sans limite.</p>
+<div class="rust-scroll"><table><thead><tr><th>Morceau</th><th>Commandé</th><th>Pièce du cochon</th><th>Un cochon donne</th><th>Cochons</th><th>Produit</th><th>Reste dispo</th></tr></thead><tbody>
 {% for l in estimation.lignes %}<tr{% if not l.actif %} class="vd-masque"{% endif %}><td>{{ l.nom }}{% if not l.actif %} <small>(masqué)</small>{% endif %}</td><td>{% if l.commande %}<b>{{ l.commande }}</b> {{ l.unite }}{% else %}—{% endif %}</td>
-<td><input form="f-rendements" name="par_porc_{{ l.id }}" value="{{ l.quantite_par_porc if l.quantite_par_porc is not none else '' }}" inputmode="decimal" placeholder="{{ l.unite }}" class="vd-petit"></td>
-<td>{% if l.cochons is not none %}{{ l.cochons }}{% else %}—{% endif %}</td>
+<td><select form="f-rendements" name="piece_de_{{ l.id }}"><option value="">— seul —</option>{% for p in estimation.pieces %}<option value="{{ p.id }}"{% if l.piece_id == p.id %} selected{% endif %}>{{ p.nom }}</option>{% endfor %}</select></td>
+<td>{% if l.piece_id is not none and l.unite == "kg" %}<span class="muted">compté dans la pièce</span>{% elif l.piece_id is not none %}<input form="f-rendements" name="poids_piece_{{ l.id }}" value="{{ l.poids_piece_kg if l.poids_piece_kg is not none else '' }}" inputmode="decimal" placeholder="kg" class="vd-petit"> kg la pièce{% else %}<input form="f-rendements" name="par_porc_{{ l.id }}" value="{{ l.quantite_par_porc if l.quantite_par_porc is not none else '' }}" inputmode="decimal" placeholder="{{ l.unite }}" class="vd-petit">{% endif %}</td>
+<td>{% if l.piece_id is not none %}<span class="muted">voir la pièce</span>{% elif l.cochons is not none %}{{ l.cochons }}{% else %}—{% endif %}</td>
 <td><input form="f-inventaire" name="inventaire_{{ l.id }}" value="{% if vente.inventaire_declare_le and l.quantite_disponible is not none %}{{ l.commande + l.quantite_disponible }}{% elif l.commande %}{{ l.commande }}{% endif %}" inputmode="decimal" placeholder="sans limite" class="vd-petit"></td>
 <td>{% if l.quantite_disponible is none %}<span class="vd-ok">sans limite</span>{% elif l.quantite_disponible <= 0 %}<span class="vd-epuise">épuisé</span>{% else %}{{ l.quantite_disponible }} {{ l.unite }}{% endif %}</td></tr>{% endfor %}
-</tbody><tfoot><tr><th>Total en kg</th><th>{{ estimation.total_kg }} kg</th><th><label class="vd-case">poids vendable moyen <input form="f-rendements" name="kg_par_porc" value="{{ estimation.kg_par_porc if estimation.kg_par_porc is not none else '' }}" inputmode="decimal" placeholder="kg" class="vd-petit"></label></th><th>{% if estimation.cochons_par_poids %}{{ estimation.cochons_par_poids }}{% else %}—{% endif %}</th><th></th><th></th></tr></tfoot></table></div>
+</tbody><tfoot><tr><th>Total en kg</th><th>{{ estimation.total_kg }} kg</th><th></th><th><label class="vd-case">poids vendable moyen <input form="f-rendements" name="kg_par_porc" value="{{ estimation.kg_par_porc if estimation.kg_par_porc is not none else '' }}" inputmode="decimal" placeholder="kg" class="vd-petit"></label></th><th>{% if estimation.cochons_par_poids %}{{ estimation.cochons_par_poids }}{% else %}—{% endif %}</th><th></th><th></th></tr></tfoot></table></div>
 <div class="rust-actions"><button form="f-rendements" class="ghost">Enregistrer les rendements</button><button form="f-inventaire">Déclarer l’inventaire</button></div>
 </details>
 {% else %}

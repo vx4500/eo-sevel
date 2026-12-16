@@ -211,6 +211,10 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         // Quantité vendable obtenue par cochon (kg ou pièces) : sert à
         // estimer le nombre de cochons à tuer d'après les commandes.
         ("produitventedirecte", "quantite_par_porc", "REAL"),
+        // Pièce du cochon dont le produit est tiré, et poids d'une pièce
+        // vendue à l'unité (pot de pâté) pour compter ce qu'elle prend.
+        ("produitventedirecte", "piece_id", "INTEGER"),
+        ("produitventedirecte", "poids_piece_kg", "REAL"),
         // Tant que l'inventaire n'est pas déclaré, tous les morceaux sont
         // disponibles sans limite pour la vente.
         ("sessionventedirecte", "inventaire_declare_le", "TEXT"),
@@ -423,6 +427,10 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     ensure_column(pool, "affectationfacturebande", "attente", "INTEGER NOT NULL DEFAULT 0").await?;
     // (2.113) Inventaire tournant des produits de pharmacie.
     sqlx::raw_sql(include_str!("../migrations/0042_inventaire_tournant.sql"))
+        .execute(pool)
+        .await?;
+    // (2.117) Pièces du cochon partagées par plusieurs produits de vente directe.
+    sqlx::raw_sql(include_str!("../migrations/0043_pieces_cochon.sql"))
         .execute(pool)
         .await?;
     // (2.100.0) Couleurs EDF Tempo pour l'encart du plan.
