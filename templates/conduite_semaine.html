@@ -34,6 +34,9 @@
 .tr-lien{font-weight:700}
 .tr-faites{margin:6px 0 0;font-size:.9rem}
 .tr-ok{background:#dcefe4;color:#1f6b45;padding:8px 12px;border-radius:8px;font-weight:700}
+.tr-mode{display:flex;flex-wrap:wrap;gap:6px 18px;margin:6px 0 2px;padding:8px 12px;border-radius:10px;background:#f6f8f6;font-size:.92rem;color:#33463c}
+.tr-mode b{color:#1f6b45}
+.tr-actions button[disabled]{opacity:.45;cursor:not-allowed}
 @media print{.tr-etape{display:block}.tr-etape>summary::before{content:""}}
 </style>
 <div class="cd">
@@ -44,7 +47,7 @@
   <button type="button" class="cd-bouton" onclick="window.print()">Imprimer</button>
 </div>
 <h1>Travail de la semaine {{ numero }}</h1>
-<p class="note">Du {{ debut|date_fr }} au {{ fin|date_fr }} · cochez les truies faites puis validez l’étape. Les étapes terminées se replient.</p>
+<p class="note">Du {{ debut|date_fr }} au {{ fin|date_fr }}. Chaque étape de la semaine est listée par date ; une étape finie se replie toute seule.</p>
 
 <section class="cd-section">
 <h2>Conduite des bandes</h2>
@@ -53,24 +56,25 @@
 {% set reste = t.truies|length %}{% set nb_faites = t.faites|length if t.faites else 0 %}
 <details class="tr-etape {{ t.code }}" id="etape-{{ t.code }}-{{ t.bande_id }}-{{ t.acte_id }}" {% if t.sur_truies and reste %}open{% endif %}>
   <summary><span class="tr-titre"><b>{{ t.jour|capitalize }} {{ t.date|date_fr }}</b> — {{ t.libelle }} · bande {{ t.bande }}</span>
-  {% if t.sur_truies %}<span class="tr-pastille {% if reste == 0 %}fini{% endif %}">{% if reste == 0 %}✓ terminé{% else %}{{ reste }} à faire{% endif %}{% if nb_faites %} · {{ nb_faites }} pointée(s){% endif %}</span>{% endif %}</summary>
+  {% if t.sur_truies %}<span class="tr-pastille {% if reste == 0 %}fini{% endif %}">{% if reste == 0 %}✓ terminé{% else %}{{ reste }} truie{% if reste > 1 %}s{% endif %} à faire{% endif %}{% if nb_faites %} · {{ nb_faites }} déjà faite{% if nb_faites > 1 %}s{% endif %}{% endif %}</span>{% endif %}</summary>
   {% if t.sur_truies %}
-    <p class="note">{% if t.realise %}<b>{{ t.realise }}</b> · {% endif %}{{ t.prevus }} prévue(s) d’après l’historique · <a href="/bande/{{ t.bande_id }}">fiche bande</a></p>
+    <p class="note">{% if t.realise %}<b>{{ t.realise }}</b> · {% endif %}{% if not reste and not nb_faites %}{{ t.prevus }} truie(s) attendue(s) d’après les bandes précédentes · {% endif %}<a href="/bande/{{ t.bande_id }}">fiche de la bande {{ t.bande }}</a></p>
     {% if reste %}
+    {% if session.peut_modifier %}<p class="tr-mode no-print"><span><b>①</b> Touchez chaque truie faite : elle passe en vert ✓</span><span><b>②</b> Vérifiez la date</span><span><b>③</b> {% if t.code == 'echo' %}Appuyez sur « Pleines » ou « Vides »{% elif t.code in ['ia', 'ia_retour', 'sevrage', 'mise_bas'] %}Ou saisissez directement avec le lien en bas{% else %}Appuyez sur « Enregistrer »{% endif %}</span></p>{% endif %}
     <form method="post" action="/conduite/semaine/valider" data-no-ajax class="tr-form">
       <input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="code" value="{{ t.code }}"><input type="hidden" name="bande_id" value="{{ t.bande_id }}"><input type="hidden" name="acte_id" value="{{ t.acte_id }}"><input type="hidden" name="debut" value="{{ debut }}">
       <div class="tr-grille">{% for tr in t.truies %}
-        <label class="tr-truie"><input type="checkbox" name="truie_{{ tr.id }}"><span><b>{{ tr.num_travail }}</b> <small>rg {{ tr.rang or '?' }}{% if tr.salle %} · {{ tr.salle }}{% if tr.case_nom %} {{ tr.case_nom }}{% endif %}{% endif %}</small></span></label>
+        <label class="tr-truie"><input type="checkbox" name="truie_{{ tr.id }}"><span><b>{{ tr.num_travail }}</b> <small>rang {{ tr.rang if tr.rang is not none else '?' }}{% if tr.salle %} · {{ tr.salle }}{% if tr.case_nom %}, {% if not (tr.case_nom|lower) is startingwith("case") %}case {% endif %}{{ tr.case_nom }}{% endif %}{% endif %}</small></span></label>
       {% endfor %}</div>
       {% if session.peut_modifier %}<div class="tr-actions no-print">
-        <span class="tr-compte">Touchez les truies faites</span>
+        <span class="tr-compte">Aucune truie cochée</span>
         <button type="button" class="ghost tr-tout">Tout cocher</button>
-        <label>Date <input type="date" name="date" value="{{ aujourdhui }}"></label>
+        <label>Faites le <input type="date" name="date" value="{{ aujourdhui }}"></label>
         {% if t.code == 'echo' %}<button name="action" value="pleine">Pleines</button><button name="action" value="vide" class="ghost danger">Vides</button>
         {% elif t.code in ['ia', 'ia_retour'] %}<a class="tr-lien" href="/inseminations">Saisir les IA →</a>
         {% elif t.code == 'sevrage' %}<a class="tr-lien" href="/bande/{{ t.bande_id }}/sevrage">Saisir le sevrage →</a>
         {% elif t.code in ['mise_bas'] %}<a class="tr-lien" href="/maternite?bande_id={{ t.bande_id }}">Saisir les mises-bas →</a>
-        {% else %}<button name="action" value="fait">✓ Fait pour les cochées</button>{% endif %}
+        {% else %}<button name="action" value="fait" class="tr-valider">✓ Enregistrer</button>{% endif %}
       </div>{% endif %}
     </form>
     {% else %}<p class="vide">Tout est fait pour cette étape.</p>{% endif %}
@@ -117,7 +121,10 @@ document.querySelectorAll('.tr-form').forEach(function(form){
   var compte=form.querySelector('.tr-compte'), tout=form.querySelector('.tr-tout');
   function maj(){
     var n=Array.prototype.filter.call(cases,function(c){return c.checked;}).length;
-    if(compte) compte.textContent=n?n+' cochée'+(n>1?'s':'')+' sur '+cases.length:'Touchez les truies faites';
+    var annuler=form.closest('.tr-faites');
+    if(compte) compte.textContent=n?n+' truie'+(n>1?'s':'')+' cochée'+(n>1?'s':'')+' sur '+cases.length:(annuler?'Touchez les truies à remettre à faire':'Aucune truie cochée');
+    var valider=form.querySelector('.tr-valider');
+    if(valider){valider.disabled=n===0;valider.textContent=n?'✓ Enregistrer '+(n>1?'les '+n+' truies faites':'la truie faite'):'✓ Enregistrer';}
     if(tout) tout.textContent=n===cases.length?'Tout décocher':'Tout cocher';
     form.classList.toggle('tr-choisi',n>0);
   }

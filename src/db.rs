@@ -441,6 +441,10 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../migrations/0043_pieces_cochon.sql"))
         .execute(pool)
         .await?;
+    // (2.120) Inventaire tournant des animaux, case par case.
+    sqlx::raw_sql(include_str!("../migrations/0044_inventaire_cases.sql"))
+        .execute(pool)
+        .await?;
     // (2.100.0) Couleurs EDF Tempo pour l'encart du plan.
     sqlx::raw_sql(crate::tempo::TABLE_SQL).execute(pool).await?;
     // Photos déposées à la main pour apprendre les véhicules (page Exemples) :

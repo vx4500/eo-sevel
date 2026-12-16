@@ -137,6 +137,17 @@ pub(super) async fn sacs_a_suivre(pool: &SqlitePool) -> AppResult<Vec<Value>> {
     Ok(liste)
 }
 
+/// Avec l'inventaire tournant, tous les aliments livrés en sacs dans
+/// l'année entrent d'eux-mêmes dans les produits en stock à compter.
+async fn suivre_les_sacs(pool: &SqlitePool) -> AppResult<()> {
+    for sac in sacs_a_suivre(pool).await? {
+        if let Some(nom) = sac["nom"].as_str() {
+            suivre(pool, nom).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Commence à suivre le stock d'un aliment livré en sacs : produit
 /// « Aliment en sac » compté en sacs ; les livraisons suivantes s'ajoutent
 /// toutes seules.
@@ -200,6 +211,7 @@ pub(super) async fn du_jour(pool: &SqlitePool, date: &str) -> AppResult<Vec<Valu
     if !module_actif(pool, CLE_MODULE, false).await? {
         return Ok(Vec::new());
     }
+    suivre_les_sacs(pool).await?;
     sacs_livres(pool).await?;
     let voulu = par_jour(pool).await;
     let deja: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inventairetournant WHERE date=?")
@@ -310,8 +322,9 @@ pub(super) async fn compter(pool: &SqlitePool, ligne: i64, compte: f64, qui: &st
 
 /// « Compter un autre produit » : un produit de plus pour aujourd'hui.
 pub(super) async fn encore(pool: &SqlitePool, date: &str) -> AppResult<()> {
+    suivre_les_sacs(pool).await?;
     if choisir(pool, date, 1).await? == 0 {
-        return Err(AppError::Invalid("Tous les produits en stock sont déjà à compter aujourd’hui".into()));
+        return Err(AppError::Invalid("Tous les produits en stock sont déjà comptés ou prévus aujourd’hui. Pour en compter d’autres, ajoutez-les sur la page Pharmacie (catégorie Aliment en sac, Hygiène ou Autre).".into()));
     }
     Ok(())
 }
@@ -521,6 +534,9 @@ mod tests {
         let sac = jour.iter().find(|l| l["produit"] == "Prem Baby").expect("aliment en sac à compter");
         assert_eq!(sac["icone"], "🌾");
         assert_eq!(sac["unite"], "sacs");
+        // Le Farmasec, livré en sacs, est suivi tout seul et proposé aussi.
+        assert!(jour.iter().any(|l| l["produit"] == "FARMASEC (25) FM"), "{jour:?}");
+        assert!(sacs_a_suivre(&pool).await.unwrap().is_empty());
         assert_eq!(categorie_valide(Some("hygiene")), "hygiene");
         assert_eq!(categorie_valide(Some("n'importe")), "pharmacie");
     }

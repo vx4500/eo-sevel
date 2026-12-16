@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.119.0** — Inventaire tournant et stocks : aliments en sac, asséchant et autres fournitures en plus de la pharmacie ; départs prévus modifiables.
+Version actuelle : **2.120.0** — Inventaire tournant des animaux case par case, aliments en sac suivis d'office, page Travail de la semaine plus claire.
 
+
+Version Rust 2.120.0 : migrations/0044_inventaire_cases.sql (inventairetournantcase) ; routes/inventaire_cases.rs — attendu_case (truies, verrats, porcelets sous la mère, porcs via inventaire::porcs_case_au), choix des cases comptées il y a le plus longtemps (cases vides ignorées), compter (les porcs comptés remplacent l'effectif via inventairecase), « Compter une autre case », réglage Cases par jour. inventaire_tournant.rs : suivre_les_sacs (aliments livrés en sacs suivis d'office), message plus clair. conduite_semaine.html : pastille « N truies à faire », étapes ① ② ③, « Gestante, case 56 », bouton « Enregistrer les N truies faites » grisé sans truie cochée. Test une_case_par_jour_truies_porcelets_et_porcs.
 
 Version Rust 2.119.0 : produitpharmacie gagne categorie (pharmacie, aliment, hygiene, autre), kg_par_sac, livraison_nom, livraison_depuis_id ; mouvementpharmacie.livraison_id. inventaire_tournant.rs : kg_du_nom (« (20) » dans le nom), sacs_livres (livraisons d'aliment reprises une fois en entrées de sacs), sacs_a_suivre, suivre + POST /stock/sacs/suivre ; icône de catégorie dans l'inventaire du jour. Pages Pharmacie (catégorie, kg par sac, regroupement) et Stocks (Produits en stock, Aliments livrés en sacs). departs.rs : modifier_depart + POST /departs/{id}/modifier (« ✏️ Modifier ce départ »). Tests poids_du_sac_lu_dans_le_nom, aliments_en_sac_suivis_et_comptes, modifier_un_depart_prevu.
 

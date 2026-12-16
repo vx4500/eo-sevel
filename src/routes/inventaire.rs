@@ -40,7 +40,7 @@ fn rang_section(section: &str) -> usize {
 /// Porcs d'une case au soir du jour `date` : même calcul que
 /// `case_pig_count` (dernier inventaire de case, puis transferts et morts),
 /// limité aux mouvements jusqu'à cette date.
-async fn porcs_case_au(pool: &SqlitePool, case_id: i64, date: &str) -> AppResult<i64> {
+pub(super) async fn porcs_case_au(pool: &SqlitePool, case_id: i64, date: &str) -> AppResult<i64> {
     let inventaire: Option<(String, i64, Option<i64>)> = sqlx::query_as(
         "SELECT date,nombre,dernier_transfert_id FROM inventairecase WHERE case_id=? AND date<=? ORDER BY date DESC,id DESC LIMIT 1",
     )

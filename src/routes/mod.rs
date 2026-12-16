@@ -43,6 +43,7 @@ mod departs;
 mod planning_departs;
 mod inventaire;
 mod inventaire_tournant;
+mod inventaire_cases;
 pub(crate) mod sortie_bande;
 mod verrats;
 mod demandes_ia;
@@ -873,6 +874,8 @@ pub fn router(state: AppState) -> Router {
         .route("/stock/inventaire-tournant/{id}", post(inventaire_tournant::enregistrer))
         .route("/stock/produit/{id}/renommer", post(inventaire_tournant::renommer_route))
         .route("/stock/sacs/suivre", post(inventaire_tournant::suivre_route))
+        .route("/stock/inventaire-tournant/encore-case", post(inventaire_cases::encore_route))
+        .route("/stock/inventaire-tournant/case/{id}", post(inventaire_cases::enregistrer))
         .route("/journal", get(journal))
         .route("/entretien", get(entretien).post(entretien_ajouter))
         .route("/entretien/{id}/date", post(entretien_date))
@@ -3264,6 +3267,7 @@ async fn dashboard(
     );
     ctx.insert("taches".into(), Value::Array(taches));
     ctx.insert("inventaire_jour".into(), Value::Array(inventaire_tournant::du_jour(&state.pool, &today_iso()).await?));
+    ctx.insert("inventaire_cases".into(), Value::Array(inventaire_cases::du_jour(&state.pool, &today_iso()).await?));
     ctx.insert("inseminations".into(), Value::Array(inseminations));
     ctx.insert("prix_tendance".into(), Value::Array(price_trend));
     ctx.insert("dernieres_ventes".into(), Value::Array(latest_sales));
@@ -15114,6 +15118,7 @@ async fn stock(
     ctx.insert("achats_veto".into(), Value::Array(purchases));
     ctx.insert("bandes_stock".into(), Value::Array(bands_view));
     ctx.insert("inventaire_jour".into(), Value::Array(inventaire_tournant::du_jour(&state.pool, &today_iso()).await?));
+    ctx.insert("inventaire_cases".into(), Value::Array(inventaire_cases::du_jour(&state.pool, &today_iso()).await?));
     ctx.insert("inventaire_tournant_actif".into(), json!(module_actif(&state.pool, inventaire_tournant::CLE_MODULE, false).await?));
     ctx.insert("sacs_a_suivre".into(), Value::Array(inventaire_tournant::sacs_a_suivre(&state.pool).await?));
     render(&state, "stock.html", Value::Object(ctx))
@@ -16576,6 +16581,7 @@ async fn parametres(
     ctx.insert("module_machine_soupe".into(), json!(module_actif(&state.pool, "module_machine_soupe", false).await?));
     ctx.insert("module_inventaire_tournant".into(), json!(module_actif(&state.pool, inventaire_tournant::CLE_MODULE, false).await?));
     ctx.insert("inventaire_tournant_par_jour".into(), json!(inventaire_tournant::par_jour(&state.pool).await));
+    ctx.insert("inventaire_tournant_cases_par_jour".into(), json!(inventaire_cases::cases_par_jour(&state.pool).await));
     ctx.insert("sortie_bande_sans_echo_jours".into(), json!(sortie_bande::jours(&state.pool).await));
     render(&state, "parametres.html", Value::Object(ctx))
 }
