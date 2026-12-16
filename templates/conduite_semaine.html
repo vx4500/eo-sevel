@@ -64,7 +64,7 @@
     <form method="post" action="/conduite/semaine/valider" data-no-ajax class="tr-form">
       <input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="code" value="{{ t.code }}"><input type="hidden" name="bande_id" value="{{ t.bande_id }}"><input type="hidden" name="acte_id" value="{{ t.acte_id }}"><input type="hidden" name="debut" value="{{ debut }}">
       <div class="tr-grille">{% for tr in t.truies %}
-        <label class="tr-truie"><input type="checkbox" name="truie_{{ tr.id }}"><span><b>{{ tr.num_travail }}</b> <small>rang {{ tr.rang if tr.rang is not none else '?' }}{% if tr.salle %} · {{ tr.salle }}{% if tr.case_nom %}, {% if not (tr.case_nom|lower) is startingwith("case") %}case {% endif %}{{ tr.case_nom }}{% endif %}{% endif %}</small></span></label>
+        <label class="tr-truie"><input type="checkbox" name="truie_{{ tr.id }}"><span><b>{{ tr.num_travail }}</b> <small>rang {{ tr.rang if tr.rang is not none else '?' }}{% if tr.salle %} · {{ tr.salle }}{% if tr.case_nom %}, {% if tr.case_nom[:1] in "0123456789" %}case {% endif %}{{ tr.case_nom }}{% endif %}{% endif %}</small></span></label>
       {% endfor %}</div>
       {% if session.peut_modifier %}<div class="tr-actions no-print">
         <span class="tr-compte">Aucune truie cochée</span>

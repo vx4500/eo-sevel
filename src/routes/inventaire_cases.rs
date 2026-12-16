@@ -163,7 +163,13 @@ async fn lignes(pool: &SqlitePool, date: &str) -> AppResult<Vec<Value>> {
     .collect();
     let mut sortie = Vec::new();
     for (id, case_id, case, salle_id, salle, v, corriges, fait_le) in rangs {
-        let lieu = if case.trim().eq_ignore_ascii_case(salle.trim()) { salle.clone() } else { format!("{salle} · {case}") };
+        let lieu = if case.trim().eq_ignore_ascii_case(salle.trim()) {
+            salle.clone()
+        } else if case.trim().starts_with(|c: char| c.is_ascii_digit()) {
+            format!("{salle} · case {}", case.trim())
+        } else {
+            format!("{salle} · {case}")
+        };
         let fait = fait_le.is_some();
         let mut champs = Vec::new();
         let mut a_verifier = false;
@@ -386,7 +392,7 @@ mod tests {
         sqlx::query("INSERT INTO parametre VALUES('module_inventaire_tournant','1'),('inventaire_tournant_cases_par_jour','5')").execute(&pool).await.unwrap();
         let liste = du_jour(&pool, &jour).await.unwrap();
         let lieux: Vec<&str> = liste.iter().filter_map(|l| l["lieu"].as_str()).collect();
-        assert_eq!(lieux, vec!["Verraterie · Case V", "Mater 1 · 20", "Engraissement 1"]);
+        assert_eq!(lieux, vec!["Verraterie · Case V", "Mater 1 · case 20", "Engraissement 1"]);
         assert!(encore(&pool, &jour).await.is_err());
 
         // Case 20 : 1 truie, 10 porcelets trouvés → écart −1 à vérifier.

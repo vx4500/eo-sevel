@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.120.0** — Inventaire tournant des animaux case par case, aliments en sac suivis d'office, page Travail de la semaine plus claire.
+Version actuelle : **2.120.1** — « case 20 » écrit en clair dans l'inventaire du jour et la page semaine.
 
+
+Version Rust 2.120.1 : « case » ajouté seulement devant un nom de case qui commence par un chiffre (inventaire_cases.rs, conduite_semaine.html).
 
 Version Rust 2.120.0 : migrations/0044_inventaire_cases.sql (inventairetournantcase) ; routes/inventaire_cases.rs — attendu_case (truies, verrats, porcelets sous la mère, porcs via inventaire::porcs_case_au), choix des cases comptées il y a le plus longtemps (cases vides ignorées), compter (les porcs comptés remplacent l'effectif via inventairecase), « Compter une autre case », réglage Cases par jour. inventaire_tournant.rs : suivre_les_sacs (aliments livrés en sacs suivis d'office), message plus clair. conduite_semaine.html : pastille « N truies à faire », étapes ① ② ③, « Gestante, case 56 », bouton « Enregistrer les N truies faites » grisé sans truie cochée. Test une_case_par_jour_truies_porcelets_et_porcs.
 
