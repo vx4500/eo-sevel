@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.120.1** — « case 20 » écrit en clair dans l'inventaire du jour et la page semaine.
+Version actuelle : **2.121.0** — inventaire tournant : un mois (réglable) entre deux comptages d'un même produit ou d'une même case.
 
+
+Version Rust 2.121.0 : délai entre deux comptages de l'inventaire tournant, paramètre inventaire_tournant_delai_jours (30 par défaut, 0–365), appliqué aux produits et aux cases (inventaire_tournant.rs, inventaire_cases.rs, parity.rs, parametres.html).
 
 Version Rust 2.120.1 : « case » ajouté seulement devant un nom de case qui commence par un chiffre (inventaire_cases.rs, conduite_semaine.html).
 

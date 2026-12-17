@@ -9,6 +9,7 @@ use super::*;
 
 pub(super) const CLE_MODULE: &str = "module_inventaire_tournant";
 pub(super) const CLE_PAR_JOUR: &str = "inventaire_tournant_par_jour";
+pub(super) const CLE_DELAI: &str = "inventaire_tournant_delai_jours";
 
 /// Catégories des produits en stock : code, libellé, icône.
 pub(super) const CATEGORIES: [(&str, &str, &str); 4] = [
@@ -185,6 +186,21 @@ pub(super) async fn suivre(pool: &SqlitePool, nom: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Jours minimum entre deux comptages d'un même produit ou d'une même case
+/// (30 par défaut, 0 à 365).
+pub(super) async fn delai_jours(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar::<_, Option<String>>("SELECT valeur FROM parametre WHERE cle=?")
+        .bind(CLE_DELAI)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(30)
+        .clamp(0, 365)
+}
+
 /// Nombre de produits à compter par jour (1 par défaut, 1 à 20).
 pub(super) async fn par_jour(pool: &SqlitePool) -> i64 {
     sqlx::query_scalar::<_, Option<String>>("SELECT valeur FROM parametre WHERE cle=?")
@@ -229,17 +245,22 @@ pub(super) async fn du_jour(pool: &SqlitePool, date: &str) -> AppResult<Vec<Valu
 async fn choisir(pool: &SqlitePool, date: &str, n: i64) -> AppResult<usize> {
         // Dernier comptage connu : inventaire tournant, ou mouvement
         // « inventaire » (import CSV, saisie pharmacie).
+        // Un produit compté il y a moins de `delai` jours attend son tour.
+        let delai = delai_jours(pool).await;
         let choisis: Vec<i64> = sqlx::query_scalar(
-            "SELECT p.id FROM produitpharmacie p \
-             WHERE p.id NOT IN (SELECT produit_id FROM inventairetournant WHERE date=?1) \
-             ORDER BY max(COALESCE((SELECT MAX(substr(i.fait_le,1,10)) FROM inventairetournant i WHERE i.produit_id=p.id AND i.fait_le IS NOT NULL),''), \
-                          COALESCE((SELECT MAX(substr(m.date,1,10)) FROM mouvementpharmacie m WHERE m.produit=p.produit AND m.type='inventaire'),'')), \
-                      COALESCE((SELECT MAX(i.date) FROM inventairetournant i WHERE i.produit_id=p.id),''), \
-                      p.produit, p.id \
+            "SELECT id FROM (SELECT p.id, p.produit, \
+               max(COALESCE((SELECT MAX(substr(i.fait_le,1,10)) FROM inventairetournant i WHERE i.produit_id=p.id AND i.fait_le IS NOT NULL),''), \
+                   COALESCE((SELECT MAX(substr(m.date,1,10)) FROM mouvementpharmacie m WHERE m.produit=p.produit AND m.type='inventaire'),'')) AS dernier, \
+               COALESCE((SELECT MAX(i.date) FROM inventairetournant i WHERE i.produit_id=p.id),'') AS prevu \
+             FROM produitpharmacie p \
+             WHERE p.id NOT IN (SELECT produit_id FROM inventairetournant WHERE date=?1)) \
+             WHERE dernier <= date(?1, printf('-%d days', ?3)) \
+             ORDER BY dernier, prevu, produit, id \
              LIMIT ?2",
         )
         .bind(date)
         .bind(n)
+        .bind(delai)
         .fetch_all(pool)
         .await?;
         for id in &choisis {
@@ -324,7 +345,8 @@ pub(super) async fn compter(pool: &SqlitePool, ligne: i64, compte: f64, qui: &st
 pub(super) async fn encore(pool: &SqlitePool, date: &str) -> AppResult<()> {
     suivre_les_sacs(pool).await?;
     if choisir(pool, date, 1).await? == 0 {
-        return Err(AppError::Invalid("Tous les produits en stock sont déjà comptés ou prévus aujourd’hui. Pour en compter d’autres, ajoutez-les sur la page Pharmacie (catégorie Aliment en sac, Hygiène ou Autre).".into()));
+        let delai = delai_jours(pool).await;
+        return Err(AppError::Invalid(format!("Tous les produits en stock ont été comptés il y a moins de {delai} jours ou sont déjà prévus aujourd’hui. Le délai entre deux comptages se règle dans Paramètres ; pour compter d’autres produits, ajoutez-les sur la page Pharmacie (catégorie Aliment en sac, Hygiène ou Autre).")));
     }
     Ok(())
 }
@@ -453,7 +475,7 @@ mod tests {
         let pool = base().await;
         // Option coupée : rien à compter.
         assert!(du_jour(&pool, "2026-12-15").await.unwrap().is_empty());
-        sqlx::query("INSERT INTO parametre VALUES('module_inventaire_tournant','1')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO parametre VALUES('module_inventaire_tournant','1'),('inventaire_tournant_delai_jours','0')").execute(&pool).await.unwrap();
 
         // Jamais comptés d'abord (ordre alphabétique) : Désinfectant.
         let jour = du_jour(&pool, "2026-12-15").await.unwrap();
@@ -466,6 +488,9 @@ mod tests {
         assert_eq!(stock, 3.5);
         let ecart: f64 = sqlx::query_scalar("SELECT quantite FROM mouvementpharmacie WHERE produit='Désinfectant' AND type='inventaire'").fetch_one(&pool).await.unwrap();
         assert_eq!(ecart, -0.5);
+        // Le comptage est daté du jour réel : on le ramène au 15/12 du test.
+        sqlx::query("UPDATE inventairetournant SET fait_le='2026-12-15 08:00:00' WHERE fait_le IS NOT NULL").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE mouvementpharmacie SET date='2026-12-15' WHERE produit='Désinfectant'").execute(&pool).await.unwrap();
 
         // Même jour : le produit compté reste affiché, pas de nouveau.
         let jour = du_jour(&pool, "2026-12-15").await.unwrap();
@@ -488,6 +513,26 @@ mod tests {
         assert_eq!(jour.len(), 3);
         assert_eq!(jour[2]["produit"], "Désinfectant");
         assert!(encore(&pool, "2026-12-16").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn un_mois_entre_deux_comptages() {
+        let pool = base().await;
+        sqlx::query("INSERT INTO parametre VALUES('module_inventaire_tournant','1'),('inventaire_tournant_par_jour','3')").execute(&pool).await.unwrap();
+        assert_eq!(delai_jours(&pool).await, 30);
+        // Vaccin A compté le 01/12 : pas avant le 31/12.
+        let jour = du_jour(&pool, "2026-12-15").await.unwrap();
+        let noms: Vec<&str> = jour.iter().filter_map(|l| l["produit"].as_str()).collect();
+        assert_eq!(noms, vec!["Désinfectant", "Vaccin B"]);
+        assert!(encore(&pool, "2026-12-15").await.unwrap_err().to_string().contains("moins de 30 jours"));
+        sqlx::query("UPDATE inventairetournant SET compte=1, fait_le='2026-12-15 08:00:00' WHERE date='2026-12-15'").execute(&pool).await.unwrap();
+        // Le 30/12 : rien. Le 31/12 : Vaccin A seulement.
+        assert!(du_jour(&pool, "2026-12-30").await.unwrap().is_empty());
+        let jour = du_jour(&pool, "2026-12-31").await.unwrap();
+        let noms: Vec<&str> = jour.iter().filter_map(|l| l["produit"].as_str()).collect();
+        assert_eq!(noms, vec!["Vaccin A"]);
+        // Le 14/01 : les deux comptés le 15/12 reviennent.
+        assert_eq!(du_jour(&pool, "2027-01-14").await.unwrap().len(), 3);
     }
 
     #[test]

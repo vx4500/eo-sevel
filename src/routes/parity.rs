@@ -1144,6 +1144,9 @@ pub(super) async fn parametres_maj(
         if let Some(n) = form.get("inventaire_tournant_cases_par_jour").and_then(|v| v.trim().parse::<i64>().ok()) {
             sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(super::inventaire_cases::CLE_CASES_PAR_JOUR).bind(n.clamp(0, 20).to_string()).execute(&mut *tx).await?;
         }
+        if let Some(n) = form.get("inventaire_tournant_delai_jours").and_then(|v| v.trim().parse::<i64>().ok()) {
+            sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(super::inventaire_tournant::CLE_DELAI).bind(n.clamp(0, 365).to_string()).execute(&mut *tx).await?;
+        }
         if let Some(n) = form.get("sortie_bande_sans_echo_jours").and_then(|v| v.trim().parse::<i64>().ok()) {
             sqlx::query("INSERT INTO parametre(cle,valeur) VALUES(?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur").bind(super::sortie_bande::CLE_JOURS).bind(n.clamp(0, 60).to_string()).execute(&mut *tx).await?;
         }

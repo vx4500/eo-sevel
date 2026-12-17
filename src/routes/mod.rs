@@ -16582,6 +16582,7 @@ async fn parametres(
     ctx.insert("module_inventaire_tournant".into(), json!(module_actif(&state.pool, inventaire_tournant::CLE_MODULE, false).await?));
     ctx.insert("inventaire_tournant_par_jour".into(), json!(inventaire_tournant::par_jour(&state.pool).await));
     ctx.insert("inventaire_tournant_cases_par_jour".into(), json!(inventaire_cases::cases_par_jour(&state.pool).await));
+    ctx.insert("inventaire_tournant_delai_jours".into(), json!(inventaire_tournant::delai_jours(&state.pool).await));
     ctx.insert("sortie_bande_sans_echo_jours".into(), json!(sortie_bande::jours(&state.pool).await));
     render(&state, "parametres.html", Value::Object(ctx))
 }

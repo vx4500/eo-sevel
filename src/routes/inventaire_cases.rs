@@ -116,10 +116,13 @@ async fn choisir(pool: &SqlitePool, date: &str, n: i64) -> AppResult<usize> {
            COALESCE((SELECT MAX(substr(i.fait_le,1,10)) FROM inventairetournantcase i WHERE i.case_id=c.id AND i.fait_le IS NOT NULL),''), \
            COALESCE((SELECT MAX(i.date) FROM inventairetournantcase i WHERE i.case_id=c.id),'') \
          FROM casesalle c JOIN salle s ON s.id=c.salle_id \
-         WHERE c.id NOT IN (SELECT case_id FROM inventairetournantcase WHERE date=?) \
+         WHERE c.id NOT IN (SELECT case_id FROM inventairetournantcase WHERE date=?1) \
+           AND COALESCE((SELECT MAX(substr(i.fait_le,1,10)) FROM inventairetournantcase i WHERE i.case_id=c.id AND i.fait_le IS NOT NULL),'') \
+               <= date(?1, printf('-%d days', ?2)) \
          ORDER BY 2, 3, s.site_id, s.ordre, s.nom, c.id",
     )
     .bind(date)
+    .bind(super::inventaire_tournant::delai_jours(pool).await)
     .fetch_all(pool)
     .await?;
     let mut ajoutes = 0usize;
@@ -282,7 +285,8 @@ pub(super) async fn compter(
 /// « Compter une autre case » : une case de plus pour aujourd'hui.
 pub(super) async fn encore(pool: &SqlitePool, date: &str) -> AppResult<()> {
     if choisir(pool, date, 1).await? == 0 {
-        return Err(AppError::Invalid("Toutes les cases avec des animaux sont déjà comptées ou prévues aujourd’hui".into()));
+        let delai = super::inventaire_tournant::delai_jours(pool).await;
+        return Err(AppError::Invalid(format!("Toutes les cases avec des animaux ont été comptées il y a moins de {delai} jours ou sont déjà prévues aujourd’hui (délai réglable dans Paramètres)")));
     }
     Ok(())
 }
@@ -412,5 +416,14 @@ mod tests {
         assert_eq!(liste[2]["champs"][0]["ecart"], "-6");
         // Rien de saisi : refusé.
         assert!(compter(&pool, liste[0]["id"].as_i64().unwrap(), None, None, None, None, "Test", "test").await.is_err());
+
+        // Délai de 30 jours : les cases comptées ne reviennent pas avant.
+        sqlx::query("UPDATE inventairetournantcase SET fait_le=date||' 09:00:00' WHERE fait_le IS NOT NULL").execute(&pool).await.unwrap();
+        let j = chrono::NaiveDate::parse_from_str(&jour, "%Y-%m-%d").unwrap();
+        let plus = |n: i64| (j + chrono::Duration::days(n)).format("%Y-%m-%d").to_string();
+        let lieux = |l: &Vec<Value>| l.iter().filter_map(|x| x["lieu"].as_str().map(str::to_string)).collect::<Vec<_>>();
+        // Le lendemain : seule la verraterie (pas comptée) revient.
+        assert_eq!(lieux(&du_jour(&pool, &plus(1)).await.unwrap()), vec!["Verraterie · Case V"]);
+        assert_eq!(lieux(&du_jour(&pool, &plus(30)).await.unwrap()).len(), 3);
     }
 }
