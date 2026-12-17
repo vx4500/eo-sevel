@@ -62,6 +62,7 @@ mod imprimer;
 mod import_historique;
 mod maternite_suivi;
 mod parity;
+mod pertes_bande;
 mod plans_aliment;
 mod plan_elevage;
 mod prestataire;
@@ -3939,6 +3940,10 @@ async fn bande_detail(
     ctx.insert(
         "historique_presta".into(),
         Value::Array(generic_rows(&state.pool, &format!("SELECT h.date_debut,h.date_fin,u.identifiant FROM bande_prestataire h JOIN utilisateur u ON u.id=h.utilisateur_id WHERE h.bande_id={} ORDER BY h.date_debut", band.id)).await?),
+    );
+    ctx.insert(
+        "pertes".into(),
+        pertes_bande::pertes_de_la_bande(&state.pool, band.id, &band.code).await?,
     );
     render(&state, "bande.html", Value::Object(ctx))
 }
