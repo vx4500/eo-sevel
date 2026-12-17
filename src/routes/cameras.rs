@@ -748,6 +748,8 @@ struct Surveillee {
     sms: bool,
     genres: Vec<crate::detection::Genre>,
     coupures: Vec<Plage>,
+    /// Endroits « À ignorer » de cette caméra (voir ignorer_endroit).
+    zones: Vec<crate::detection::Boite>,
 }
 
 enum Source {
@@ -802,6 +804,7 @@ async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
     .fetch_all(pool)
     .await
     .unwrap_or_default();
+    let zones = zones_ignorees(pool).await;
     lignes
         .into_iter()
         .map(|(id, nom, url, identifiant, mot_de_passe, sms, personnes, vehicules, animaux, plages)| {
@@ -811,9 +814,185 @@ async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
                 .map(|(_, g)| g)
                 .collect();
             let coupures = plages_de(plages.as_deref());
-            Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1, genres, coupures }
+            let zones = zones.iter().filter(|(c, _)| *c == id).map(|(_, b)| *b).collect();
+            Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1, genres, coupures, zones }
         })
         .collect()
+}
+
+/// Au-delà de ce recouvrement avec un endroit « À ignorer », l'objet est
+/// celui qui a été classé ainsi (relevé sur un vrai cas : le même objet
+/// immobile recouvre sa boîte de départ à 75 % ou plus d'une image à l'autre,
+/// un vrai véhicule passé juste devant à 55 % au plus).
+const ZONE_MEME_PLACE: f32 = 0.65;
+
+fn genre_de(code: &str) -> crate::detection::Genre {
+    use crate::detection::Genre;
+    match code {
+        "vehicule" => Genre::Vehicule,
+        "animal" => Genre::Animal,
+        _ => Genre::Personne,
+    }
+}
+
+/// Boîte enregistrée dans camera_passage.boites (les premières, sans genre,
+/// étaient des personnes).
+fn boite_de(v: &Value) -> Option<crate::detection::Boite> {
+    let f = |k: &str| v.get(k).and_then(Value::as_f64).map(|n| n as f32);
+    Some(crate::detection::Boite {
+        x: f("x")?,
+        y: f("y")?,
+        l: f("l")?,
+        h: f("h")?,
+        score: f("score").unwrap_or(1.0),
+        genre: genre_de(v.get("genre").and_then(Value::as_str).unwrap_or("personne")),
+        nom: "",
+    })
+}
+
+/// Endroits « À ignorer » de toutes les caméras : (caméra, boîte).
+async fn zones_ignorees(pool: &SqlitePool) -> Vec<(i64, crate::detection::Boite)> {
+    let lignes: Vec<(i64, String, f64, f64, f64, f64)> = sqlx::query_as("SELECT camera_id, genre, x, y, l, h FROM camera_zone_ignoree ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    lignes
+        .into_iter()
+        .map(|(camera, genre, x, y, l, h)| {
+            let boite = crate::detection::Boite { x: x as f32, y: y as f32, l: l as f32, h: h as f32, score: 1.0, genre: genre_de(&genre), nom: "" };
+            (camera, boite)
+        })
+        .collect()
+}
+
+/// L'objet est-il à un endroit « À ignorer » (même famille, même place) ?
+fn dans_une_zone(objet: &crate::detection::Boite, zones: &[crate::detection::Boite]) -> bool {
+    zones.iter().any(|z| z.genre == objet.genre && crate::detection::recouvrement(z, objet) > ZONE_MEME_PLACE)
+}
+
+/// Retire les objets vus à un endroit « À ignorer » et dit combien.
+fn sans_zones_ignorees(objets: &mut Vec<crate::detection::Boite>, zones: &[crate::detection::Boite]) -> usize {
+    let avant = objets.len();
+    objets.retain(|o| !dans_une_zone(o, zones));
+    avant - objets.len()
+}
+
+/// L'objet n° `indice` de la photo d'un passage a été classé « À ignorer » :
+/// son endroit est retenu pour sa caméra, la détection n'y prendra plus de
+/// photo. Rien pour une photo d'exemple déposée à la main, ni si l'endroit
+/// est déjà retenu. Dit si un endroit a été ajouté.
+pub(crate) async fn ignorer_endroit(pool: &SqlitePool, passage_id: i64, indice: i64) -> Result<bool, sqlx::Error> {
+    let ligne: Option<(i64, String, i64)> = sqlx::query_as("SELECT camera_id, COALESCE(boites,'[]'), importee FROM camera_passage WHERE id=?")
+        .bind(passage_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some((camera_id, boites, 0)) = ligne else {
+        return Ok(false);
+    };
+    let boites: Vec<Value> = serde_json::from_str(&boites).unwrap_or_default();
+    let Some(boite) = usize::try_from(indice).ok().and_then(|i| boites.get(i)).and_then(boite_de) else {
+        return Ok(false);
+    };
+    let deja: Vec<_> = zones_ignorees(pool).await.into_iter().filter(|(c, _)| *c == camera_id).map(|(_, b)| b).collect();
+    if dans_une_zone(&boite, &deja) {
+        return Ok(false);
+    }
+    sqlx::query("INSERT INTO camera_zone_ignoree(camera_id, genre, x, y, l, h, passage_id, indice) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(camera_id)
+        .bind(boite.genre.code())
+        .bind(f64::from(boite.x))
+        .bind(f64::from(boite.y))
+        .bind(f64::from(boite.l))
+        .bind(f64::from(boite.h))
+        .bind(passage_id)
+        .bind(indice)
+        .execute(pool)
+        .await?;
+    Ok(true)
+}
+
+/// Avant 2.122, « À ignorer » ne coupait pas les photos : à l'installation,
+/// seul un objet classé ainsi au moins ce nombre de fois au même endroit
+/// devient un endroit ignoré (un classement isolé ne suffit pas).
+const CLASSEMENTS_POUR_REPRISE: usize = 3;
+
+/// Reprend les objets déjà classés « À ignorer » (voir CLASSEMENTS_POUR_REPRISE).
+pub(crate) async fn reprendre_endroits_classes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let classes: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "SELECT v.passage_id, v.indice, p.camera_id, COALESCE(p.boites,'[]') FROM vehicule_vu v JOIN camera_passage p ON p.id=v.passage_id \
+         WHERE v.type='ignorer' AND p.importee=0 ORDER BY v.passage_id, v.indice",
+    )
+    .fetch_all(pool)
+    .await?;
+    let classes: Vec<(i64, i64, i64, crate::detection::Boite)> = classes
+        .into_iter()
+        .filter_map(|(passage, indice, camera, boites)| {
+            let boites: Vec<Value> = serde_json::from_str(&boites).ok()?;
+            let boite = boites.get(usize::try_from(indice).ok()?).and_then(boite_de)?;
+            Some((passage, indice, camera, boite))
+        })
+        .collect();
+    for (passage, indice, camera, boite) in &classes {
+        let fois = classes.iter().filter(|(_, _, c, b)| c == camera && dans_une_zone(b, std::slice::from_ref(boite))).count();
+        if fois >= CLASSEMENTS_POUR_REPRISE {
+            ignorer_endroit(pool, *passage, *indice).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Efface les passages d'une caméra où il n'y avait que des objets « À
+/// ignorer » (photo comprise). Un passage avec aussi autre chose (une
+/// personne, un vrai véhicule) est gardé. Dit combien ont été effacés.
+async fn effacer_passages_ignores(pool: &SqlitePool, dossier: &std::path::Path, camera_id: i64) -> Result<usize, sqlx::Error> {
+    let zones: Vec<_> = zones_ignorees(pool).await.into_iter().filter(|(c, _)| *c == camera_id).map(|(_, b)| b).collect();
+    if zones.is_empty() {
+        return Ok(0);
+    }
+    let passages: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, fichier, COALESCE(boites,'[]') FROM camera_passage WHERE camera_id=? AND importee=0")
+            .bind(camera_id)
+            .fetch_all(pool)
+            .await?;
+    let mut effaces = 0;
+    for (id, fichier, boites) in passages {
+        let boites: Vec<Value> = serde_json::from_str(&boites).unwrap_or_default();
+        let objets: Vec<_> = boites.iter().filter_map(boite_de).collect();
+        if objets.is_empty() || objets.len() != boites.len() || !objets.iter().all(|o| dans_une_zone(o, &zones)) {
+            continue;
+        }
+        if let Some(chemin) = chemin_photo(dossier, &fichier) {
+            let _ = tokio::fs::remove_file(chemin).await;
+        }
+        // Les véhicules nommés restent des exemples (voir 0037_vehicule_vu.sql).
+        sqlx::query("DELETE FROM camera_passage WHERE id=?").bind(id).execute(pool).await?;
+        effaces += 1;
+    }
+    Ok(effaces)
+}
+
+/// « Ne plus ignorer » un endroit : la détection y reprend des photos.
+pub(super) async fn oublier_zone(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(id): Path<i64>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let zone: Option<(Option<i64>, Option<i64>)> = sqlx::query_as("SELECT passage_id, indice FROM camera_zone_ignoree WHERE id=?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let (passage, indice) = zone.ok_or(AppError::NotFound)?;
+    // Le véhicule de la photo n'est plus « À ignorer ».
+    sqlx::query("UPDATE vehicule_vu SET type=NULL, par=NULL WHERE passage_id=? AND indice=? AND type='ignorer'")
+        .bind(passage)
+        .bind(indice)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM camera_zone_ignoree WHERE id=?").bind(id).execute(&state.pool).await?;
+    Ok(Redirect::to("/equipements/cameras/passages").into_response())
 }
 
 /// Ce qui mérite une photo : les personnes, et les véhicules ou animaux qui
@@ -984,6 +1163,7 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
     suivi.derniere_analyse = Some(Instant::now());
     let (mut objets, nuit) = crate::detection::objets_et_nuit(&jpeg).await?;
     objets.retain(|o| suivi.camera.genres.contains(&o.genre));
+    sans_zones_ignorees(&mut objets, &suivi.camera.zones);
     sans_personnes_immobiles(&mut objets, &mut suivi.personnes_fixes, Instant::now());
     // Caméra extérieure (qui surveille les véhicules) : la nuit, les taches
     // collées à l'objectif ne comptent pas.
@@ -1201,6 +1381,29 @@ pub(super) async fn passages(
         Value::Array(generic_rows(pool, "SELECT id, nom FROM camera WHERE detection=1 OR detection_vehicules=1 OR detection_animaux=1 OR id IN (SELECT camera_id FROM camera_passage) ORDER BY nom").await?),
     );
     ctx.insert("jours_gardes".into(), json!(JOURS_GARDES));
+    let filtre_zones = camera.map(|c| format!(" WHERE z.camera_id={c}")).unwrap_or_default();
+    let zones: Vec<Value> = generic_rows(
+        pool,
+        &format!(
+            "SELECT z.id, z.genre, z.cree_le, c.nom AS camera FROM camera_zone_ignoree z \
+             LEFT JOIN camera c ON c.id=z.camera_id{filtre_zones} ORDER BY c.nom, z.id"
+        ),
+    )
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|mut z| {
+        let (jour, _) = jour_et_heure(z["cree_le"].as_str().unwrap_or(""));
+        z["depuis"] = json!(jour);
+        z["quoi"] = json!(match z["genre"].as_str() {
+            Some("vehicule") => "véhicule",
+            Some("animal") => "animal",
+            _ => "objet",
+        });
+        z
+    })
+    .collect();
+    ctx.insert("zones".into(), Value::Array(zones));
     render(&state, "camera_passages.html", Value::Object(ctx))
 }
 
@@ -1328,6 +1531,18 @@ pub(super) async fn nommer_vehicule(
     }
     if importee == 1 {
         return Ok(Redirect::to(&format!("/equipements/cameras/exemples#passage-{id}")).into_response());
+    }
+    // « À ignorer » : plus de photo à cet endroit, et les photos où il était
+    // seul sont effacées. Un autre type le fait sortir des endroits ignorés.
+    if type_code == Some("ignorer") {
+        ignorer_endroit(&state.pool, id, indice).await?;
+        effacer_passages_ignores(&state.pool, &dossier, camera_id).await?;
+    } else {
+        sqlx::query("DELETE FROM camera_zone_ignoree WHERE passage_id=? AND indice=?")
+            .bind(id)
+            .bind(indice)
+            .execute(&state.pool)
+            .await?;
     }
     let mut retour = format!("/equipements/cameras/passages?jour={jour}");
     for cle in ["camera", "genre"] {
@@ -1600,6 +1815,115 @@ mod tests {
     }
 
     #[test]
+    fn un_objet_classe_a_ignorer_ne_fait_plus_de_photo() {
+        use crate::detection::{Boite, Genre};
+        // Boîtes relevées sur un vrai cas : un bac pris pour une voiture,
+        // toujours au même endroit, retrouvé d'une analyse à l'autre avec une
+        // boîte un peu différente et un score de 50 à 72 %.
+        let bac = Boite { x: 0.3856, y: 0.1749, l: 0.0734, h: 0.0574, score: 0.53, genre: Genre::Vehicule, nom: "voiture" };
+        let zones = vec![Boite { score: 1.0, nom: "", ..bac }];
+        let mut objets = vec![
+            Boite { x: 0.3929, y: 0.1736, l: 0.0662, h: 0.0525, score: 0.50, ..bac },
+            Boite { x: 0.3811, y: 0.1752, l: 0.0785, h: 0.0576, score: 0.62, ..bac },
+            // Un vrai véhicule passé juste devant le bac (79 %) : gardé.
+            Boite { x: 0.369, y: 0.163, l: 0.089, h: 0.085, score: 0.79, ..bac },
+            // Un camion ailleurs dans l'image : gardé.
+            Boite { x: 0.0118, y: 0.2846, l: 0.4869, h: 0.7099, score: 0.54, nom: "camion", ..bac },
+            // Quelqu'un au même endroit : une personne compte toujours.
+            Boite { genre: Genre::Personne, nom: "personne", ..bac },
+        ];
+        assert_eq!(sans_zones_ignorees(&mut objets, &zones), 2);
+        assert_eq!(objets.len(), 3);
+        assert!(objets.iter().all(|o| o.score > 0.7 || o.nom != "voiture"), "{objets:?}");
+        // Sans endroit ignoré, rien n'est retiré.
+        let mut objets = vec![bac];
+        assert_eq!(sans_zones_ignorees(&mut objets, &[]), 0);
+    }
+
+    #[tokio::test]
+    async fn classer_a_ignorer_efface_ses_photos_et_coupe_la_detection_a_cet_endroit() {
+        let state = crate::routes::documents::tests::state().await;
+        sqlx::raw_sql(include_str!("../../migrations/0023_camera.sql")).execute(&state.pool).await.unwrap();
+        crate::db::colonnes_detection_camera(&state.pool).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0035_camera_passage.sql")).execute(&state.pool).await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0037_vehicule_vu.sql")).execute(&state.pool).await.unwrap();
+        sqlx::raw_sql("ALTER TABLE camera_passage ADD COLUMN importee INTEGER NOT NULL DEFAULT 0").execute(&state.pool).await.unwrap();
+        crate::db::colonne_genres_passage(&state.pool).await.unwrap();
+        crate::db::zones_ignorees_camera(&state.pool).await.unwrap();
+        sqlx::query("INSERT INTO camera(id, nom, url, detection, detection_vehicules) VALUES (5, 'Cour', 'rtsp://192.168.1.105/x', 1, 1)").execute(&state.pool).await.unwrap();
+        let bac = r#"{"x":0.3856,"y":0.1749,"l":0.0734,"h":0.0574,"score":0.53,"genre":"vehicule","nom":"voiture"}"#;
+        let bac2 = r#"{"x":0.3887,"y":0.1785,"l":0.064,"h":0.0518,"score":0.54,"genre":"vehicule","nom":"voiture"}"#;
+        let personne = r#"{"x":0.6,"y":0.4,"l":0.05,"h":0.2,"score":0.9,"genre":"personne","nom":"personne"}"#;
+        let vrai = r#"{"x":0.369,"y":0.163,"l":0.089,"h":0.085,"score":0.79,"genre":"vehicule","nom":"voiture"}"#;
+        for (id, boites) in [(1, format!("[{bac}]")), (2, format!("[{bac2}]")), (3, format!("[{bac},{personne}]")), (4, format!("[{vrai}]"))] {
+            sqlx::query("INSERT INTO camera_passage(id, camera_id, quand, fichier, personnes, score, boites, genres) VALUES (?, 5, '2026-12-16 12:00:00', ?, 0, 0.5, ?, 'vehicule')")
+                .bind(id)
+                .bind(format!("2026-12-16/12000{id}-5.jpg"))
+                .bind(boites)
+                .execute(&state.pool)
+                .await
+                .unwrap();
+        }
+        for passage in [1, 3] {
+            sqlx::query("INSERT INTO vehicule_vu(passage_id, indice, camera_id, empreinte) VALUES (?, 0, 5, '[]')").bind(passage).execute(&state.pool).await.unwrap();
+        }
+        let session = SessionData {
+            uid: 1,
+            identifiant: "test".into(),
+            nom: "Test".into(),
+            role: "admin".into(),
+            sections: vec![],
+            csrf: "test".into(),
+            doit_changer_mdp: false,
+            type_elevage: "naisseur_engraisseur".into(),
+            module_genetique: false,
+            module_prestataires: false,
+            module_charcutiers_rfid: false,
+            module_vente_directe: false,
+            module_equipements: true,
+        };
+        let formulaire = |t: &str| -> Form<HashMap<String, String>> { Form([("csrf_token".to_string(), "test".to_string()), ("type".to_string(), t.to_string())].into_iter().collect()) };
+        nommer_vehicule(State(state.clone()), Extension(session.clone()), Path((1, 0)), formulaire("ignorer")).await.unwrap();
+        let zones: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM camera_zone_ignoree").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(zones, 1);
+        let restants: Vec<i64> = sqlx::query_scalar("SELECT id FROM camera_passage ORDER BY id").fetch_all(&state.pool).await.unwrap();
+        assert_eq!(restants, vec![3, 4], "photos du bac seul effacées ; bac + personne et vrai véhicule gardés");
+        let nomme: Option<String> = sqlx::query_scalar("SELECT type FROM vehicule_vu WHERE passage_id=1").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(nomme.as_deref(), Some("ignorer"), "l'exemple nommé survit à sa photo");
+        let surveillees = cameras_surveillees(&state.pool).await;
+        assert_eq!(surveillees[0].zones.len(), 1, "la détection connaît l'endroit");
+        // Le même bac classé encore une fois : pas de deuxième endroit.
+        nommer_vehicule(State(state.clone()), Extension(session.clone()), Path((3, 0)), formulaire("ignorer")).await.unwrap();
+        let zones: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM camera_zone_ignoree").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(zones, 1);
+        let Html(html) = passages(State(state.clone()), Extension(session.clone()), Query(HashMap::new())).await.unwrap();
+        assert!(html.contains("Endroits ignorés") && html.contains("Ne plus ignorer"), "{html}");
+        // « Ne plus ignorer » : la détection y reprend des photos.
+        let id: i64 = sqlx::query_scalar("SELECT id FROM camera_zone_ignoree").fetch_one(&state.pool).await.unwrap();
+        oublier_zone(State(state.clone()), Extension(session.clone()), Path(id), Form([("csrf_token".to_string(), "test".to_string())].into_iter().collect())).await.unwrap();
+        assert!(cameras_surveillees(&state.pool).await[0].zones.is_empty());
+        let nomme: Option<String> = sqlx::query_scalar("SELECT type FROM vehicule_vu WHERE passage_id=1").fetch_one(&state.pool).await.unwrap();
+        assert_eq!(nomme, None);
+        // À l'installation de la mise à jour, un objet déjà classé « À
+        // ignorer » 3 fois au même endroit devient un endroit ignoré ; un
+        // classement isolé, non.
+        let ailleurs = r#"{"x":0.1,"y":0.1,"l":0.1,"h":0.1,"score":0.6,"genre":"vehicule","nom":"camion"}"#;
+        for (id, boite) in [(5, bac2), (6, bac), (7, ailleurs)] {
+            sqlx::query("INSERT INTO camera_passage(id, camera_id, quand, fichier, personnes, score, boites, genres) VALUES (?, 5, '2026-12-16 13:00:00', 'x.jpg', 0, 0.5, ?, 'vehicule')")
+                .bind(id)
+                .bind(format!("[{boite}]"))
+                .execute(&state.pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO vehicule_vu(passage_id, indice, camera_id, empreinte, type) VALUES (?, 0, 5, '[]', 'ignorer')").bind(id).execute(&state.pool).await.unwrap();
+        }
+        sqlx::raw_sql("DROP TABLE camera_zone_ignoree").execute(&state.pool).await.unwrap();
+        crate::db::zones_ignorees_camera(&state.pool).await.unwrap();
+        let zones: Vec<(i64, i64)> = sqlx::query_as("SELECT passage_id, indice FROM camera_zone_ignoree").fetch_all(&state.pool).await.unwrap();
+        assert_eq!(zones, vec![(3, 0)]);
+    }
+
+    #[test]
     fn un_vehicule_gare_ne_fait_pas_de_nouvelle_photo() {
         use crate::detection::{Boite, Genre};
         let camion = Boite { x: 0.5, y: 0.4, l: 0.3, h: 0.3, score: 0.9, genre: Genre::Vehicule, nom: "camion" };
@@ -1679,6 +2003,7 @@ mod tests {
             sms: false,
             genres: vec![],
             coupures: vec![],
+            zones: vec![],
         };
         demander_nettoyage(&state.pool, &camera).await.unwrap();
         demander_nettoyage(&state.pool, &camera).await.unwrap();

@@ -1,6 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.121.0** — inventaire tournant : un mois (réglable) entre deux comptages d'un même produit ou d'une même case.
+Version actuelle : **2.122.0** — caméras : un objet classé « À ignorer » (un bac pris pour une voiture) ne fait plus de photo.
+
+
+Version Rust 2.122.0 : migrations/0045_camera_zone_ignoree.sql (camera_zone_ignoree : camera_id, genre, boîte x/y/l/h, passage_id, indice). routes/cameras.rs : classer un véhicule « À ignorer » (nommer_vehicule) retient son endroit (ignorer_endroit, sans doublon) et efface les passages de la caméra où il n'y avait que des objets ignorés (effacer_passages_ignores, exemples nommés gardés) ; un autre type le retire. La boucle de détection retire les objets de même famille qui recouvrent un endroit ignoré à plus de 65 % (sans_zones_ignorees, Surveillee.zones) ; les personnes ne sont jamais concernées par un endroit de véhicule. Page Passages : liste « Endroits ignorés » et POST /equipements/cameras/zone/{id}/supprimer (« Ne plus ignorer », le véhicule redevient non nommé). db::zones_ignorees_camera : à la création de la table, reprend les objets déjà classés « À ignorer » au moins 3 fois au même endroit (reprendre_endroits_classes). Pourquoi pas un seuil ou une règle d'immobilité : rejoué sur les passages réels, le bac montait à 72 % et une règle « véhicule immobile » aurait aussi supprimé les retours d'une vraie voiture garée à sa place habituelle. Tests un_objet_classe_a_ignorer_ne_fait_plus_de_photo, classer_a_ignorer_efface_ses_photos_et_coupe_la_detection_a_cet_endroit.
 
 
 Version Rust 2.121.0 : délai entre deux comptages de l'inventaire tournant, paramètre inventaire_tournant_delai_jours (30 par défaut, 0–365), appliqué aux produits et aux cases (inventaire_tournant.rs, inventaire_cases.rs, parity.rs, parametres.html).

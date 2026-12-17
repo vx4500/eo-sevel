@@ -191,6 +191,7 @@ pub fn router(state: AppState) -> Router {
         .route("/equipements/cameras/passage/{id}/photo", get(cameras::photo_passage))
         .route("/equipements/cameras/passage/{id}/supprimer", post(cameras::supprimer_passage))
         .route("/equipements/cameras/passage/{id}/vehicule/{indice}", post(cameras::nommer_vehicule))
+        .route("/equipements/cameras/zone/{id}/supprimer", post(cameras::oublier_zone))
         .route(
             "/equipements/cameras/exemples",
             get(cameras::exemples)

@@ -450,6 +450,8 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     // Photos déposées à la main pour apprendre les véhicules (page Exemples) :
     // ni dans les passages, ni purgées.
     ensure_column(pool, "camera_passage", "importee", "INTEGER NOT NULL DEFAULT 0").await?;
+    // (2.122) Endroits « À ignorer » : plus de photo pour ce qui s'y trouve.
+    zones_ignorees_camera(pool).await?;
     // Machine à soupe Asserva suivie en écoute (voir /equipements/soupe).
     sqlx::raw_sql(include_str!("../migrations/0024_soupe.sql"))
         .execute(pool)
@@ -913,6 +915,23 @@ pub async fn colonnes_detection_camera(pool: &SqlitePool) -> Result<(), sqlx::Er
         )
         .execute(pool)
         .await?;
+    }
+    Ok(())
+}
+
+/// (2.122) Endroits où un véhicule a été classé « À ignorer » : la détection
+/// n'y prend plus de photo (voir routes::cameras::ignorer_endroit). À la
+/// création de la table, les objets déjà classés plusieurs fois « À ignorer »
+/// au même endroit deviennent des endroits ignorés.
+pub async fn zones_ignorees_camera(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='camera_zone_ignoree'")
+        .fetch_one(pool)
+        .await?;
+    sqlx::raw_sql(include_str!("../migrations/0045_camera_zone_ignoree.sql"))
+        .execute(pool)
+        .await?;
+    if existe == 0 {
+        crate::routes::cameras::reprendre_endroits_classes(pool).await?;
     }
     Ok(())
 }

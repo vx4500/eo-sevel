@@ -24,7 +24,11 @@
 
 {% if visites %}<section class="card cp-visites"><h2>🚚 Véhicules du jour</h2><ul>
 {% for v in visites %}<li><b>{{ v.debut }}{% if v.fin != v.debut %} → {{ v.fin }}{% endif %}</b> · {% if v.type_nom %}{{ v.type_nom }}{% if not v.confirmee %} <span class="muted">(reconnu)</span>{% endif %}{% else %}<span class="muted">véhicule pas encore reconnu</span>{% endif %} · {{ v.photos }} photo{% if v.photos > 1 %}s{% endif %}</li>{% endfor %}
-</ul><p class="muted">Nommez un véhicule sous sa photo (équarrissage, aliment, ramassage…) : il sert d’exemple et les suivants qui lui ressemblent sont reconnus d’eux-mêmes. Tout se fait sur ce serveur, aucune image ne sort de l’élevage. « À ignorer » pour un véhicule garé qu’on voit tout le temps.</p></section>{% endif %}
+</ul><p class="muted">Nommez un véhicule sous sa photo (équarrissage, aliment, ramassage…) : il sert d’exemple et les suivants qui lui ressemblent sont reconnus d’eux-mêmes. Tout se fait sur ce serveur, aucune image ne sort de l’élevage. « À ignorer » pour un objet pris pour un véhicule (un bac…) ou un véhicule toujours garé au même endroit : plus aucune photo n’est prise à cet endroit, et les photos où il était seul sont effacées.</p></section>{% endif %}
+
+{% if zones %}<section class="card cp-visites"><h2>🚫 Endroits ignorés</h2><ul>
+{% for z in zones %}<li><b>{{ z.camera or 'caméra supprimée' }}</b> · {{ z.quoi }} classé « À ignorer »{% if z.depuis %} ({{ z.depuis }}){% endif %}{% if session.peut_modifier %} <form method="post" action="/equipements/cameras/zone/{{ z.id }}/supprimer" class="no-print" style="display:inline"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">Ne plus ignorer</button></form>{% endif %}</li>{% endfor %}
+</ul><p class="muted">Aucune photo n’est prise pour ce qui est vu à l’un de ces endroits. Une personne est toujours photographiée, et un vrai véhicule qui passe devant aussi.</p></section>{% endif %}
 
 {% if photos %}<div class="cp-grille">
 {% for p in photos %}<figure class="card cp-passage" id="passage-{{ p.id }}">
