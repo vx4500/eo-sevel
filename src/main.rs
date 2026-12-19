@@ -253,6 +253,11 @@ async fn entetes_securite(request: axum::extract::Request, next: middleware::Nex
     entetes.entry("x-frame-options").or_insert(HeaderValue::from_static("SAMEORIGIN"));
     entetes.entry("x-content-type-options").or_insert(HeaderValue::from_static("nosniff"));
     entetes.entry("referrer-policy").or_insert(HeaderValue::from_static("same-origin"));
+    entetes.entry("strict-transport-security").or_insert(HeaderValue::from_static("max-age=31536000"));
+    // Mode rapport seul : rien n'est bloqué, les violations sont seulement signalées au navigateur.
+    entetes.entry("content-security-policy-report-only").or_insert(HeaderValue::from_static(
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'",
+    ));
     response
 }
 

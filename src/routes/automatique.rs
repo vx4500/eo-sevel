@@ -249,7 +249,7 @@ async fn commander(pool: &SqlitePool, point_id: i64, valeur: f64) -> Result<Stri
     .bind(valeur)
     .bind(&compte_rendu)
     .execute(pool)
-    .await;
+    .await.inspect_err(|e| tracing::warn!(erreur = %e, "écriture du journal impossible"));
     Ok(format!("{nom} → {} : {compte_rendu}", texte_valeur(valeur)))
 }
 
@@ -278,7 +278,7 @@ async fn journaliser(
     .bind(detail)
     .bind(essai as i64)
     .execute(pool)
-    .await;
+    .await.inspect_err(|e| tracing::warn!(erreur = %e, "écriture du journal impossible"));
 }
 
 async fn executer(pool: &SqlitePool, id: i64, nom: &str, essai: bool, moment: &str, contexte: &str) {

@@ -531,7 +531,7 @@ async fn terminer_forcages(pool: &SqlitePool, client: &reqwest::Client, acces: &
             .bind(&nom)
             .bind(&detail)
             .execute(pool)
-            .await;
+            .await.inspect_err(|e| tracing::warn!(erreur = %e, "écriture du journal impossible"));
     }
     Ok(())
 }

@@ -174,6 +174,7 @@ pub fn router(state: AppState) -> Router {
         .route("/assistant", get(assistant::page).post(assistant::demander))
         .route("/equipements/assistant/connecteur", post(assistant::nouveau_jeton))
         .route("/mcp/{jeton}", get(mcp::get_refuse).post(mcp::point_entree))
+        .route("/mcp", post(mcp::point_entree_entete))
         .route("/equipements/cameras", get(cameras::page).post(cameras::enregistrer))
         .route("/equipements/soupe", get(soupe::page))
         .route("/equipements/soupe/pilotage", get(soupe_pilotage::page))

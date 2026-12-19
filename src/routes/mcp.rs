@@ -13,6 +13,7 @@
 use super::*;
 use crate::assistant;
 use axum::Json;
+use axum::http::HeaderMap;
 use chrono::Datelike;
 
 const PROTOCOLES: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -197,7 +198,7 @@ fn arg<'a>(a: &'a Value, k: &str) -> &'a str {
 async fn journaliser(pool: &SqlitePool, action: &str, objet: &str, detail: &str) {
     let _ = sqlx::query("INSERT INTO journal(horodatage,utilisateur,action,objet,detail,chemin) VALUES(CURRENT_TIMESTAMP,?,?,?,?,'/mcp')")
         .bind(AUTEUR).bind(action).bind(objet).bind(detail)
-        .execute(pool).await;
+        .execute(pool).await.inspect_err(|e| tracing::warn!(erreur = %e, "écriture du journal impossible"));
 }
 
 /// Truie présente désignée par son numéro (ou un bout), son RFID ou le n°
@@ -1072,6 +1073,22 @@ async fn jeton_ok(pool: &SqlitePool, jeton: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Même point d'entrée, avec le jeton dans l'en-tête `Authorization: Bearer …`
+/// (il n'apparaît alors ni dans l'adresse ni dans les journaux d'accès).
+pub(super) async fn point_entree_entete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<Value>,
+) -> Response {
+    let jeton = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_string();
+    point_entree(State(state), Path(jeton), Json(req)).await
 }
 
 pub(super) async fn point_entree(

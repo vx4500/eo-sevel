@@ -304,6 +304,7 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
         || path == "/api/soupe/trames"
         || path == "/api/soupe/script"
         // Connecteur Claude : authentifié par le jeton contenu dans l'adresse.
+        || path == "/mcp"
         || path.starts_with("/mcp/");
     // Formule en ligne : pas de machine à soupe à écouter.
     if path.starts_with("/api/soupe/") && crate::offre::refuse(&path) {

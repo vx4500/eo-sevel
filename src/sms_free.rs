@@ -82,7 +82,7 @@ pub async fn envoyer(pool: &SqlitePool, message: &str, origine: &str) -> Result<
         .bind(&message)
         .bind(&statut)
         .execute(pool)
-        .await;
+        .await.inspect_err(|e| tracing::warn!(erreur = %e, "écriture du journal impossible"));
     if let Err(e) = &resultat {
         tracing::warn!(erreur=%e, "SMS Free non envoyé");
     }

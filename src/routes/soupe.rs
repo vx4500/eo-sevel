@@ -148,7 +148,10 @@ pub(super) async fn script(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let recu = query.get("jeton").map(String::as_str);
+    // Le jeton se transmet de préférence dans l'en-tête `x-jeton` (il n'apparaît pas
+    // dans les journaux d'adresses) ; l'adresse `?jeton=` reste acceptée pour les anciens réglages.
+    let recu_entete = headers.get("x-jeton").and_then(|v| v.to_str().ok());
+    let recu = recu_entete.or_else(|| query.get("jeton").map(String::as_str));
     if !jeton_valide(&state.pool, recu).await {
         return (StatusCode::FORBIDDEN, "jeton invalide").into_response();
     }
