@@ -1,7 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.123.0** — fiche bande : bloc « Pertes » (maternité, post-sevrage, engraissement, truies mortes).
+Version actuelle : **2.124.0** — sécurité : jetons acceptés dans les en-têtes, erreurs du journal signalées, en-têtes HSTS et CSP (rapport seul).
 
+
+Version Rust 2.124.0 : jetons dans l’en-tête (x-jeton pour la soupe, Authorization: Bearer pour le MCP) ; erreurs du journal signalées au lieu d’être ignorées ; en-têtes HSTS et Content-Security-Policy-Report-Only (main.rs).
 
 Version Rust 2.123.0 : routes/pertes_bande.rs (pertes_de_la_bande), bloc « Pertes » de templates/bande.html (id=pertes). Sources : perteporcelet (bande_id), sortienourrice type perte (portée source de la bande), declarationmort (bande_code ; stade libre lu par stade_depuis_libelle, sinon case, sinon avant le 1er sevrage = maternité ; une déclaration sans stade ou de maternité doublant une perteporcelet même jour et même motif est écartée), porccharcutier (date_mort, stade tiré de structure), mouvementstock codes IFIP 39 (PS) et 49 (engr). Par jour et par stade, seule la source qui compte le plus est gardée (retenir_sans_doublon : le fichier des porcs et le stock importés décrivent les mêmes morts). Maternité : toutes portées sevrées → total = max(détail, bilan portee_effectif nés vifs + adoptés − retirés − sevrés), écart montré « sans détail ». Taux : maternité / nés vifs, PS / sevrés, engraissement / (sevrés − morts PS), truies mortes (statut morte ou motif mort/euthan/accident, dernier événement avant la sortie dans la bande) / truies ayant un événement dans la bande. Vérifié sur copie de la base : B1.05 = 99 (63 détaillés + 36) · 23 · 5 · 1 truie. Tests routes::pertes_bande::tests (3).
 
