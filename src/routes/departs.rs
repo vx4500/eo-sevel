@@ -111,25 +111,44 @@ pub(super) async fn departs_passes(pool: &SqlitePool) -> AppResult<Vec<Value>> {
     Ok(liste.into_iter().take(20).map(|(_, _, v)| v).collect())
 }
 
-/// Salles où il y a des porcs, avec leurs cases et effectifs.
-async fn salles_avec_porcs(pool: &SqlitePool) -> AppResult<Vec<(i64, String, Vec<(i64, i64)>)>> {
+/// Une ligne par case et par bande présentes : ce que le départ peut prélever.
+struct LigneDepart {
+    salle_id: i64,
+    salle: String,
+    case_id: i64,
+    case_nom: String,
+    bande_id: i64,
+    code: String,
+    reste: i64,
+}
+
+/// Lignes case × bande où il y a des porcs aujourd'hui.
+async fn lignes_par_bande(pool: &SqlitePool) -> AppResult<Vec<LigneDepart>> {
+    let aujourdhui = Local::now().format("%Y-%m-%d").to_string();
     let salles: Vec<(i64, String)> =
         sqlx::query_as("SELECT id, nom FROM salle ORDER BY ordre, nom").fetch_all(pool).await?;
     let mut sortie = Vec::new();
-    for (id, nom) in salles {
-        let cases: Vec<i64> = sqlx::query_scalar("SELECT id FROM casesalle WHERE salle_id=? ORDER BY id")
-            .bind(id)
-            .fetch_all(pool)
-            .await?;
-        let mut avec = Vec::new();
-        for c in cases {
-            let n = case_pig_count(pool, c).await?;
-            if n > 0 {
-                avec.push((c, n));
+    for (salle_id, salle) in salles {
+        let cases: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, nom FROM casesalle WHERE salle_id=? ORDER BY id")
+                .bind(salle_id)
+                .fetch_all(pool)
+                .await?;
+        for (case_id, case_nom) in cases {
+            if case_pig_count(pool, case_id).await? <= 0 {
+                continue;
             }
-        }
-        if !avec.is_empty() {
-            sortie.push((id, nom, avec));
+            for (bande_id, code, reste) in super::bandes_de_la_case(pool, case_id, &aujourdhui).await? {
+                sortie.push(LigneDepart {
+                    salle_id,
+                    salle: salle.clone(),
+                    case_id,
+                    case_nom: case_nom.clone(),
+                    bande_id,
+                    code,
+                    reste,
+                });
+            }
         }
     }
     Ok(sortie)
@@ -140,16 +159,16 @@ pub(super) async fn page(
     Extension(session): Extension<SessionData>,
 ) -> AppResult<Html<String>> {
     let departs = a_venir(&state.pool).await?;
-    let salles: Vec<Value> = salles_avec_porcs(&state.pool)
+    let lignes: Vec<Value> = lignes_par_bande(&state.pool)
         .await?
         .into_iter()
-        .map(|(id, nom, cases)| json!({"id": id, "nom": nom, "porcs": cases.iter().map(|c| c.1).sum::<i64>()}))
+        .map(|l| json!({"champ": format!("ligne_{}_{}", l.case_id, l.bande_id), "salle": l.salle, "case": l.case_nom, "bande": l.code, "reste": l.reste}))
         .collect();
     let faits = departs_passes(&state.pool).await?;
     let mut ctx = context(&session);
     ctx.insert("quai".into(), Value::Array(quai_en_attente(&state.pool).await?));
     ctx.insert("departs".into(), Value::Array(departs));
-    ctx.insert("salles".into(), Value::Array(salles));
+    ctx.insert("lignes".into(), Value::Array(lignes));
     ctx.insert("faits".into(), Value::Array(faits));
     render(&state, "departs.html", Value::Object(ctx))
 }
@@ -227,9 +246,8 @@ pub(super) async fn supprimer(
     Ok(Redirect::to("/departs").into_response())
 }
 
-/// Confirmation : `salle_<id>` = porcs prélevés dans la salle. Ils sont
-/// retirés case par case (la plus pleine d'abord), chaque sortie gardant la
-/// bande de la case.
+/// Confirmation : `ligne_<case>_<bande>` = porcs prélevés dans cette case pour
+/// cette bande. Chaque sortie garde la salle, la case et la bande choisies.
 pub(super) async fn confirmer(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
@@ -244,44 +262,38 @@ pub(super) async fn confirmer(
         .await?
         .ok_or(AppError::NotFound)?;
     let date = dh.get(..10).unwrap_or(&dh).to_string();
-    let mut sorties = Vec::new();
+    let mut sorties: Vec<(i64, i64, i64, i64)> = Vec::new();
     let mut total = 0;
-    for (salle_id, nom, mut cases) in salles_avec_porcs(&state.pool).await? {
-        let demande = form_i64(&form, &format!("salle_{salle_id}")).unwrap_or(0);
+    let mut par_case: HashMap<i64, i64> = HashMap::new();
+    for ligne in lignes_par_bande(&state.pool).await? {
+        let demande = form_i64(&form, &format!("ligne_{}_{}", ligne.case_id, ligne.bande_id)).unwrap_or(0);
         if demande <= 0 {
             continue;
         }
-        let present: i64 = cases.iter().map(|c| c.1).sum();
-        if demande > present {
-            return Err(AppError::Invalid(format!("{nom} : {demande} porcs demandés, {present} présents")));
+        if demande > ligne.reste {
+            return Err(AppError::Invalid(format!(
+                "{} · {} · {} : {demande} porcs demandés, {} présents",
+                ligne.salle, ligne.case_nom, ligne.code, ligne.reste
+            )));
         }
-        cases.sort_by(|a, b| b.1.cmp(&a.1));
-        let mut reste = demande;
-        for (case_id, n) in cases {
-            if reste == 0 {
-                break;
-            }
-            let pris = reste.min(n);
-            reste -= pris;
-            sorties.push((salle_id, case_id, pris));
-        }
+        *par_case.entry(ligne.case_id).or_insert(0) += demande;
         total += demande;
+        sorties.push((ligne.salle_id, ligne.case_id, ligne.bande_id, demande));
     }
     if total == 0 {
-        return Err(AppError::Invalid("Indiquez combien de porcs sont partis de chaque salle".into()));
+        return Err(AppError::Invalid("Indiquez combien de porcs sont partis de chaque case et de chaque bande".into()));
+    }
+    for (case_id, demande) in &par_case {
+        let present = case_pig_count(&state.pool, *case_id).await?;
+        if *demande > present {
+            return Err(AppError::Invalid(format!("Case : {demande} porcs demandés au total, {present} présents")));
+        }
     }
     let note = format!("Départ du {}", lisible(&dh));
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    for (salle_id, case_id, nombre) in sorties {
-        let bande: Option<i64> = sqlx::query_scalar(
-            "SELECT bande_id FROM transfert WHERE case_dest_id=? AND bande_id IS NOT NULL ORDER BY date DESC,id DESC LIMIT 1",
-        )
-        .bind(case_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .flatten();
+    for (salle_id, case_id, bande_id, nombre) in sorties {
         sqlx::query("INSERT INTO transfert(date,espece,bande_id,salle_source_id,case_source_id,nombre,note) VALUES(?,'porc',?,?,?,?,?)")
-            .bind(&date).bind(bande).bind(salle_id).bind(case_id).bind(nombre).bind(&note)
+            .bind(&date).bind(bande_id).bind(salle_id).bind(case_id).bind(nombre).bind(&note)
             .execute(&mut *tx)
             .await?;
     }

@@ -1,8 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.124.1** — navigation : doublon Assistant retiré, libellés Contact et Économie, annonce des sous-menus.
+Version actuelle : **2.124.2** — départs prévus : saisie des porcs par case et par bande.
 
 
+Version Rust 2.124.2 : départs prévus — le formulaire demande les porcs par case et par bande, et la sortie enregistre ces lignes.
 Version Rust 2.124.1 : navigation — doublon Assistant retiré, libellés « Contact et diagnostic » et « Économie », aria-haspopup sur les rubriques ; test de navigation mis à jour.
 Version Rust 2.124.0 : jetons dans l’en-tête (x-jeton pour la soupe, Authorization: Bearer pour le MCP) ; erreurs du journal signalées au lieu d’être ignorées ; en-têtes HSTS et Content-Security-Policy-Report-Only (main.rs).
 

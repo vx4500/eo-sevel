@@ -24,13 +24,13 @@
 <section class="card"{% if d.a_confirmer %} style="border-left:4px solid #b8692b"{% endif %}>
   <h2>{{ d.quand }} — {{ d.nombre }} porcs{% if d.note %} <small class="muted">· {{ d.note }}</small>{% endif %}</h2>
   {% if d.a_confirmer %}
-  <p><b>Le départ est passé : combien de porcs sont partis de chaque salle ?</b></p>
+  <p><b>Le départ est passé : combien de porcs sont partis de chaque case et de chaque bande ?</b></p>
   <form method="post" action="/departs/{{ d.id }}/confirmer">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px">
-    {% for s in salles %}
-      <label>{{ s.nom }} <small class="muted">({{ s.porcs }} présents)</small>
-        <input type="number" name="salle_{{ s.id }}" min="0" max="{{ s.porcs }}" placeholder="0" data-depart="{{ d.id }}"></label>
+    {% for l in lignes %}
+      <label>{{ l.salle }} · {{ l.case }} · {{ l.bande }} <small class="muted">({{ l.reste }} présents)</small>
+        <input type="number" name="{{ l.champ }}" min="0" max="{{ l.reste }}" placeholder="0" data-depart="{{ d.id }}"></label>
     {% endfor %}
     </div>
     <p>Total saisi : <b id="total-{{ d.id }}">0</b> / {{ d.nombre }} annoncés</p>
