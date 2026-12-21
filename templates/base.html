@@ -199,7 +199,7 @@
   <a class="site-brand" href="/" aria-label="{{ entete_nom or 'EO_Sevel' }} — Accueil"><img src="/static/favicon.png?v={{ app_version }}" alt=""><span>{{ entete_nom or 'EO_Sevel' }}</span></a>
 
   {% if 'quotidien' in session.pages or 'planning' in session.pages or 'entretien' in session.pages %}
-  <div class="rust-menu" data-rubrique="Aujourd’hui"><button type="button" aria-expanded="false">Aujourd’hui <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub">
+  <div class="rust-menu" data-rubrique="Aujourd’hui"><button type="button" aria-haspopup="true" aria-expanded="false">Aujourd’hui <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub">
     <div class="rust-sub-groupe"><h3>Le travail du jour</h3>
       {% if 'quotidien' in session.pages %}<a href="/quotidien"><b>Quotidien</b><small>Saisies du jour, notes, mortalités</small></a>{% endif %}
       {% if 'planning' in session.pages %}<a href="/conduite"><b>Calendrier de conduite</b><small>Les bandes semaine par semaine, pics et listes de travail</small></a>{% endif %}
@@ -209,7 +209,7 @@
   </div></div>{% endif %}
 
   {% if 'bandes' in session.pages or 'truies' in session.pages or 'cochettes' in session.pages or 'reformes' in session.pages or 'structure' in session.pages or 'transferts' in session.pages or 'reception' in session.pages or 'genetique' in session.pages or 'archives' in session.pages %}
-  <div class="rust-menu" data-rubrique="Mes animaux"><button type="button" aria-expanded="false">Mes animaux <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
+  <div class="rust-menu" data-rubrique="Mes animaux"><button type="button" aria-haspopup="true" aria-expanded="false">Mes animaux <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
     {% if session.a_truies %}<div class="rust-sub-groupe"><h3>Reproduction</h3>
       {% if 'bandes' in session.pages %}<a href="/bandes"><b>Bandes</b><small>Cycles en cours et archivés</small></a>
       <a href="/maternite"><b>Maternité / Mise-bas</b><small>Portées, adoptions, sevrage</small></a>{% endif %}
@@ -237,7 +237,7 @@
   <div class="rust-menu rust-menu-direct" data-rubrique="Plan"><a href="/ambiance/plan"><b>Plan</b></a></div>{% endif %}
 
   {% if 'economique' in session.pages or 'stock' in session.pages or 'energie' in session.pages or 'sanitaire' in session.pages or 'documents' in session.pages or 'imports' in session.pages or 'structure' in session.pages or 'productivite' in session.pages or 'ifip' in session.pages or 'charcutiers' in session.pages or 'engraissement' in session.pages %}
-  <div class="rust-menu" data-rubrique="Ma gestion"><button type="button" aria-expanded="false">Ma gestion <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
+  <div class="rust-menu" data-rubrique="Ma gestion"><button type="button" aria-haspopup="true" aria-expanded="false">Ma gestion <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
     {% if (session.a_truies and 'productivite' in session.pages) or 'economique' in session.pages or 'ifip' in session.pages %}<div class="rust-sub-groupe"><h3>Résultats</h3>
       {% if session.a_truies and 'productivite' in session.pages %}<a href="/gttt"><b>GTTT</b><small>Résultats de reproduction : portées, sevrés</small></a>
       <a href="/productivite"><b>Productivité</b><small>Porcs produits par truie et par an</small></a>
@@ -270,7 +270,7 @@
 
 
   {% if session.module_vente_directe %}{% if 'vente' in session.pages %}
-  <div class="rust-menu" data-rubrique="Vente directe"><button type="button" aria-expanded="false">Vente directe <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
+  <div class="rust-menu" data-rubrique="Vente directe"><button type="button" aria-haspopup="true" aria-expanded="false">Vente directe <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
     <div class="rust-sub-groupe"><h3>Vente à la ferme</h3>
       <a href="/vente-directe"><b>Vente directe</b><small>Produits, clients, sessions</small></a>
       <a href="/vente-directe/commandes"><b>Commandes clients</b><small>À préparer et à livrer</small></a>
@@ -285,7 +285,7 @@
   <a class="weekly-report-button eo-imprimer-page" href="/imprimer" title="Imprimer : choisir une bande ou des truies et les colonnes" aria-label="Imprimer"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg></a>
   <button type="button" id="farm-alert-button" class="farm-alert-button" aria-label="Alertes de l’élevage" aria-controls="farm-alert-panel" aria-expanded="false"><span aria-hidden="true">!</span><b id="farm-alert-count">…</b></button>
 
-  <div class="rust-menu rust-menu-fin" data-rubrique="Mon compte" data-onglets="groupe"><button type="button" aria-expanded="false">{{ session.nom }} <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
+  <div class="rust-menu rust-menu-fin" data-rubrique="Mon compte" data-onglets="groupe"><button type="button" aria-haspopup="true" aria-expanded="false">{{ session.nom }} <span class="chevron" aria-hidden="true">▾</span></button><div class="rust-sub large">
     {% if 'structure' in session.pages or 'ambiance' in session.pages %}<div class="rust-sub-groupe menu-tel"><h3>{% if formule_en_ligne() %}Salles{% else %}Salles et ambiance{% endif %}</h3>
       {% if 'structure' in session.pages %}<a href="/salles"><b>Mes salles</b><small>{% if formule_en_ligne() %}Bande, animaux, cases{% else %}Bande, animaux, température, éclairage{% endif %}</small></a>{% endif %}
       {% if 'ambiance' in session.pages %}<a href="/ambiance"><b>Températures et ventilation</b><small>Ambiance de toutes les salles</small></a>
@@ -300,7 +300,7 @@
     <div class="rust-sub-groupe"><h3>Aide</h3>
       <a href="/correctifs"><b>Nouveautés</b><small>Ce qui a changé, version par version</small></a>
       <a href="/apropos"><b>À propos</b><small>Le logiciel et ses limites</small></a>
-      <a href="/contact"><b>Diagnostic et contact</b><small>État du serveur, signaler un problème</small></a>
+      <a href="/contact"><b>Contact et diagnostic</b><small>État du serveur, signaler un problème</small></a>
       {% if session.role != 'salarie' %}<a href="/etat-donnees"><b>État des données</b><small>Incohérences à corriger</small></a>{% endif %}
       {% if formule_en_ligne() and session.est_admin %}<a href="/assistant"><b>Assistant</b><small>Questions en langage courant</small></a>{% endif %}
     </div>
@@ -323,7 +323,7 @@
       {% if equip_actif('kren') %}<a href="/equipements/kren"><b>EO_Kren</b><small>Distribution automatisée d’aliment</small></a>{% endif %}
       {% if equip_actif('sms') %}<a href="/equipements/sms"><b>Free SMS</b><small>Alertes par SMS, retour de courant</small></a>{% endif %}
       {% if equip_actif('proxmox') %}<a href="/equipements/proxmox"><b>Serveur Proxmox</b><small>Serveur, machines, sauvegardes</small></a>{% endif %}
-      {% if equip_actif('assistant') %}<a href="/assistant"><b>Assistant</b><small>Questions en langage courant</small></a>{% endif %}
+      {% if equip_actif('assistant') and not (formule_en_ligne() and session.est_admin) %}<a href="/assistant"><b>Assistant</b><small>Questions en langage courant</small></a>{% endif %}
       {% if equip_actif('cameras') %}<a href="/equipements/cameras"><b>Caméras</b><small>Image des caméras dans les salles</small></a>{% endif %}
       {% if equip_actif('soupe') %}<a href="/equipements/soupe"><b>Machine à soupe</b><small>Exa-Feeder : phases, repas, alertes</small></a>{% endif %}
       {% if session.est_admin and equip_actif('acces') %}<a href="/equipements/acces-distance"><b>Accès à distance</b><small>Tunnel Cloudflare</small></a>{% endif %}
@@ -352,10 +352,10 @@
   {% if 'economique' in session.pages %}<a href="/gte" data-pouce="/gte"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.4V4.6M4 19.4h15.6"/><path d="m7.4 15.4 3.4-4.2 3 2.4 4.2-5.6"/></svg>Résultats</a>
   {% elif 'productivite' in session.pages %}<a href="/gttt" data-pouce="/gte"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.4V4.6M4 19.4h15.6"/><path d="m7.4 15.4 3.4-4.2 3 2.4 4.2-5.6"/></svg>Résultats</a>
   {% elif 'charcutiers' in session.pages %}<a href="/abattoir" data-pouce="/gte"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.4V4.6M4 19.4h15.6"/><path d="m7.4 15.4 3.4-4.2 3 2.4 4.2-5.6"/></svg>Résultats</a>{% endif %}
-  {% if 'economique' in session.pages %}<a href="/economique" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Gestion</a>
-  {% elif 'stock' in session.pages %}<a href="/stock" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Gestion</a>
-  {% elif 'sanitaire' in session.pages %}<a href="/soins" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Gestion</a>
-  {% elif 'documents' in session.pages %}<a href="/documents-obligatoires" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Gestion</a>{% endif %}
+  {% if 'economique' in session.pages %}<a href="/economique" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Économie</a>
+  {% elif 'stock' in session.pages %}<a href="/stock" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Économie</a>
+  {% elif 'sanitaire' in session.pages %}<a href="/soins" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Économie</a>
+  {% elif 'documents' in session.pages %}<a href="/documents-obligatoires" data-pouce="/economique"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 6.6c0-.9.7-1.6 1.6-1.6h3.4l1.8 2.2h8.4c.9 0 1.6.7 1.6 1.6v8.6c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6V6.6Z"/></svg>Économie</a>{% endif %}
 </nav>{% endif %}
 {% if session and session.peut_modifier %}
 <div id="eo-attente" class="eo-attente" hidden role="status"><button type="button" class="eo-attente-voir"><span class="eo-attente-texte"></span></button><button type="button" class="eo-attente-envoyer" title="Réessayer l’envoi">Envoyer</button></div>

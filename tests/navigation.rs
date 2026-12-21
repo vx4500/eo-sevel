@@ -167,7 +167,7 @@ fn les_menus_souvrent_au_clic_et_pas_au_survol() {
         "la navigation ne doit plus dépendre du survol"
     );
     assert!(BASE.contains("aria-expanded=true]+.rust-sub"));
-    assert!(BASE.contains("<button type=\"button\" aria-expanded=\"false\">Aujourd’hui"));
+    assert!(BASE.contains("<button type=\"button\" aria-haspopup=\"true\" aria-expanded=\"false\">Aujourd’hui"));
     assert!(BASE.contains("if(event.key === 'Escape')"));
 }
 
