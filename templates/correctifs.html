@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Correctifs et versions</h1>
+<section class="card"><h2>2.124.3 — Bandes et porcs par site</h2><ul><li>La page Bandes affiche le nombre de porcelets présents sous les mères.</li><li>Une bande présente sur deux sites indique les porcs sur chacun (ex. « Basse Chevrie : 43 porcs · La Berru : 261 porcs »), dans la page Bandes et le choix des bandes d’une facture.</li><li>Le planning des départs retire les départs confirmés qui ne sont pas encore couverts par un bon d’apport.</li></ul></section>
 <section class="card"><h2>2.124.2 — Départs prévus</h2><ul><li>Le départ demande les porcs case par case et bande par bande, au lieu de salle par salle.</li><li>La sortie enregistre la bande et la case indiquées, plus de bande devinée.</li></ul></section>
 <section class="card"><h2>2.124.1 — Menus</h2><ul><li>Le lien Assistant n’apparaît plus deux fois dans le menu.</li><li>Libellés « Contact et diagnostic » et « Économie » (barre du bas sur téléphone), alignés.</li><li>Les rubriques du menu annoncent aux lecteurs d’écran qu’elles ouvrent un sous-menu.</li></ul></section>
 <section class="card"><h2>2.124.0 — Sécurité</h2><ul><li>Le jeton de la machine à soupe et celui du connecteur Claude peuvent être envoyés dans un en-tête, plutôt que dans l’adresse.</li><li>Une écriture du journal qui échoue est signalée dans les journaux du serveur au lieu d’être ignorée.</li><li>Des en-têtes de sécurité (HSTS, politique de contenu en mode rapport seul) sont ajoutés.</li></ul></section>

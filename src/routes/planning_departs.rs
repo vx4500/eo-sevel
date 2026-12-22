@@ -190,11 +190,24 @@ pub(super) async fn calculer(pool: &SqlitePool, aujourdhui: chrono::NaiveDate) -
     let mut bandes = Vec::new();
     for (id, code, date_mb, engraisseur) in lignes {
         let Some(naissance) = parse_stored_date(&date_mb) else { continue };
-        let presents = band_stock_balance(pool, id, &code).await?.map_or(0, |(_, n)| n);
+        let bilan = band_stock_balance(pool, id, &code).await?.map_or(0, |(_, n)| n);
+        let vendus: i64 = ventes.iter().filter(|v| v.0 == code).map(|v| v.2).sum();
+        // Départs confirmés (« Départ du … ») depuis le stock : ils ont quitté la salle
+        // mais leur bon d'apport n'est pas encore là. Un bon déjà saisi les couvre :
+        // on ne retire que ce qui dépasse les ventes, pour ne pas compter deux fois.
+        let partis: i64 = sqlx::query_scalar(
+            "SELECT CAST(COALESCE(SUM(t.nombre),0) AS INTEGER) FROM transfert t WHERE t.bande_id=? AND t.espece='porc' \
+             AND t.case_source_id IS NOT NULL AND t.case_dest_id IS NULL AND t.note LIKE 'Départ du%' \
+             AND t.date > COALESCE((SELECT MAX(date) FROM mouvementstock WHERE est_stock=1 AND bande_code=?),'0000-00-00')",
+        )
+        .bind(id)
+        .bind(&code)
+        .fetch_one(pool)
+        .await?;
+        let presents = (bilan - (partis - vendus).max(0)).max(0);
         if presents <= 0 {
             continue;
         }
-        let vendus: i64 = ventes.iter().filter(|v| v.0 == code).map(|v| v.2).sum();
         let dernier = ventes.iter().filter(|v| v.0 == code).max_by(|a, b| a.1.total_cmp(&b.1)).map(|v| (v.1, v.3));
         let age0 = (aujourdhui - naissance).num_days() as f64;
         let (moyenne, ec) = match dernier {

@@ -3314,6 +3314,11 @@ async fn bandes(
     let mut views = Vec::new();
     let mut sevrees: Vec<bool> = Vec::new();
     let mut echos: Vec<EchosBande> = Vec::new();
+    let mut porcelets_presents: Vec<i64> = Vec::new();
+    let mut sites_effectifs: Vec<String> = Vec::new();
+    let porcs_sites = crate::affectation::porcs_par_site(&state.pool, &chrono::Local::now().format("%Y-%m-%d").to_string())
+        .await
+        .map_err(AppError::Internal)?;
     for band in bands {
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM truie WHERE bande_code=? AND reformee=0")
@@ -3333,6 +3338,15 @@ async fn bandes(
         .fetch_one(&state.pool)
         .await?;
         sevrees.push(sevrages > 0 && ouvertes == 0);
+        // Porcelets encore présents sous les mères : portées ouvertes de la bande.
+        let porcelets: i64 = sqlx::query_scalar(
+            "SELECT CAST(COALESCE(SUM(p.presents),0) AS INTEGER) FROM portee_effectif p WHERE p.bande_id=? AND p.cloturee=0 AND date(p.date)<=date('now','localtime')",
+        )
+        .bind(band.id)
+        .fetch_one(&state.pool)
+        .await?;
+        porcelets_presents.push(porcelets);
+        sites_effectifs.push(porcs_sites.get(&band.id).cloned().unwrap_or_default());
         echos.push(echos_de_la_bande(&state.pool, band.id, &band.code).await?);
         views.push(band_view(
             &band,
@@ -3345,9 +3359,10 @@ async fn bandes(
     }
     let mut vues = serde_json::to_value(views).unwrap_or_default();
     if let Some(liste) = vues.as_array_mut() {
-        for ((vue, sevree), echo) in liste.iter_mut().zip(&sevrees).zip(&echos) {
+        for (((vue, sevree), echo), porc) in liste.iter_mut().zip(&sevrees).zip(&echos).zip(&porcelets_presents) {
             if let Some(objet) = vue.as_object_mut() {
                 objet.insert("sevree".into(), json!(sevree));
+                objet.insert("porcelets_presents".into(), json!(porc));
                 // En gestation, dès qu'une écho est saisie, seules les truies
                 // déclarées pleines comptent comme truies de la bande.
                 if objet.get("stade").and_then(Value::as_str) == Some("Gestation") && echo.pleines + echo.vides + echo.a_revoir > 0 {
@@ -3356,6 +3371,13 @@ async fn bandes(
                     objet.insert("truies_a_revoir".into(), json!(echo.a_revoir));
                     objet.insert("truies_sans_echo".into(), json!(echo.sans_echo));
                 }
+            }
+        }
+    }
+    if let Some(liste) = vues.as_array_mut() {
+        for (vue, texte) in liste.iter_mut().zip(&sites_effectifs) {
+            if let Some(objet) = vue.as_object_mut() {
+                objet.insert("sites_effectifs".into(), json!(texte));
             }
         }
     }
@@ -10514,6 +10536,16 @@ async fn economique(
     ctx.insert("cahiers".into(), Value::Array(cahiers));
     ctx.insert("cahiers_reels".into(), Value::Array(cahiers_reels));
     ctx.insert("totaux".into(),json!({"ventes":ventes_total,"aliment":aliment,"veto":veto,"semence":semence,"genetique":genetique,"marge":ventes_total-aliment-veto-semence-genetique,"porcs":total_pigs,"prix_ht_kg":if total_weight>0.0{Some(ventes_total/total_weight)}else{None}}));
+    let porcs_sites = crate::affectation::porcs_par_site(&state.pool, &chrono::Local::now().format("%Y-%m-%d").to_string())
+        .await
+        .map_err(AppError::Internal)?;
+    let mut bands = bands;
+    for band in bands.iter_mut() {
+        let id = band.get("id").and_then(Value::as_i64).unwrap_or_default();
+        if let Some(objet) = band.as_object_mut() {
+            objet.insert("sites_effectifs".into(), json!(porcs_sites.get(&id).cloned().unwrap_or_default()));
+        }
+    }
     ctx.insert("bandes".into(), Value::Array(bands));
     let mut totaux = serde_json::Map::new();
     for cle in ["porcs", "poids", "recettes", "plus_values", "retenues", "aliment", "veto", "semence", "genetique", "marge"] {

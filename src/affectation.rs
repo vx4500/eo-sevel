@@ -21,6 +21,41 @@ SELECT DISTINCT bande_id FROM presents WHERE json_array_length(?)=0 OR site_id I
 
 /// Animaux de chaque bande présents ce jour-là sur les sites donnés (tous si
 /// aucun), d'après les entrées/sorties ; `espece` restreint aux truies ou aux porcs.
+/// Porcs de chaque bande, site par site, à la date donnée. Une bande peut être
+/// à cheval sur deux sites : le champ « site » de la bande n'en donne qu'un.
+/// Retourne, par id de bande, un texte prêt à afficher :
+/// « Basse Chevrie : 43 porcs · La Berru : 261 porcs ».
+pub async fn porcs_par_site(
+    pool: &SqlitePool,
+    date: &str,
+) -> anyhow::Result<std::collections::HashMap<i64, String>> {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+    let lignes: Vec<(i64, String, i64)> = sqlx::query_as(
+        r#"WITH mouvements AS (
+SELECT t.bande_id,t.nombre AS n,sd.site_id,sd.id AS lieu FROM transfert t LEFT JOIN casesalle cd ON cd.id=t.case_dest_id JOIN salle sd ON sd.id=COALESCE(cd.salle_id,t.salle_dest_id) WHERE COALESCE(t.espece,'porc')='porc' AND date(t.date)<=date(?1)
+UNION ALL
+SELECT t.bande_id,-t.nombre,ss.site_id,ss.id FROM transfert t LEFT JOIN casesalle cs ON cs.id=t.case_source_id JOIN salle ss ON ss.id=COALESCE(cs.salle_id,t.salle_source_id) WHERE COALESCE(t.espece,'porc')='porc' AND date(t.date)<=date(?1)
+UNION ALL
+SELECT b.id,-d.nombre,s.site_id,s.id FROM declarationmort d JOIN bande b ON b.code=d.bande_code JOIN casesalle c ON c.id=d.case_id JOIN salle s ON s.id=c.salle_id WHERE date(d.date)<=date(?1)
+), lieux AS (SELECT bande_id,site_id,lieu,MAX(SUM(COALESCE(n,0)),0) AS effectif FROM mouvements WHERE bande_id IS NOT NULL GROUP BY bande_id,site_id,lieu)
+SELECT l.bande_id,COALESCE(NULLIF(trim(si.nom),''),si.code),CAST(SUM(l.effectif) AS INTEGER) FROM lieux l JOIN site si ON si.id=l.site_id GROUP BY l.bande_id,l.site_id HAVING SUM(l.effectif)>0 ORDER BY l.bande_id,l.site_id"#,
+    )
+    .bind(date)
+    .fetch_all(pool)
+    .await?;
+    let mut par_bande: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    for (bande, site, porcs) in lignes {
+        par_bande
+            .entry(bande)
+            .or_default()
+            .push(format!("{site} : {porcs} porcs"));
+    }
+    Ok(par_bande
+        .into_iter()
+        .map(|(bande, morceaux)| (bande, morceaux.join(" · ")))
+        .collect())
+}
+
 pub async fn effectifs_sur_sites(
     pool: &SqlitePool,
     date: &str,
