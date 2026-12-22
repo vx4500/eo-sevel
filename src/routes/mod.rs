@@ -565,6 +565,7 @@ pub fn router(state: AppState) -> Router {
             "/economique/import-pdf",
             post(economique_import_pdf).layer(DefaultBodyLimit::max(42 * 1024 * 1024)),
         )
+        .route("/economique/bandes-presentes", get(economique_bandes_presentes))
         .route("/economique/import/{token}", get(economique_import_apercu))
         .route(
             "/economique/import/{token}/confirmer",
@@ -11229,6 +11230,39 @@ async fn pdf_analyser_bytes(
         ))
         .into_response())
     }
+}
+
+/// Écran d'import : bandes qui ont des animaux sur les sites cochés à la date
+/// de la ligne (avec leur nombre), et celles à cocher d'office. Rappelé à
+/// chaque changement de site, de date ou de stade.
+async fn economique_bandes_presentes(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Query(query): Query<HashMap<String, String>>,
+) -> AppResult<axum::Json<Value>> {
+    require_economic_import(&session)?;
+    let champ = |cle: &str| query.get(cle).map(String::as_str).unwrap_or_default();
+    let date = champ("date");
+    let sites: Vec<i64> = champ("sites").split(',').filter_map(|s| s.parse().ok()).collect();
+    if sites.is_empty() || NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+        return Ok(axum::Json(json!({"presentes": {}, "proposees": []})));
+    }
+    let categorie = if champ("categorie") == "veto" { "veto" } else { "aliment" };
+    let stade = match champ("stade") {
+        "" | "auto" if categorie == "aliment" => crate::affectation::feed_stage(champ("produit")),
+        "" | "auto" => "tous",
+        autre => autre,
+    };
+    let presentes: serde_json::Map<String, Value> = crate::affectation::effectifs_sur_sites(&state.pool, date, &sites, None)
+        .await
+        .map_err(AppError::Internal)?
+        .into_iter()
+        .map(|(id, nombre)| (id.to_string(), json!(nombre)))
+        .collect();
+    let proposees = crate::affectation::bandes_pour_facture(&state.pool, categorie, date, &sites, stade)
+        .await
+        .map_err(AppError::Internal)?;
+    Ok(axum::Json(json!({"presentes": presentes, "proposees": proposees})))
 }
 
 async fn economique_import_apercu(
