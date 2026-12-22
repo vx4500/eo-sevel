@@ -843,6 +843,7 @@ pub fn router(state: AppState) -> Router {
         .route("/soins/enregistrer", post(soins::enregistrer))
         .route("/soins/fait", post(soins::fait))
         .route("/soins/annuler", post(soins::annuler))
+        .route("/soins/plus-tard", post(soins::plus_tard))
         .route("/api/soins/choix", get(soins::api_choix))
         .route("/sanitaire/plan", get(vaccination::page).post(vaccination::enregistrer))
         .route("/resolution-problemes", get(resolution_problemes))
@@ -3479,7 +3480,7 @@ async fn marquage_ajouter(
 /// (deux bandes distinctes se retrouvant avec le même numéro parce que
 /// l'une d'elles a changé de site sans que le numéro suive).
 /// `None` si le code ne contient pas de suffixe après un point.
-fn auto_marking_number(code: &str, site: &str) -> Option<String> {
+pub(crate) fn auto_marking_number(code: &str, site: &str) -> Option<String> {
     let (_, suffixe) = code.rsplit_once('.')?;
     if suffixe.is_empty() {
         return None;
@@ -3607,6 +3608,12 @@ pub(crate) async fn renommer_bande(pool: &SqlitePool, id: i64, ancien: &str, nou
                 .bind(nouveau).bind(ancien).execute(&mut *tx).await?;
         }
     }
+    sqlx::query("INSERT INTO journal(horodatage,utilisateur,action,objet,detail,chemin) VALUES(CURRENT_TIMESTAMP,'application','renommer_bande',?,?,?)")
+        .bind(id.to_string())
+        .bind(ancien)
+        .bind(format!("/bande/{id}"))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -3810,7 +3817,12 @@ async fn bande_detail(
     )
     .await?;
     let reproduction = band_reproduction_stats(&state.pool, &band).await?;
+    let anciens_noms: Vec<String> = sqlx::query_scalar("SELECT detail FROM journal WHERE action='renommer_bande' AND objet=? ORDER BY id DESC")
+        .bind(id.to_string())
+        .fetch_all(&state.pool)
+        .await?;
     let mut ctx = context(&session);
+    ctx.insert("anciens_noms".into(), json!(anciens_noms));
     ctx.insert("reproduction".into(), reproduction);
     ctx.insert(
         "bande".into(),

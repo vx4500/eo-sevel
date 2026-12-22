@@ -1,8 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.124.3** — porcelets présents sur la page Bandes, bilan des départs prévus, porcs par site sur les bandes.
+Version actuelle : **2.125.0** — ancien nom de bande sur la fiche, soins « Plus tard » et point orange sur l'accueil ; porcelets présents sur la page Bandes, bilan des départs prévus, porcs par site sur les bandes.
 
 
+Version Rust 2.125.0 : fiche bande — ancien nom affiché sous le nom actuel (journal des renommages) ; accueil — point orange clignotant pour un soin à faire, fenêtre avec produit, dose, voie, aiguille et animaux à traiter, boutons « Validé » et « Plus tard » (report au lendemain, table soin_report, migration 0046).
 Version Rust 2.124.3 : porcelets présents dans la colonne « Porcelets / porcs » de la page Bandes ; planning des départs qui retire les départs confirmés non encore couverts par un bon ; bande affichée avec le nombre de porcs sur chaque site (« Basse Chevrie : n porcs · La Berru : n porcs ») dans la page Bandes et le choix des bandes d'une facture.
 Version Rust 2.124.2 : départs prévus — le formulaire demande les porcs par case et par bande, et la sortie enregistre ces lignes.
 Version Rust 2.124.1 : navigation — doublon Assistant retiré, libellés « Contact et diagnostic » et « Économie », aria-haspopup sur les rubriques ; test de navigation mis à jour.

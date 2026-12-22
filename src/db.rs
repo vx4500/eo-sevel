@@ -947,3 +947,11 @@ pub async fn colonne_genres_passage(pool: &SqlitePool) -> Result<(), sqlx::Error
     }
     Ok(())
 }
+
+/// (2.125) Table des soins reportés « Plus tard » (voir migrations/0046).
+pub async fn soin_report_table(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(include_str!("../migrations/0046_soin_report.sql"))
+        .execute(pool)
+        .await?;
+    Ok(())
+}

@@ -965,6 +965,17 @@ pub(super) async fn soins_planning(pool: &SqlitePool) -> AppResult<Vec<Value>> {
     let aujourd_hui = Local::now().date_naive();
     let calendrier = load_band_schedule(pool).await?;
     let liste_etapes = toutes_etapes(pool, calendrier).await?;
+    let _ = crate::db::soin_report_table(pool).await;
+    // Soins reportés « Plus tard » : la date reportée remplace la date prévue.
+    let reportes: HashMap<(i64, i64), NaiveDate> = sqlx::query_as::<_, (i64, i64, String)>(
+        "SELECT acte_id,bande_id,jour FROM soin_report WHERE jour>=date('now','localtime')",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|(acte, bande, jour)| parse_stored_date(&jour).map(|d| ((acte, bande), d)))
+    .collect();
     let faits = actes_faits(pool).await;
     let mut lignes: Vec<(NaiveDate, Value)> = Vec::new();
     let etat_de = |date: NaiveDate| {
@@ -984,6 +995,10 @@ pub(super) async fn soins_planning(pool: &SqlitePool) -> AppResult<Vec<Value>> {
         };
         for etape in liste_etapes.iter().filter(|e| e.acte_id.is_some()) {
             let date = etape.date(date_mb);
+            let date = match etape.acte_id.and_then(|a| reportes.get(&(a, bande.id))) {
+                Some(r) if *r > date => *r,
+                _ => date,
+            };
             let fait = realise(bande, etape, &faits);
             // Pointé bien avant la date prévue : sans doute un autre cycle ou
             // une erreur de bande, à vérifier plutôt qu'à croire « fait ».
@@ -1024,6 +1039,10 @@ pub(super) async fn soins_planning(pool: &SqlitePool) -> AppResult<Vec<Value>> {
     for (date, acte_id, bande_id, libelle, categorie, bande, nombre) in portees {
         let Some(date) = date.as_deref().and_then(parse_stored_date) else {
             continue;
+        };
+        let date = match reportes.get(&(acte_id, bande_id)) {
+            Some(r) if *r > date => *r,
+            _ => date,
         };
         let vaccin = categorie.as_deref() == Some("vaccin");
         let etat = etat_de(date);

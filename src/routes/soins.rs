@@ -512,6 +512,25 @@ pub(super) async fn annuler(
     Ok(Redirect::to("/soins?ok=annule#historique").into_response())
 }
 
+/// « Plus tard » : le soin reste à faire et passe au lendemain.
+pub(super) async fn plus_tard(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    let acte = form_i64(&form, "acte_id").ok_or_else(|| AppError::Invalid("Acte manquant".into()))?;
+    let bande = form_i64(&form, "bande_id").unwrap_or(0);
+    crate::db::soin_report_table(&state.pool).await?;
+    sqlx::query("INSERT INTO soin_report(acte_id,bande_id,jour) VALUES(?,?,date('now','localtime','+1 day')) ON CONFLICT(acte_id,bande_id) DO UPDATE SET jour=excluded.jour")
+        .bind(acte)
+        .bind(bande)
+        .execute(&state.pool)
+        .await?;
+    Ok(Redirect::to(&retour(&form, "/")).into_response())
+}
+
 /// Suppression d'un soin de porc : les doses sorties par la page Soins
 /// reviennent en stock.
 pub(super) async fn rendre_doses_porc(conn: &mut sqlx::SqliteConnection, id: i64) -> AppResult<()> {

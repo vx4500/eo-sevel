@@ -30,7 +30,7 @@ pub async fn porcs_par_site(
     date: &str,
 ) -> anyhow::Result<std::collections::HashMap<i64, String>> {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
-    let lignes: Vec<(i64, String, i64)> = sqlx::query_as(
+    let lignes: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
         r#"WITH mouvements AS (
 SELECT t.bande_id,t.nombre AS n,sd.site_id,sd.id AS lieu FROM transfert t LEFT JOIN casesalle cd ON cd.id=t.case_dest_id JOIN salle sd ON sd.id=COALESCE(cd.salle_id,t.salle_dest_id) WHERE COALESCE(t.espece,'porc')='porc' AND date(t.date)<=date(?1)
 UNION ALL
@@ -38,17 +38,19 @@ SELECT t.bande_id,-t.nombre,ss.site_id,ss.id FROM transfert t LEFT JOIN casesall
 UNION ALL
 SELECT b.id,-d.nombre,s.site_id,s.id FROM declarationmort d JOIN bande b ON b.code=d.bande_code JOIN casesalle c ON c.id=d.case_id JOIN salle s ON s.id=c.salle_id WHERE date(d.date)<=date(?1)
 ), lieux AS (SELECT bande_id,site_id,lieu,MAX(SUM(COALESCE(n,0)),0) AS effectif FROM mouvements WHERE bande_id IS NOT NULL GROUP BY bande_id,site_id,lieu)
-SELECT l.bande_id,COALESCE(NULLIF(trim(si.nom),''),si.code),CAST(SUM(l.effectif) AS INTEGER) FROM lieux l JOIN site si ON si.id=l.site_id GROUP BY l.bande_id,l.site_id HAVING SUM(l.effectif)>0 ORDER BY l.bande_id,l.site_id"#,
+SELECT l.bande_id,b.code,si.code,COALESCE(NULLIF(trim(si.nom),''),si.code),CAST(SUM(l.effectif) AS INTEGER) FROM lieux l JOIN site si ON si.id=l.site_id JOIN bande b ON b.id=l.bande_id GROUP BY l.bande_id,l.site_id HAVING SUM(l.effectif)>0 ORDER BY l.bande_id,l.site_id"#,
     )
     .bind(date)
     .fetch_all(pool)
     .await?;
     let mut par_bande: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
-    for (bande, site, porcs) in lignes {
-        par_bande
-            .entry(bande)
-            .or_default()
-            .push(format!("{site} : {porcs} porcs"));
+    for (bande, code, site_code, site, porcs) in lignes {
+        // Le n° de marquage suit le site : un numéro par site où la bande a des porcs.
+        let texte = match crate::routes::auto_marking_number(&code, &site_code) {
+            Some(numero) => format!("{site} : {porcs} porcs ({numero})"),
+            None => format!("{site} : {porcs} porcs"),
+        };
+        par_bande.entry(bande).or_default().push(texte);
     }
     Ok(par_bande
         .into_iter()

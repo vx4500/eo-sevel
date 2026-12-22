@@ -1,5 +1,5 @@
 <dialog id="soin-pop" class="soin-pop"><form method="dialog" class="soin-pop-tete"><h2 id="soin-pop-titre">Vaccins et soins</h2><button class="soin-pop-x" aria-label="Fermer">✕</button></form><div id="soin-pop-liste"></div><p class="soin-pop-pied"><a href="/soins">+ Ouvrir la page Soins</a></p></dialog>
-<template id="soin-pop-ligne"><div class="soin-pop-ligne"><div class="quoi"><b></b><small></small></div>{% if session.peut_modifier %}<form method="post" action="/soins/fait"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="retour" value="/planning?ok=soin" class="soin-retour"><input type="hidden" name="acte_id"><input type="hidden" name="bande_id"><input type="hidden" name="qui"><label>Date<input type="date" name="date"></label><label>Doses<input type="number" name="doses" min="0" step="1" placeholder="0"></label><button>✓ Fait</button></form>{% endif %}<a class="soin-pop-plus" href="/soins" title="Ouvrir la page Soins">+</a></div></template>
+<template id="soin-pop-ligne"><div class="soin-pop-ligne"><div class="quoi"><b></b><small></small></div>{% if session.peut_modifier %}<form method="post" action="/soins/fait"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="retour" value="/planning?ok=soin" class="soin-retour"><input type="hidden" name="acte_id"><input type="hidden" name="bande_id"><input type="hidden" name="qui"><label>Date<input type="date" name="date"></label><label>Doses<input type="number" name="doses" min="0" step="1" placeholder="0"></label><button>✓ Validé</button></form><form method="post" action="/soins/plus-tard" class="soin-plus-f"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><input type="hidden" name="retour" class="soin-retour"><input type="hidden" name="acte_id"><input type="hidden" name="bande_id"><button>Plus tard</button></form>{% endif %}<a class="soin-pop-plus" href="/soins" title="Ouvrir la page Soins">+</a></div></template>
 <style>
 .soin-pop{border:0;border-radius:14px;padding:18px 20px;width:min(560px,calc(100vw - 32px));box-shadow:0 18px 50px rgba(0,0,0,.25)}
 .soin-pop::backdrop{background:rgba(20,40,30,.35)}
@@ -15,6 +15,8 @@
 .soin-pop-plus:hover{background:#dbe9e0}
 .soin-pop-pied{margin:10px 0 0;text-align:right}
 .soin-ok{background:#e5f3ea;border:1px solid #9cc9ad;border-radius:10px;padding:10px 14px;margin:0 0 12px;font-weight:700;color:#1f4b36}
+.pastille-orange{display:inline-block;width:9px;height:9px;border-radius:50%;background:#e8891c;margin-right:4px;vertical-align:middle;animation:pastille-clignote 1s steps(2,start) infinite}
+@keyframes pastille-clignote{to{visibility:hidden}}
 </style>
 <script>
 (function(){
@@ -32,7 +34,7 @@
         var ligne=modele.content.firstElementChild.cloneNode(true);
         if(s.en_retard)ligne.classList.add('retard');
         ligne.querySelector('.quoi b').textContent=(s.vaccin?'💉 ':'💊 ')+s.libelle;
-        ligne.querySelector('.quoi small').textContent=(s.date||'')+' · '+s.etat;
+        ligne.querySelector('.quoi small').textContent=(s.date||'')+' · '+s.etat+(s.info?' · '+s.info:'')+(s.qui==='truies'&&s.nombre?' · '+s.nombre+' animaux à traiter':'');
         var f=ligne.querySelector('form');
         if(f){
           if(s.fait){f.remove();}
@@ -42,6 +44,8 @@
             if(s.qui==='truies'&&s.nombre)f.querySelector('[name=doses]').value=s.nombre;
           }
         }
+        var p=ligne.querySelector('.soin-plus-f');
+        if(p){if(s.fait){p.remove();}else{p.querySelector('[name=acte_id]').value=s.acte_id;p.querySelector('[name=bande_id]').value=s.bande_id;p.querySelector('[name=retour]').value=location.pathname+'?ok=soin';}}
         liste.appendChild(ligne);
       });
       if(pop.showModal)pop.showModal();else pop.setAttribute('open','');

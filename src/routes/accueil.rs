@@ -83,6 +83,31 @@ fn planning(bandes: &mut [Value]) -> Value {
 /// Pastilles 💉/💊 des vaccins et soins du plan sanitaire sur la frise.
 pub(super) async fn ajouter_soins(pool: &SqlitePool, bandes: &mut [Value]) -> AppResult<()> {
     let soins = super::conduite::soins_planning(pool).await?;
+    let aujourdhui = Local::now().date_naive();
+    // Produit, dose, voie et aiguille de chaque acte, pour la fenêtre du soin.
+    let produits: HashMap<i64, String> = sqlx::query_as::<_, (i64, String, String, String, String, String)>(
+        "SELECT id,COALESCE(produit,''),COALESCE(dose,''),COALESCE(unite,''),COALESCE(voie,''),COALESCE(aiguille,'') FROM acteprotocole",
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|(id, produit, dose, unite, voie, aiguille)| {
+        let mut morceaux = Vec::new();
+        if !produit.is_empty() {
+            morceaux.push(format!("Produit : {produit}"));
+        }
+        if !dose.is_empty() {
+            morceaux.push(format!("Dose : {dose} {unite}").trim_end().to_string());
+        }
+        if !voie.is_empty() {
+            morceaux.push(format!("Voie : {voie}"));
+        }
+        if !aiguille.is_empty() {
+            morceaux.push(format!("Aiguille : {aiguille}"));
+        }
+        (id, morceaux.join(" · "))
+    })
+    .collect();
     for b in bandes.iter_mut() {
         // Repères 💉/💊 sur la frise, regroupés quand ils tombent à moins
         // de 3 % de largeur (≈ 16 jours) les uns des autres.
@@ -116,7 +141,7 @@ pub(super) async fn ajouter_soins(pool: &SqlitePool, bandes: &mut [Value]) -> Ap
                 let details: Vec<Value> = liste
                     .iter()
                     .map(|s| json!({
-                        "acte_id": s["acte_id"], "bande_id": s["bande_id"], "qui": s["qui"], "nombre": s["nombre"],
+                        "info": s["acte_id"].as_i64().and_then(|a| produits.get(&a)).cloned().unwrap_or_default(), "acte_id": s["acte_id"], "bande_id": s["bande_id"], "qui": s["qui"], "nombre": s["nombre"],
                         "libelle": s["type"], "etat": s["etat"], "vaccin": s["vaccin"],
                         "fait": s["fait"] == true && s["a_verifier"] != true, "en_retard": s["en_retard"],
                         "date": s["date"].as_str().and_then(parse_stored_date).map(|d| d.format("%d/%m/%Y").to_string()),
@@ -130,6 +155,7 @@ pub(super) async fn ajouter_soins(pool: &SqlitePool, bandes: &mut [Value]) -> Ap
                     "titre": titre,
                     "fait": liste.iter().all(|s| s["fait"] == true && s["a_verifier"] != true),
                     "en_retard": liste.iter().any(|s| s["en_retard"] == true),
+                    "a_faire": liste.iter().any(|s| s["fait"] != true && s["date"].as_str().and_then(parse_stored_date).is_some_and(|d| d <= aujourdhui)),
                     "a_verifier": liste.iter().any(|s| s["a_verifier"] == true),
                 })
             })
