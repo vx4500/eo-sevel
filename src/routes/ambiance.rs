@@ -181,6 +181,15 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
             .await
             .unwrap_or(None);
 
+        // Lu à part : une base pas encore migrée garde la page lisible.
+        let ventil_vide: Option<f64> = sqlx::query_scalar::<_, Option<f64>>("SELECT ventil_vide FROM ambiance_salle WHERE salle_id=?")
+            .bind(salle_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+
         resultat.push(json!({
             "id": salle_id,
             "nom": ligne.try_get::<String, _>("nom").unwrap_or_default(),
@@ -212,6 +221,7 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
             "t_alerte_max": ligne.try_get::<f64, _>("t_alerte_max").ok(),
             "h_alerte_max": ligne.try_get::<f64, _>("h_alerte_max").ok(),
             "bande": ligne.try_get::<String, _>("bande_code").ok(),
+            "ventil_vide": ventil_vide,
             "jour_bande": jour_bande,
             "t": ligne.try_get::<f64, _>("t").ok(),
             "h": ligne.try_get::<f64, _>("h").ok(),
@@ -501,6 +511,14 @@ pub(super) async fn enregistrer(
     .bind(form_f64(&form, "h_alerte_max"))
     .execute(&state.pool)
     .await?;
+    // Champ à part : un formulaire qui ne le porte pas ne l'efface pas.
+    if form.contains_key("ventil_vide") {
+        sqlx::query("UPDATE ambiance_salle SET ventil_vide=? WHERE salle_id=?")
+            .bind(form_f64(&form, "ventil_vide").map(|v| v.clamp(0.0, 100.0)))
+            .bind(salle_id)
+            .execute(&state.pool)
+            .await?;
+    }
 
     Ok(Redirect::to("/ambiance?ok=1").into_response())
 }

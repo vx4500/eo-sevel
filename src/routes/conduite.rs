@@ -1569,6 +1569,7 @@ pub(super) async fn flux(
     let (frise, frise_bandes) = super::accueil::frise_bandes(pool).await?;
     ctx.insert("frise".into(), frise);
     ctx.insert("frise_bandes".into(), Value::Array(frise_bandes));
+    ctx.insert("frise_cochettes".into(), Value::Array(super::accueil::frise_cochettes(pool).await?));
     render(&state, "flux.html", Value::Object(ctx))
 }
 

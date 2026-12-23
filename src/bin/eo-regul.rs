@@ -709,7 +709,10 @@ async fn ventil_vide(pool: &SqlitePool, salle_id: i64) -> Option<f64> {
         .flatten()
 }
 
-/// Aucune truie ni aucun porc dans la salle. Les porcs se comptent case par
+/// Alarmes qui n'ont de sens qu'avec des animaux dans la salle.
+const ALERTES_AMBIANCE: [&str; 6] = ["sonde", "sortie_divergente", "t_haute", "t_basse", "h_haute", "ventilation_inefficace"];
+
+/// Aucune truie, aucun verrat ni aucun porc dans la salle. Les porcs se comptent case par
 /// case comme dans l'application : dernier inventaire, puis transferts
 /// entrants moins sortants, moins les morts déclarés.
 async fn salle_sans_animaux(pool: &SqlitePool, salle_id: i64) -> Result<bool> {
@@ -721,6 +724,15 @@ async fn salle_sans_animaux(pool: &SqlitePool, salle_id: i64) -> Result<bool> {
     .fetch_one(pool)
     .await?;
     if truies > 0 {
+        return Ok(false);
+    }
+    let verrats: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM verrat v JOIN casesalle c ON c.id=v.case_id WHERE v.actif=1 AND c.salle_id=?",
+    )
+    .bind(salle_id)
+    .fetch_one(pool)
+    .await?;
+    if verrats > 0 {
         return Ok(false);
     }
     let cases: Vec<i64> = sqlx::query_scalar("SELECT id FROM casesalle WHERE salle_id=?")
@@ -845,15 +857,11 @@ async fn traiter_salle(
     // Une bande peut encore être « en place » d'après son dernier transfert
     // alors que les porcs sont partis : c'est le comptage qui décide. Une
     // arrivée préparée (préconditionnement) garde la régulation normale.
-    let vide = match ventil_vide(pool, salle.salle_id).await {
-        Some(v)
-            if salle_sans_animaux(pool, salle.salle_id).await.unwrap_or(false)
-                && preconditionnement_en_attente(pool, salle.salle_id).await.unwrap_or(None).is_none() =>
-        {
-            Some(v)
-        }
-        _ => None,
-    };
+    // Inoccupée, les alarmes d'ambiance se taisent, que la ventilation
+    // « salle vide » soit réglée ou non.
+    let inoccupee = salle_sans_animaux(pool, salle.salle_id).await.unwrap_or(false)
+        && preconditionnement_en_attente(pool, salle.salle_id).await.unwrap_or(None).is_none();
+    let vide = if inoccupee { ventil_vide(pool, salle.salle_id).await } else { None };
     // Un forçage minuté de l'éleveur passe avant tout le reste, salle vide
     // comprise : il a demandé ce pourcentage, il l'aura jusqu'à l'heure dite.
     let decision = match (salle.forcage, vide) {
@@ -999,39 +1007,49 @@ async fn traiter_salle(
     )
     .await?;
 
-    // Salle vide : pas d'alerte de température ni d'hygrométrie (personne à
-    // protéger, et une salle vide qui refroidit est normale).
-    let vide = decision.mode == Mode::Vide;
-    match divergence {
-        Some(reelle) if etat.suivi_sortie.alerte => {
-            let _ = ouvrir_alerte(
-                pool,
-                salle.salle_id,
-                "sortie_divergente",
-                "alerte",
-                &format!(
-                    "Ventilation commandée à {:.0} % mais sortie à {reelle:.0} % : \
-                     l'automate écrit dessus, ou le variateur ne répond pas",
-                    decision.ventil
-                ),
-            )
-            .await;
+    // Salle sans animaux : aucune alarme d'ambiance (personne à protéger, et
+    // une salle vide qui refroidit est normale). Celles restées ouvertes se
+    // ferment. Une consigne non transmise à l'automate reste signalée.
+    if inoccupee {
+        for type_alerte in ALERTES_AMBIANCE {
+            let _ = fermer_alerte(pool, salle.salle_id, type_alerte).await;
         }
-        _ if !etat.suivi_sortie.alerte => {
-            let _ = fermer_alerte(pool, salle.salle_id, "sortie_divergente").await;
+        if echec_ecriture.is_none() {
+            let _ = fermer_alerte(pool, salle.salle_id, "liaison").await;
         }
-        _ => {}
+        etat.suivi_sortie = Default::default();
+    } else {
+        match divergence {
+            Some(reelle) if etat.suivi_sortie.alerte => {
+                let _ = ouvrir_alerte(
+                    pool,
+                    salle.salle_id,
+                    "sortie_divergente",
+                    "alerte",
+                    &format!(
+                        "Ventilation commandée à {:.0} % mais sortie à {reelle:.0} % : \
+                         l'automate écrit dessus, ou le variateur ne répond pas",
+                        decision.ventil
+                    ),
+                )
+                .await;
+            }
+            _ if !etat.suivi_sortie.alerte => {
+                let _ = fermer_alerte(pool, salle.salle_id, "sortie_divergente").await;
+            }
+            _ => {}
+        }
+        surveiller(
+            pool,
+            salle,
+            temperature.valeur,
+            humidite.valeur,
+            &decision,
+            commande_effective,
+            echec_ecriture.is_none(),
+        )
+        .await;
     }
-    surveiller(
-        pool,
-        salle,
-        if vide { None } else { temperature.valeur },
-        if vide { None } else { humidite.valeur },
-        &decision,
-        commande_effective,
-        echec_ecriture.is_none(),
-    )
-    .await;
 
     if let Some(erreur) = echec_ecriture {
         // Signalé après l'archivage, et remonté comme une erreur de cycle : la
@@ -2162,6 +2180,7 @@ mod salle_vide_tests {
         let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql")).execute(&pool).await?;
         sqlx::raw_sql("ALTER TABLE inventairecase ADD COLUMN dernier_transfert_id INTEGER;").execute(&pool).await.ok();
+        sqlx::raw_sql("ALTER TABLE verrat ADD COLUMN case_id INTEGER;").execute(&pool).await.ok();
         let site = sqlx::query("INSERT INTO site(code,nom) VALUES('S1','Site')").execute(&pool).await?.last_insert_rowid();
         let salle = sqlx::query("INSERT INTO salle(site_id,nom,type,nb_cases,ordre) VALUES(?,'Engraissement 1','Engraissement',1,1)")
             .bind(site)
@@ -2182,6 +2201,10 @@ mod salle_vide_tests {
             .execute(&pool)
             .await?;
         assert!(salle_sans_animaux(&pool, salle).await?, "tous repartis");
+
+        sqlx::query("INSERT INTO verrat(code,actif,case_id) VALUES('V1',1,?)").bind(case).execute(&pool).await?;
+        assert!(!salle_sans_animaux(&pool, salle).await?, "un verrat présent");
+        sqlx::query("DELETE FROM verrat").execute(&pool).await?;
 
         sqlx::query("INSERT INTO truie(num_travail,statut,reformee,salle_id) VALUES('T1','active',0,?)")
             .bind(salle)

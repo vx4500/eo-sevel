@@ -35,6 +35,7 @@
       'Mise-bas':[['Mises-bas','/maternite?bande_id='+id],truies],
       'Sevrage':[['Sevrage','/bande/'+id+'/sevrage'],truies],
       'Transfert engraissement':[['Déplacer toute une salle','/transferts?bande='+bande+'#deplacer-salle'],['Déplacer des porcs','/transferts?bande='+bande+'#deplacer-porcs']],
+      'Cochettes':[['Cochettes en préparation','/cochettes#preparation']].concat(id!=='0'?[ia]:[]),
       'Aliment finition':[['Fiche de la bande','/bande/'+id]],
       'Départ abattoir':[['Départs abattoir','/departs']]
     }[etape]||[['Fiche de la bande','/bande/'+id]];

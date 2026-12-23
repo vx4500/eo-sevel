@@ -166,6 +166,8 @@
         <label>Plage de régulation (°C)<input name="plage" inputmode="decimal" value="{{ s.plage }}"></label>
         <label class="selon-courbe">Ventilation minimale (%) <span class="par-courbe">— fixé par la courbe</span><input name="ventil_min" inputmode="decimal" value="{{ s.ventil_min }}"></label>
         <label class="selon-courbe">Ventilation maximale (%) <span class="par-courbe">— fixé par la courbe</span><input name="ventil_max" inputmode="decimal" value="{{ s.ventil_max }}"></label>
+        <label>Ventilation quand la salle est vide (%)<input name="ventil_vide" inputmode="decimal" value="{{ s.ventil_vide if s.ventil_vide is not none else '' }}" placeholder="régulation normale"></label>
+        <p class="muted">Sans aucun animal dans la salle (ni arrivée préparée) : les alarmes d’ambiance sont coupées et la ventilation est tenue à ce pourcentage. Vide = la régulation continue, sans alarmes.</p>
         <p class="muted">À la consigne, la ventilation est au minimum ; à la consigne plus la plage, au maximum. Le minimum n'est pas qu'un réglage de confort : c'est lui qui évacue l'ammoniac même quand il fait froid.</p>
       </div>
       <div>

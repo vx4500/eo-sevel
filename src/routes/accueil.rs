@@ -165,6 +165,45 @@ pub(super) async fn ajouter_soins(pool: &SqlitePool, bandes: &mut [Value]) -> Ap
     Ok(())
 }
 
+/// Lignes « Cochettes » de la frise : celles qui attendent (depuis leur
+/// arrivée) puis une ligne par lot en préparation, jusqu'à l'IA de la bande
+/// visée. Affichées seulement avec la Génétique avancée (voir le gabarit).
+pub(super) async fn frise_cochettes(pool: &SqlitePool) -> AppResult<Vec<Value>> {
+    const COCHETTES: &str = "t.reformee=0 AND COALESCE(t.rang,0)=0 AND t.num_travail<>'NULL-SOW' \
+        AND NOT EXISTS(SELECT 1 FROM evenement e WHERE e.truie_id=t.id AND e.type='ia')";
+    db::cochette_preparation_table(pool).await?;
+    let today = Local::now().date_naive();
+    let (debut, fin) = fenetre();
+    let pct = |d: NaiveDate| ((d - debut).num_days() as f64 / (fin - debut).num_days() as f64 * 100.0).clamp(0.0, 100.0);
+    let segment = |du: NaiveDate, au: NaiveDate, nom: String| json!({"nom": nom, "du": du.to_string(), "au": au.to_string(),
+        "gauche": format!("{:.2}", pct(du)), "largeur": format!("{:.2}", (pct(au) - pct(du)).max(1.5))});
+    let mut lignes = Vec::new();
+    let (attente, depuis): (i64, Option<String>) = sqlx::query_as(&format!("SELECT COUNT(*),MIN(COALESCE(t.date_entree,t.date_naissance)) FROM truie t WHERE {COCHETTES} AND NOT EXISTS(SELECT 1 FROM cochette_preparation p WHERE p.truie_id=t.id)"))
+        .fetch_one(pool)
+        .await?;
+    if attente > 0 {
+        let du = depuis.as_deref().and_then(parse_stored_date).unwrap_or(today);
+        lignes.push(json!({"stade": "en attente", "bande_id": 0, "code": format!("{attente} en attente"), "en_cours": false,
+            "segment": segment(du, today, format!("{attente} en attente"))}));
+    }
+    let gestation = load_band_schedule(pool).await?.gestation();
+    let lots: Vec<(String, Option<i64>, Option<String>, Option<String>, i64)> = sqlx::query_as(&format!("SELECT p.date_debut,b.id,b.code,b.date_mb,COUNT(*) FROM cochette_preparation p JOIN truie t ON t.id=p.truie_id LEFT JOIN bande b ON b.id=p.bande_id WHERE {COCHETTES} GROUP BY p.date_debut,b.id ORDER BY p.date_debut"))
+        .fetch_all(pool)
+        .await?;
+    for (date_debut, bande_id, code, date_mb, n) in lots {
+        let Some(du) = parse_stored_date(&date_debut) else { continue };
+        let ia = date_mb.as_deref().and_then(parse_stored_date).map(|mb| mb - Duration::days(gestation)).filter(|ia| *ia > du);
+        let nom = match &code {
+            Some(code) => format!("Préparation · {n} → {code}"),
+            None => format!("Préparation · {n}"),
+        };
+        lignes.push(json!({"stade": "en préparation", "bande_id": bande_id.unwrap_or(0), "code": format!("{n} en préparation"), "en_cours": true,
+            "segment": segment(du, ia.unwrap_or_else(|| today.max(du + Duration::days(7))), nom),
+            "ia": ia.map(|d| d.to_string()), "ia_pct": ia.and_then(position_frise).map(|p| format!("{p:.2}"))}));
+    }
+    Ok(lignes)
+}
+
 /// Frise des bandes actives pour une page qui n'a pas le contexte du tableau
 /// de bord (Places et flux) : mêmes vues de bande, mêmes segments.
 pub(super) async fn frise_bandes(pool: &SqlitePool) -> AppResult<(Value, Vec<Value>)> {
@@ -248,6 +287,7 @@ pub(super) async fn enrichir(pool: &SqlitePool, ctx: &mut Map<String, Value>, mu
     let frise = planning(&mut bandes);
     ajouter_soins(pool, &mut bandes).await?;
     ctx.insert("frise".into(), frise);
+    ctx.insert("frise_cochettes".into(), Value::Array(frise_cochettes(pool).await?));
     let mut interventions: Vec<Value> = bandes
         .iter()
         .filter(|b| b["prochaine_date"].is_string())

@@ -2693,6 +2693,10 @@ impl Default for BandSchedule {
 }
 
 impl BandSchedule {
+    pub(crate) fn gestation(self) -> i64 {
+        self.gestation
+    }
+
     fn stages(self) -> [(&'static str, i64); 9] {
         [
             ("Insémination", -self.gestation),
@@ -15182,6 +15186,7 @@ async fn planning(
     let mut ctx = context(&session);
     ctx.insert("frise".into(), frise);
     ctx.insert("frise_bandes".into(), Value::Array(frise_bandes));
+    ctx.insert("frise_cochettes".into(), Value::Array(accueil::frise_cochettes(&state.pool).await?));
     ctx.insert("evenements".into(), Value::Array(events));
     ctx.insert("taches".into(), Value::Array(tasks));
     ctx.insert("echeances".into(), Value::Array(calculated));
