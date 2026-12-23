@@ -1526,7 +1526,9 @@ async fn synchroniser_pertes_mise_bas(
     nombres: (i64, i64, i64),
 ) -> AppResult<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM perteporcelet WHERE evenement_id=?")
+    // Seules les lignes nées de la mise-bas sont remplacées : les pertes
+    // saisies au fil des jours restent.
+    sqlx::query("DELETE FROM perteporcelet WHERE evenement_id=? AND origine='mise_bas'")
         .bind(evenement_id)
         .execute(&mut *tx)
         .await?;
@@ -1536,7 +1538,7 @@ async fn synchroniser_pertes_mise_bas(
         (nombres.2, "Tué par la truie"),
     ] {
         if nombre > 0 {
-            sqlx::query("INSERT INTO perteporcelet(truie_id,bande_id,age_j,nb,cause,date,evenement_id) VALUES(?,?,0,?,?,?,?)")
+            sqlx::query("INSERT INTO perteporcelet(truie_id,bande_id,age_j,nb,cause,date,evenement_id,origine) VALUES(?,?,0,?,?,?,?,'mise_bas')")
                 .bind(truie_id)
                 .bind(bande_id)
                 .bind(nombre)
@@ -13177,7 +13179,10 @@ async fn vente_commande_modifier(
     sqlx::query("UPDATE commandeventedirecte SET nom_client=?,telephone=?,email=?,notes=?,statut=?,session_vente_id=?,total=? WHERE id=?")
         .bind(&name)
         .bind(&phone)
-        .bind(form_text(&form, "email"))
+        .bind(match form_text(&form, "email") {
+            Some(e) if !vente_directe::email_valide(&e) => return Err(AppError::Invalid("Adresse e-mail invalide".into())),
+            e => e,
+        })
         .bind(form_text(&form, "notes"))
         .bind(&status)
         .bind(session_id)
@@ -13502,6 +13507,9 @@ async fn commande_client_modifier(
         }
     }
     let email = form_text(&form, "email");
+    if email.as_deref().is_some_and(|e| !vente_directe::email_valide(e)) {
+        return Err(AppError::Invalid("Adresse e-mail invalide".into()));
+    }
     sqlx::query("UPDATE commandeventedirecte SET nom_client=?,telephone=?,email=?,notes=?,total=? WHERE id=?")
         .bind(&name).bind(&phone).bind(&email).bind(form_text(&form,"notes")).bind(total).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -13639,6 +13647,9 @@ async fn commande_post(
         .collect::<String>()
         .to_uppercase();
     let email = form_text(&form, "email");
+    if email.as_deref().is_some_and(|e| !vente_directe::email_valide(e)) {
+        return Ok(Redirect::to("/commande?err=email").into_response());
+    }
     // Une commande publique ne doit jamais permettre de prendre le contrôle
     // d'une fiche client en connaissant seulement son numéro de téléphone.
     // Seule une adresse e-mail identique permet de réutiliser la fiche ; sans

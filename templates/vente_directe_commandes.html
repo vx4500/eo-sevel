@@ -10,7 +10,7 @@
   {% if c.notes %}<p class="cmd-note">📝 {{ c.notes }}</p>{% endif %}
   <p class="cmd-contact">📞 <a href="tel:{{ c.telephone }}">{{ c.telephone }}</a>{% if c.email %} · {{ c.email }}{% endif %}</p>
   {% if c.code_modification %}<p class="cmd-code">Code client <b>{{ c.code_modification }}</b> · {% if c.recap_envoye_le %}<span class="cmd-ok">✓ e-mail envoyé</span>{% elif c.email %}<span class="cmd-ko">e-mail non envoyé</span>{% else %}pas d’e-mail : donner le code par téléphone{% endif %}
-  {% if c.email %}<form method="post" action="/vente-directe/commande/{{ c.id }}/renvoyer-code" onsubmit="return confirm('Envoyer le code et le récapitulatif à {{ c.email }} ?')"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">📧 {% if c.recap_envoye_le %}Renvoyer{% else %}Envoyer{% endif %} le code</button></form>{% endif %}</p>
+  {% if c.email %}<form method="post" action="/vente-directe/commande/{{ c.id }}/renvoyer-code" data-question="Envoyer le code et le récapitulatif à {{ c.email }} ?" onsubmit="return confirm(this.dataset.question)"><input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="ghost">📧 {% if c.recap_envoye_le %}Renvoyer{% else %}Envoyer{% endif %} le code</button></form>{% endif %}</p>
   {% if flash_code.cmd == c.id and flash_code.code_envoye %}<p class="alert">Code envoyé à {{ c.email }}.</p>{% elif flash_code.cmd == c.id and flash_code.code_erreur %}<p class="alert danger">{{ flash_code.code_erreur }}</p>{% endif %}{% endif %}
   <footer>
     <form method="post" action="/vente-directe/commande/{{ c.id }}/statut"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">

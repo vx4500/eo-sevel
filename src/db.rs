@@ -83,7 +83,8 @@ pub const TABLES_SOCLE: &[&str] = &[
 pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
     etablir_schema(pool).await?;
     crate::cleanup::historical_bands(pool).await?;
-    achever_init(pool).await
+    achever_init(pool).await?;
+    masquer_cles_enregistrees(pool).await
 }
 
 /// Uniquement les migrations : tables, colonnes additives, index, vues. Rien
@@ -352,6 +353,7 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
     ] {
         ensure_column(pool, table, column, definition).await?;
     }
+    origine_pertes(pool).await?;
     // Ventilateurs déclarés par salle : position, fonction, voie et débit,
     // pour dimensionner la ventilation indépendamment de la régulation elle-même.
     sqlx::raw_sql(include_str!("../migrations/0011_ventilation_salle.sql"))
@@ -777,6 +779,76 @@ pub async fn colonne_presente(pool: &SqlitePool, table: &str, column: &str) -> a
     let sql = format!("PRAGMA table_info(\"{}\")", table.replace('"', ""));
     let rows = sqlx::query(&sql).fetch_all(pool).await?;
     Ok(rows.iter().any(|row| row.get::<String, _>("name") == column))
+}
+
+/// (2.130) Distingue les pertes notées à la mise-bas de celles saisies ensuite.
+/// Les lignes déjà là sont reconnues une seule fois, à l'ajout de la colonne.
+pub(crate) async fn origine_pertes(pool: &SqlitePool) -> anyhow::Result<()> {
+    if colonne_presente(pool, "perteporcelet", "origine").await? {
+        return Ok(());
+    }
+    ensure_column(pool, "perteporcelet", "origine", "TEXT").await?;
+    sqlx::query(
+        "UPDATE perteporcelet SET origine='mise_bas' WHERE id IN (
+           SELECT MIN(p.id) FROM perteporcelet p JOIN evenement e ON e.id=p.evenement_id AND e.type='mise_bas'
+           WHERE p.age_j=0 AND (
+             (p.cause='Écrasement' AND p.nb=e.ecrases) OR (p.cause='Tué par la truie' AND p.nb=e.tues_truie)
+             OR (p.cause='Chétif / non conforme' AND p.nb=e.chetifs))
+           GROUP BY p.evenement_id,p.cause)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Efface la clé de l'automate des messages déjà enregistrés (alertes, SMS).
+async fn masquer_cles_enregistrees(pool: &SqlitePool) -> anyhow::Result<()> {
+    for table in ["ambiance_alerte", "sms_envoi"] {
+        let lignes: Vec<(i64, String)> = sqlx::query_as(&format!("SELECT id,message FROM {table} WHERE message LIKE '%ApiKey=%'"))
+            .fetch_all(pool)
+            .await?;
+        for (id, message) in lignes {
+            let propre = masquer_cle(&message);
+            if propre != message {
+                sqlx::query(&format!("UPDATE {table} SET message=? WHERE id=?")).bind(propre).bind(id).execute(pool).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn masquer_cle(message: &str) -> String {
+    let mut morceaux = message.split("ApiKey=");
+    let mut sortie = morceaux.next().unwrap_or_default().to_string();
+    for morceau in morceaux {
+        let fin = morceau.find(|c: char| c == '&' || c == ')' || c == '"' || c.is_whitespace()).unwrap_or(morceau.len());
+        sortie.push_str("ApiKey=***");
+        sortie.push_str(&morceau[fin..]);
+    }
+    sortie
+}
+
+#[cfg(test)]
+mod correctifs_2130_tests {
+    #[test]
+    fn la_cle_disparait_du_message() {
+        let m = super::masquer_cle("erreur (http://10.0.0.1/api?ApiKey=abc123) : délai");
+        assert_eq!(m, "erreur (http://10.0.0.1/api?ApiKey=***) : délai");
+        assert_eq!(super::masquer_cle(&m), m);
+    }
+
+    #[tokio::test]
+    async fn seules_les_pertes_de_la_mise_bas_sont_reconnues() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE evenement(id INTEGER PRIMARY KEY,type TEXT,ecrases INTEGER,tues_truie INTEGER,chetifs INTEGER); \
+            CREATE TABLE perteporcelet(id INTEGER PRIMARY KEY,evenement_id INTEGER,age_j INTEGER,nb INTEGER,cause TEXT); \
+            INSERT INTO evenement VALUES(1,'mise_bas',0,0,2); \
+            INSERT INTO perteporcelet VALUES(1,1,0,2,'Chétif / non conforme'),(2,1,0,2,'Chétif / non conforme'),(3,1,3,1,'Écrasé / truie bloquée');")
+            .execute(&pool).await.unwrap();
+        super::origine_pertes(&pool).await.unwrap();
+        let marquees: Vec<i64> = sqlx::query_scalar("SELECT id FROM perteporcelet WHERE origine='mise_bas'").fetch_all(&pool).await.unwrap();
+        assert_eq!(marquees, [1]);
+    }
 }
 
 async fn ensure_column(

@@ -1022,7 +1022,7 @@ pub(super) async fn ipx_lire(
             "ok": false,
             "chemin": chemin,
             "duree_ms": duree,
-            "erreur": error.to_string(),
+            "erreur": error.without_url().to_string(),
         }),
         Ok(reponse) => {
             let statut = reponse.status().as_u16();
@@ -1519,10 +1519,10 @@ pub(super) async fn envoyer_commande(
         .json(&Value::Object(objet))
         .send()
         .await;
-    Ok(match &resultat {
+    Ok(match resultat {
         Ok(reponse) if reponse.status().is_success() => "envoyée".to_string(),
         Ok(reponse) => format!("refusée ({})", reponse.status()),
-        Err(error) => format!("échec : {error}"),
+        Err(error) => format!("échec : {}", error.without_url()),
     })
 }
 

@@ -10,6 +10,32 @@
 
 use super::*;
 
+/// Adresse e-mail saisie par un client : forme simple, sans guillemet,
+/// chevron, parenthèse ni espace (elle est réaffichée dans les pages de gestion).
+pub(super) fn email_valide(adresse: &str) -> bool {
+    let Some((avant, domaine)) = adresse.split_once('@') else { return false };
+    adresse.len() <= 200
+        && !avant.is_empty()
+        && !domaine.contains('@')
+        && domaine.split('.').count() >= 2
+        && domaine.split('.').all(|partie| !partie.is_empty())
+        && avant.chars().all(|c| c.is_alphanumeric() || "._%+-'".contains(c))
+        && domaine.chars().all(|c| c.is_alphanumeric() || ".-".contains(c))
+}
+
+#[cfg(test)]
+mod email_tests {
+    #[test]
+    fn une_adresse_ne_peut_pas_porter_de_code() {
+        for bonne in ["alice@example.fr", "jean.o'neil+porc@mail.co.uk", "é@exemple.bzh"] {
+            assert!(super::email_valide(bonne), "{bonne}");
+        }
+        for refusee in ["a');alert(1)//@x.fr", "<b>@x.fr", "a@x", "a b@x.fr", "a@@x.fr", "a@x..fr", "sansarobase"] {
+            assert!(!super::email_valide(refusee), "{refusee}");
+        }
+    }
+}
+
 /// Adresse publique valide (http ou https, sans espace), sans barre finale.
 fn adresse_valide(value: &str) -> Option<String> {
     let value = value.trim();

@@ -735,6 +735,24 @@ async fn salle_sans_animaux(pool: &SqlitePool, salle_id: i64) -> Result<bool> {
     if verrats > 0 {
         return Ok(false);
     }
+    // Porcelets sous la mère : une portée non sevrée occupe la salle de sa
+    // mise-bas, même si la truie en est sortie. Salle de mise-bas inconnue et
+    // truie hors maternité : aucune maternité n'est tenue pour vide.
+    let portees: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM portee_effectif p JOIN evenement e ON e.id=p.id JOIN truie t ON t.id=p.truie_id \
+         LEFT JOIN casesalle mb ON mb.id=e.case_id \
+         WHERE p.cloturee=0 AND p.sevrage_id IS NULL AND p.avant_sevrage>0 AND p.date>=date('now','-70 days') \
+         AND (mb.salle_id=?1 OR (mb.salle_id IS NULL \
+              AND EXISTS(SELECT 1 FROM salle s WHERE s.id=?1 AND lower(s.type) LIKE 'mater%') \
+              AND NOT EXISTS(SELECT 1 FROM salle s2 LEFT JOIN casesalle c2 ON c2.salle_id=s2.id \
+                             WHERE lower(s2.type) LIKE 'mater%' AND (s2.id=t.salle_id OR c2.id=t.case_id))))",
+    )
+    .bind(salle_id)
+    .fetch_one(pool)
+    .await?;
+    if portees > 0 {
+        return Ok(false);
+    }
     let cases: Vec<i64> = sqlx::query_scalar("SELECT id FROM casesalle WHERE salle_id=?")
         .bind(salle_id)
         .fetch_all(pool)
@@ -1464,18 +1482,18 @@ async fn lire(client: &reqwest::Client, acces: &AccesIpx, hote: &str, id: Option
     let reponse = match client.get(&adresse).send().await {
         Ok(reponse) => reponse,
         Err(error) => {
-            tracing::debug!(adresse, error = %error, "lecture impossible");
+            tracing::debug!(error = %error.without_url(), "lecture impossible");
             return Lecture::absente();
         }
     };
     if !reponse.status().is_success() {
-        tracing::debug!(adresse, statut = %reponse.status(), "lecture refusée");
+        tracing::debug!(statut = %reponse.status(), "lecture refusée");
         return Lecture::absente();
     }
     let corps: serde_json::Value = match reponse.json().await {
         Ok(corps) => corps,
         Err(error) => {
-            tracing::debug!(adresse, error = %error, "réponse illisible");
+            tracing::debug!(error = %error.without_url(), "réponse illisible");
             return Lecture::absente();
         }
     };
@@ -1558,7 +1576,7 @@ async fn ecrire(
         );
     }
     let corps = serde_json::Value::Object(objet);
-    let reponse = client.put(&adresse).json(&corps).send().await?;
+    let reponse = client.put(&adresse).json(&corps).send().await.map_err(reqwest::Error::without_url)?;
     anyhow::ensure!(
         reponse.status().is_success(),
         "écriture refusée par l'automate (statut {})",
@@ -2181,6 +2199,7 @@ mod salle_vide_tests {
         sqlx::raw_sql(include_str!("../../migrations/0001_schema.sql")).execute(&pool).await?;
         sqlx::raw_sql("ALTER TABLE inventairecase ADD COLUMN dernier_transfert_id INTEGER;").execute(&pool).await.ok();
         sqlx::raw_sql("ALTER TABLE verrat ADD COLUMN case_id INTEGER;").execute(&pool).await.ok();
+        sqlx::raw_sql("ALTER TABLE evenement ADD COLUMN case_id INTEGER;").execute(&pool).await.ok();
         let site = sqlx::query("INSERT INTO site(code,nom) VALUES('S1','Site')").execute(&pool).await?.last_insert_rowid();
         let salle = sqlx::query("INSERT INTO salle(site_id,nom,type,nb_cases,ordre) VALUES(?,'Engraissement 1','Engraissement',1,1)")
             .bind(site)

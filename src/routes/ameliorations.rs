@@ -74,7 +74,7 @@ pub(super) async fn mise_bas_modifier(
             .ok_or(AppError::NotFound)?;
     sqlx::query("UPDATE evenement SET date=?,nes_totaux=?,nes_vifs=?,mort_nes=?,momifies=?,chetifs=?,ecrases=?,tues_truie=?,heure_debut=?,heure_fin=?,note=? WHERE id=?")
         .bind(&date).bind(total).bind(counts[0]).bind(counts[1]).bind(counts[2]).bind(counts[3]).bind(counts[4]).bind(counts[5]).bind(form_text(&form,"heure_debut")).bind(form_text(&form,"heure_fin")).bind(form_text(&form,"note")).bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM perteporcelet WHERE evenement_id=?")
+    sqlx::query("DELETE FROM perteporcelet WHERE evenement_id=? AND origine='mise_bas'")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -84,7 +84,7 @@ pub(super) async fn mise_bas_modifier(
         (counts[5], "Tué par la truie"),
     ] {
         if n > 0 {
-            sqlx::query("INSERT INTO perteporcelet(truie_id,bande_id,age_j,nb,cause,date,evenement_id) VALUES(?,?,0,?,?,?,?)").bind(sow).bind(band).bind(n).bind(cause).bind(&date).bind(id).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO perteporcelet(truie_id,bande_id,age_j,nb,cause,date,evenement_id,origine) VALUES(?,?,0,?,?,?,?,'mise_bas')").bind(sow).bind(band).bind(n).bind(cause).bind(&date).bind(id).execute(&mut *tx).await?;
         }
     }
     let available: i64 = sqlx::query_scalar(
@@ -470,6 +470,7 @@ mod tests {
             .execute(&p)
             .await
             .unwrap();
+        crate::db::origine_pertes(&p).await.unwrap();
         p
     }
     fn session() -> SessionData {

@@ -15,7 +15,7 @@
   {% if reglage.texte_livraison %}<p>{{ reglage.texte_livraison }}</p>{% endif %}
 </section>{% endif %}
 
-{% if error and error != 'fermee' %}<div class="alert danger">{% if error == 'stock-insuffisant' %}Un morceau n’est plus disponible en quantité suffisante : réduisez la quantité et réessayez.{% elif error == 'commande-vide' %}Choisissez au moins un produit.{% else %}Commande impossible.{% endif %}</div>{% endif %}
+{% if error and error != 'fermee' %}<div class="alert danger">{% if error == 'stock-insuffisant' %}Un morceau n’est plus disponible en quantité suffisante : réduisez la quantité et réessayez.{% elif error == 'email' %}Vérifiez l’adresse e-mail.{% elif error == 'commande-vide' %}Choisissez au moins un produit.{% else %}Commande impossible.{% endif %}</div>{% endif %}
 
 <form method="post" action="/commande" id="cl-form">
   <div style="position:absolute;left:-10000px" aria-hidden="true"><label>Site web<input name="website" tabindex="-1" autocomplete="off"></label></div>

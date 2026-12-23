@@ -2596,6 +2596,7 @@ mod perte_porcelet_tests {
         ))
         .execute(&pool)
         .await?;
+        crate::db::origine_pertes(&pool).await.map_err(AppError::Internal)?;
         let site = sqlx::query("INSERT INTO site(code,nom) VALUES('S1','Site test')")
             .execute(&pool)
             .await?

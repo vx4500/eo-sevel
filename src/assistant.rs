@@ -23,8 +23,10 @@ const LIGNES_MAX: usize = 200;
 const CELLULE_MAX: usize = 300;
 
 /// Tables jamais lisibles par l'assistant : mots de passe, jetons, clés.
-const TABLES_INTERDITES: [&str; 6] = [
+const TABLES_INTERDITES: [&str; 7] = [
     "utilisateur",
+    // Qui lit un identifiant de session prend la place de son propriétaire.
+    "session_web",
     "parametre",
     "sessionventedirecte",
     "reglagecommunicationventedirecte",
