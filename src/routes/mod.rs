@@ -55,6 +55,8 @@ mod feuille_mise_bas;
 mod fiches_suivi;
 mod genetique_import;
 mod cochettes_prep;
+mod saisie_groupee;
+mod conseil_bande;
 mod gte_periode;
 mod historique_truie;
 mod improductives;
@@ -438,6 +440,10 @@ pub fn router(state: AppState) -> Router {
         .route("/reformes/criteres", post(reformes_criteres))
         .route("/cochettes", get(cochettes))
         .route("/cochettes/criteres", post(cochettes_criteres))
+        .route("/cochettes/age-ia", post(conseil_bande::regler_age))
+        .route("/rfid/porcelets", post(saisie_groupee::enregistrer))
+        .route("/cochettes/possibles/{id}/garder", post(saisie_groupee::garder))
+        .route("/cochettes/possibles/{id}/ecarter", post(saisie_groupee::ecarter))
         .route("/cochettes/preparation", post(cochettes_prep::declarer))
         .route("/cochettes/preparation/{id}/retirer", post(cochettes_prep::retirer))
         .route("/ifip", get(ifip))
@@ -8359,9 +8365,13 @@ async fn cochettes(
     ctx.insert("moyennes".into(), averages);
     ctx.insert("candidates".into(), Value::Array(candidates));
     ctx.insert("designees".into(), Value::Array(designated));
+    if session.module_charcutiers_rfid {
+        saisie_groupee::contexte(&state.pool, &mut ctx).await?;
+    }
     if session.module_genetique {
         cochettes_prep::contexte(&state.pool, &mut ctx).await?;
     }
+    conseil_bande::annoter(&state.pool, &mut ctx, &["en_preparation", "cochettes_possibles"]).await?;
     render(&state, "cochettes.html", Value::Object(ctx))
 }
 
@@ -14559,9 +14569,8 @@ async fn structure_case_rfid(
 /// identifiant RFID à une salle ou une case, sans passer par les fiches
 /// truie / Structure et sans écraser les autres champs de la ligne — avant
 /// cette page, seule la création d'une truie permettait de saisir sa boucle.
-/// Les porcs d'engraissement et les porcelets sous la mère ne sont pas
-/// suivis individuellement (seulement par effectif de case), donc aucune
-/// boucle individuelle ne peut leur être attribuée ici.
+/// Les porcelets bouclés un par un passent par la saisie groupée
+/// (`saisie_groupee`), qui les crée comme porcs individuels.
 async fn rfid_page(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
@@ -14585,6 +14594,7 @@ async fn rfid_page(
     ctx.insert("truies".into(), Value::Array(truies));
     ctx.insert("salles".into(), Value::Array(salles));
     ctx.insert("cases".into(), Value::Array(cases));
+    saisie_groupee::contexte(&state.pool, &mut ctx).await?;
     render(&state, "rfid.html", Value::Object(ctx))
 }
 

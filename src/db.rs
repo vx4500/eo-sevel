@@ -948,6 +948,14 @@ pub async fn colonne_genres_passage(pool: &SqlitePool) -> Result<(), sqlx::Error
     Ok(())
 }
 
+/// (2.128) Futures cochettes possibles (voir migrations/0048).
+pub async fn cochette_possible_table(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(include_str!("../migrations/0048_cochette_possible.sql"))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// (2.126) Cochettes en préparation (voir migrations/0047).
 pub async fn cochette_preparation_table(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(include_str!("../migrations/0047_cochette_preparation.sql"))

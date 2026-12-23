@@ -1,0 +1,11 @@
+{# Saisie groupée de porcelets ; `cochettes_defaut` coche « future cochette ». #}
+<form method="post" action="/rfid/porcelets" class="saisie-groupee"><input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+<div class="rust-actions"><label>Bande<select name="bande_code" required><option value="">Choisir</option>{% for b in bandes_saisie %}<option value="{{ b.code }}">{{ b.code }}{% if b.date_mb %} · mise-bas {{ b.date_mb|date_fr }}{% endif %}</option>{% endfor %}</select></label>
+<label>Sexe<select name="sexe"><option value="F">Femelles</option><option value="M">Mâles</option></select></label>
+<label>Née le (vide = mise-bas de la bande)<input type="date" name="date_naissance"></label>
+<label>Mère (facultatif)<input name="mere" size="8"></label></div>
+<label class="choice"><input type="checkbox" name="cochettes" value="1"{% if cochettes_defaut %} checked{% endif %}>Futures cochettes possibles</label>
+<p><label>Boucles lues (une par ligne)<textarea name="boucles" rows="8" autocomplete="off" placeholder="Passez le lecteur sur chaque boucle"></textarea></label><output class="compte-boucles" aria-live="polite">0 boucle</output></p>
+<div class="rust-actions"><label>En plus, sans boucle (nombre)<input type="number" name="nombre" min="0" max="500" inputmode="numeric"></label><button>Enregistrer le lot</button></div>
+</form>
+<script>document.querySelectorAll('.saisie-groupee').forEach(function(f){var t=f.querySelector('textarea'),o=f.querySelector('.compte-boucles'),s=f.querySelector('[name=sexe]'),c=f.querySelector('[name=cochettes]');t.addEventListener('input',function(){var n=t.value.split(/[\n,;]+/).filter(function(x){return x.trim()}).length;o.textContent=n+(n>1?' boucles':' boucle')});s.addEventListener('change',function(){c.disabled=s.value!=='F';if(c.disabled)c.checked=false})})</script>

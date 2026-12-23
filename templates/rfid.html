@@ -2,8 +2,9 @@
 {% block title %}RFID · EO_Sevel{% endblock %}
 {% block content %}
 <h1>RFID : attribuer une boucle</h1>
-<p class="help">Truies, salles et cases seulement : les porcs d'engraissement et les porcelets sous la mère sont comptés par case, pas suivis individuellement, donc aucune boucle individuelle ne peut leur être attribuée ici.</p>
-<div class="rust-page-links"><a href="#rfid-truie">Truie</a><a href="#rfid-salle">Salle</a><a href="#rfid-case">Case</a></div>
+<div class="rust-page-links">{% if session.module_charcutiers_rfid and session.peut_modifier %}<a href="#rfid-porcelets">Porcelets (groupé)</a>{% endif %}<a href="#rfid-truie">Truie</a><a href="#rfid-salle">Salle</a><a href="#rfid-case">Case</a></div>
+
+{% if session.module_charcutiers_rfid and session.peut_modifier %}<section class="card" id="rfid-porcelets"><h2>Porcelets : saisie groupée</h2>{% set cochettes_defaut = false %}{% include "saisie_groupee.html" %}</section>{% endif %}
 
 <section class="card" id="rfid-truie"><h2>Truie</h2>
 <div class="rust-scroll"><table><tr><th>Truie</th><th>Boucle</th></tr>
