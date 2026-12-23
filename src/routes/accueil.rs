@@ -165,40 +165,77 @@ pub(super) async fn ajouter_soins(pool: &SqlitePool, bandes: &mut [Value]) -> Ap
     Ok(())
 }
 
-/// Lignes « Cochettes » de la frise : celles qui attendent (depuis leur
-/// arrivée) puis une ligne par lot en préparation, jusqu'à l'IA de la bande
-/// visée. Affichées seulement avec la Génétique avancée (voir le gabarit).
+/// Lignes « Cochettes » de la frise : par insémination visée, les périodes de
+/// croissance, d'acclimatation et de flushing ; les cochettes sans date de
+/// naissance gardent une barre d'attente ou de préparation.
 pub(super) async fn frise_cochettes(pool: &SqlitePool) -> AppResult<Vec<Value>> {
     const COCHETTES: &str = "t.reformee=0 AND COALESCE(t.rang,0)=0 AND t.num_travail<>'NULL-SOW' \
         AND NOT EXISTS(SELECT 1 FROM evenement e WHERE e.truie_id=t.id AND e.type='ia')";
     db::cochette_preparation_table(pool).await?;
+    db::cochette_possible_table(pool).await?;
     let today = Local::now().date_naive();
     let (debut, fin) = fenetre();
     let pct = |d: NaiveDate| ((d - debut).num_days() as f64 / (fin - debut).num_days() as f64 * 100.0).clamp(0.0, 100.0);
-    let segment = |du: NaiveDate, au: NaiveDate, nom: String| json!({"nom": nom, "du": du.to_string(), "au": au.to_string(),
-        "gauche": format!("{:.2}", pct(du)), "largeur": format!("{:.2}", (pct(au) - pct(du)).max(1.5))});
+    let segment = |du: NaiveDate, au: NaiveDate, nom: String, classe: &str| json!({"nom": nom, "classe": classe, "du": du.to_string(), "au": au.to_string(),
+        "passe": au < today, "en_cours": du <= today && today < au,
+        "gauche": format!("{:.2}", pct(du)), "largeur": format!("{:.2}", (pct(au) - pct(du)).max(0.6))});
+    let cal = super::conseil_bande::calendrier(pool).await?;
+    let gestation = load_band_schedule(pool).await?.gestation();
+    let ia_de = |date_mb: Option<&str>| date_mb.and_then(parse_stored_date).map(|mb| mb - Duration::days(gestation)).filter(|ia| *ia >= today);
+
+    // Cochettes (et futures cochettes possibles) dont la naissance est connue,
+    // avec la bande visée quand elle a été choisie.
+    let connues: Vec<(String, Option<i64>, Option<String>, Option<String>, i64)> = sqlx::query_as(&format!(
+        "SELECT date(t.date_naissance),b.id,b.code,date(b.date_mb),0 FROM truie t LEFT JOIN cochette_preparation p ON p.truie_id=t.id LEFT JOIN bande b ON b.id=p.bande_id WHERE {COCHETTES} AND date(t.date_naissance) IS NOT NULL \
+         UNION ALL SELECT date(p.date_naissance),NULL,NULL,NULL,1 FROM cochette_possible c JOIN porccharcutier p ON p.id=c.porc_id WHERE p.date_mort IS NULL AND date(p.date_naissance) IS NOT NULL"))
+        .fetch_all(pool)
+        .await?;
+    // Clé : date d'IA, bande, « possible » → (id de bande, naissance la plus
+    // ancienne, effectif).
+    let mut groupes: std::collections::BTreeMap<(NaiveDate, String, i64), (i64, NaiveDate, i64)> = Default::default();
+    for (naissance, bande_id, code, date_mb, possible) in connues {
+        let Some(naissance) = parse_stored_date(&naissance) else { continue };
+        let choisie = ia_de(date_mb.as_deref()).zip(code).map(|(ia, code)| (bande_id.unwrap_or(0), code, ia));
+        let Some((id, code, ia)) = choisie.or_else(|| cal.conseil(naissance).map(|(code, ia, existe)| {
+            let code = if existe { code } else { format!("{code} à venir").trim().to_string() };
+            (0, code, ia)
+        })) else { continue };
+        let g = groupes.entry((ia, code, possible)).or_insert((id, naissance, 0));
+        g.1 = g.1.min(naissance);
+        g.2 += 1;
+    }
     let mut lignes = Vec::new();
-    let (attente, depuis): (i64, Option<String>) = sqlx::query_as(&format!("SELECT COUNT(*),MIN(COALESCE(t.date_entree,t.date_naissance)) FROM truie t WHERE {COCHETTES} AND NOT EXISTS(SELECT 1 FROM cochette_preparation p WHERE p.truie_id=t.id)"))
+    for ((ia, code, possible), (bande_id, naissance, n)) in groupes {
+        let effectif = if possible == 1 { format!("{n} possible(s)") } else { format!("{n}") };
+        let segments: Vec<Value> = super::conseil_bande::periodes(naissance, ia, cal.acclimatation, cal.flushing)
+            .into_iter()
+            .filter(|p| p.3 > debut && p.2 < fin)
+            .map(|(nom, classe, du, au)| segment(du, au, nom.to_string(), classe))
+            .collect();
+        lignes.push(json!({"stade": format!("{effectif} → {code}"), "bande_id": bande_id, "code": code, "segments": segments,
+            "ia": ia.to_string(), "ia_pct": position_frise(ia).map(|p| format!("{p:.2}"))}));
+    }
+
+    // Sans date de naissance : attente, puis préparation déclarée.
+    let (attente, depuis): (i64, Option<String>) = sqlx::query_as(&format!("SELECT COUNT(*),MIN(t.date_entree) FROM truie t WHERE {COCHETTES} AND date(t.date_naissance) IS NULL AND NOT EXISTS(SELECT 1 FROM cochette_preparation p WHERE p.truie_id=t.id)"))
         .fetch_one(pool)
         .await?;
     if attente > 0 {
         let du = depuis.as_deref().and_then(parse_stored_date).unwrap_or(today);
-        lignes.push(json!({"stade": "en attente", "bande_id": 0, "code": format!("{attente} en attente"), "en_cours": false,
-            "segment": segment(du, today, format!("{attente} en attente"))}));
+        lignes.push(json!({"stade": "sans date de naissance", "bande_id": 0, "code": "", "segments": [segment(du, today, format!("{attente} en attente"), "cochette")]}));
     }
-    let gestation = load_band_schedule(pool).await?.gestation();
-    let lots: Vec<(String, Option<i64>, Option<String>, Option<String>, i64)> = sqlx::query_as(&format!("SELECT p.date_debut,b.id,b.code,b.date_mb,COUNT(*) FROM cochette_preparation p JOIN truie t ON t.id=p.truie_id LEFT JOIN bande b ON b.id=p.bande_id WHERE {COCHETTES} GROUP BY p.date_debut,b.id ORDER BY p.date_debut"))
+    let lots: Vec<(String, Option<i64>, Option<String>, Option<String>, i64)> = sqlx::query_as(&format!("SELECT p.date_debut,b.id,b.code,date(b.date_mb),COUNT(*) FROM cochette_preparation p JOIN truie t ON t.id=p.truie_id LEFT JOIN bande b ON b.id=p.bande_id WHERE {COCHETTES} AND date(t.date_naissance) IS NULL GROUP BY p.date_debut,b.id ORDER BY p.date_debut"))
         .fetch_all(pool)
         .await?;
     for (date_debut, bande_id, code, date_mb, n) in lots {
         let Some(du) = parse_stored_date(&date_debut) else { continue };
-        let ia = date_mb.as_deref().and_then(parse_stored_date).map(|mb| mb - Duration::days(gestation)).filter(|ia| *ia > du);
+        let ia = ia_de(date_mb.as_deref()).filter(|ia| *ia > du);
         let nom = match &code {
             Some(code) => format!("Préparation · {n} → {code}"),
             None => format!("Préparation · {n}"),
         };
-        lignes.push(json!({"stade": "en préparation", "bande_id": bande_id.unwrap_or(0), "code": format!("{n} en préparation"), "en_cours": true,
-            "segment": segment(du, ia.unwrap_or_else(|| today.max(du + Duration::days(7))), nom),
+        lignes.push(json!({"stade": "en préparation", "bande_id": bande_id.unwrap_or(0), "code": code.unwrap_or_default(),
+            "segments": [segment(du, ia.unwrap_or_else(|| today.max(du + Duration::days(7))), nom, "cochette")],
             "ia": ia.map(|d| d.to_string()), "ia_pct": ia.and_then(position_frise).map(|p| format!("{p:.2}"))}));
     }
     Ok(lignes)
