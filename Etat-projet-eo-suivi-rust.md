@@ -1,8 +1,9 @@
 # EO-Suivi Élevage Rust — État du projet
 
-Version actuelle : **2.125.2** — tableau Aliment du pilotage économique plus compact ; choix des bandes d'une facture limité aux sites cochés ; ancien nom de bande sur la fiche, soins « Plus tard » et point orange sur l'accueil ; porcelets présents sur la page Bandes, bilan des départs prévus, porcs par site sur les bandes.
+Version actuelle : **2.126.0** — fenêtre de déclaration au clic sur la frise, cochettes en préparation (Génétique avancée) ; tableau Aliment du pilotage économique plus compact ; choix des bandes d'une facture limité aux sites cochés ; ancien nom de bande sur la fiche, soins « Plus tard » et point orange sur l'accueil ; porcelets présents sur la page Bandes, bilan des départs prévus, porcs par site sur les bandes.
 
 
+Version Rust 2.126.0 : frise des bandes — clic sur le rond de la prochaine étape ou sur une période : fenêtre avec la page de l’opération (inséminations, déplacement, mises-bas, sevrage, départs), « ✓ Enregistré », accueil rechargé à la fermeture ; page Cochettes — cochettes en préparation (date, bande visée) quand la Génétique avancée est active (migration 0047).
 Version Rust 2.125.2 : pilotage économique, onglet Aliment — une ligne par livraison (date, fournisseur, facture, produit et sites, tonnage, HT, bandes et actions côte à côte) ; « proposition automatique » affichée « auto ».
 Version Rust 2.125.1 : import de facture — seules les bandes présentes sur les sites cochés sont proposées (avec leur nombre d'animaux), liste recalculée au changement de site, de date ou de destination ; liste « Autres bandes » retirée aussi de Pilotage économique.
 Version Rust 2.125.0 : fiche bande — ancien nom affiché sous le nom actuel (journal des renommages) ; accueil — point orange clignotant pour un soin à faire, fenêtre avec produit, dose, voie, aiguille et animaux à traiter, boutons « Validé » et « Plus tard » (report au lendemain, table soin_report, migration 0046).

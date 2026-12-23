@@ -54,6 +54,7 @@ mod factures_csv;
 mod feuille_mise_bas;
 mod fiches_suivi;
 mod genetique_import;
+mod cochettes_prep;
 mod gte_periode;
 mod historique_truie;
 mod improductives;
@@ -437,6 +438,8 @@ pub fn router(state: AppState) -> Router {
         .route("/reformes/criteres", post(reformes_criteres))
         .route("/cochettes", get(cochettes))
         .route("/cochettes/criteres", post(cochettes_criteres))
+        .route("/cochettes/preparation", post(cochettes_prep::declarer))
+        .route("/cochettes/preparation/{id}/retirer", post(cochettes_prep::retirer))
         .route("/ifip", get(ifip))
         .route("/ifip/maj", post(ifip_maj))
         .route("/charcutiers", get(charcutiers))
@@ -8352,6 +8355,9 @@ async fn cochettes(
     ctx.insert("moyennes".into(), averages);
     ctx.insert("candidates".into(), Value::Array(candidates));
     ctx.insert("designees".into(), Value::Array(designated));
+    if session.module_genetique {
+        cochettes_prep::contexte(&state.pool, &mut ctx).await?;
+    }
     render(&state, "cochettes.html", Value::Object(ctx))
 }
 

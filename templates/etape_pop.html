@@ -1,0 +1,82 @@
+<dialog id="etape-pop" class="etape-pop" data-genetique="{% if session.module_genetique %}1{% endif %}"><div class="etape-pop-tete"><h2 id="etape-pop-titre"></h2><b id="etape-pop-ok" role="status" hidden>✓ Enregistré</b><a id="etape-pop-page" href="/" target="_top">Ouvrir en grand</a><button type="button" class="etape-pop-x" aria-label="Fermer">✕</button></div><div id="etape-pop-choix" class="etape-pop-choix"></div><iframe id="etape-pop-cadre" name="eo-fenetre" title="Opération à déclarer"></iframe></dialog>
+<style>
+.acc-frise button.proch{display:block;padding:0;min-width:0;min-height:0;width:14px;height:14px;margin:-7px 0 0 -7px;cursor:pointer;z-index:3;box-shadow:none}
+.acc-frise button.proch::after{content:"";position:absolute;inset:-9px}
+.acc-frise button.proch:hover,.acc-frise button.proch:focus-visible{transform:scale(1.35)}
+.acc-frise .seg[data-etape]{cursor:pointer}
+.acc-frise .seg[data-etape]:hover{filter:brightness(1.08)}
+.etape-pop{border:0;border-radius:14px;padding:0;width:min(1040px,calc(100vw - 24px));height:min(780px,calc(100dvh - 32px));box-shadow:0 18px 50px rgba(0,0,0,.25);overflow:hidden}
+.etape-pop[open]{display:flex;flex-direction:column}
+.etape-pop::backdrop{background:rgba(20,40,30,.35)}
+.etape-pop-tete{display:flex;align-items:center;gap:14px;padding:12px 16px 8px}.etape-pop-tete h2{margin:0;font-size:19px;flex:1}
+#etape-pop-ok{color:#1f4b36;background:#e5f3ea;border:1px solid #9cc9ad;border-radius:999px;padding:5px 12px}
+.etape-pop-x{background:none;border:0;font-size:20px;cursor:pointer;color:inherit;padding:4px 8px;min-width:0}
+.etape-pop-choix{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px 10px;border-bottom:1px solid #e3ebe5}
+.etape-pop-choix button{background:#eef4f0;color:#1f4b36;border:0;border-radius:999px;padding:8px 14px;font-weight:700;cursor:pointer}
+.etape-pop-choix button[aria-pressed=true]{background:#2f6b4f;color:#fff}
+.etape-pop iframe{flex:1;border:0;width:100%}
+@media(max-width:600px){.etape-pop-tete h2{font-size:16px}#etape-pop-page{display:none}}
+</style>
+<script>
+(function(){
+  var pop=document.getElementById('etape-pop');
+  if(!pop||pop.dataset.pret||window.name==='eo-fenetre')return;
+  pop.dataset.pret='1';
+  var cadre=document.getElementById('etape-pop-cadre'), choix=document.getElementById('etape-pop-choix'), page=document.getElementById('etape-pop-page'), modifie=false, envoi=false;
+  var enregistre=document.getElementById('etape-pop-ok');
+  function operations(etape,id,code){
+    var bande=encodeURIComponent(code);
+    var ia=['Inséminations','/inseminations?bande='+id], truies=['Déplacer les truies','/transferts?bande='+bande+'#deplacer-truies'];
+    var liste={
+      'Insémination':[ia],
+      'Échographie':[['Échographies','/inseminations?bande='+id],truies],
+      'Gestante':[truies,['Échographies','/inseminations?bande='+id]],
+      'Entrée maternité':[truies],
+      'Mise-bas':[['Mises-bas','/maternite?bande_id='+id],truies],
+      'Sevrage':[['Sevrage','/bande/'+id+'/sevrage'],truies],
+      'Transfert engraissement':[['Déplacer toute une salle','/transferts?bande='+bande+'#deplacer-salle'],['Déplacer des porcs','/transferts?bande='+bande+'#deplacer-porcs']],
+      'Aliment finition':[['Fiche de la bande','/bande/'+id]],
+      'Départ abattoir':[['Départs abattoir','/departs']]
+    }[etape]||[['Fiche de la bande','/bande/'+id]];
+    if(pop.dataset.genetique&&etape==='Insémination')liste.push(['Cochettes en préparation','/cochettes#preparation']);
+    return liste;
+  }
+  function montrer(url,bouton){
+    choix.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',b===bouton?'true':'false')});
+    enregistre.hidden=true;page.href=url;cadre.src=url;
+  }
+  function ouvrir(e){
+    var el=e.currentTarget;if(!el.dataset.etape)return;
+    document.getElementById('etape-pop-titre').textContent=el.dataset.etape+' · '+el.dataset.code+' — '+el.dataset.date;
+    choix.innerHTML='';modifie=false;envoi=false;
+    operations(el.dataset.etape,el.dataset.id,el.dataset.code).forEach(function(o,i){
+      var b=document.createElement('button');b.type='button';b.textContent=o[0];
+      b.addEventListener('click',function(){montrer(o[1],b)});choix.appendChild(b);
+      if(i===0)montrer(o[1],b);
+    });
+    if(pop.showModal)pop.showModal();else pop.setAttribute('open','');
+  }
+  // La page ouverte dans la fenêtre signale ses envois et ses réussites.
+  window.addEventListener('message',function(e){
+    if(e.origin!==location.origin||e.source!==cadre.contentWindow)return;
+    if(e.data==='eo-envoi'){modifie=true;envoi=true;enregistre.hidden=true}
+    if(e.data==='eo-enregistre'){envoi=false;enregistre.hidden=false}
+  });
+  // Envoi par rechargement complet : la page qui revient est une page normale
+  // (réussite) ou la page d'erreur, sans <main class="rust-main">.
+  cadre.addEventListener('load',function(){
+    if(!envoi)return;envoi=false;
+    try{enregistre.hidden=!cadre.contentDocument.querySelector('main.rust-main')}catch(e){}
+  });
+  function brancher(){
+    document.querySelectorAll('.acc-frise [data-etape]').forEach(function(el){
+      el.addEventListener('click',ouvrir);
+      if(el.tagName!=='BUTTON')el.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();ouvrir(e)}});
+    });
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',brancher);else brancher();
+  pop.querySelector('.etape-pop-x').addEventListener('click',function(){pop.close()});
+  pop.addEventListener('click',function(e){if(e.target===pop)pop.close()});
+  pop.addEventListener('close',function(){cadre.src='about:blank';if(modifie)location.reload()});
+})();
+</script>

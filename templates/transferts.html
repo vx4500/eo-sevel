@@ -74,6 +74,19 @@
     majTotal();
   }
   src.addEventListener('change',dessiner); dst.addEventListener('change',dessiner);
+  // Bande demandée (fenêtre ouverte depuis la frise) : salle, case et truies présélectionnées.
+  var voulue=new URLSearchParams(location.search).get('bande');
+  if(voulue){
+    var salle=salles.filter(function(s){return !s.mater&&s.porcs>0&&s.bandes.indexOf(voulue)>=0;})[0];
+    if(salle){src.value=String(salle.id);dessiner();}
+    document.addEventListener('DOMContentLoaded',function(){
+      var porcs=document.querySelector('#deplacer-porcs select[name=source]');
+      var option=porcs&&Array.prototype.filter.call(porcs.options,function(o){return o.value.indexOf('case:')===0&&o.text.indexOf('bande '+voulue+' ')>=0;})[0];
+      if(option)porcs.value=option.value;
+      var cherche=location.hash==='#deplacer-truies'&&document.querySelector('#deplacer-truies .eo-truie-recherche');
+      if(cherche)setTimeout(function(){cherche.value=voulue;cherche.dispatchEvent(new Event('input',{bubbles:true}));},0);
+    });
+  }
 })();
 </script>
 
@@ -95,7 +108,7 @@
     <label>Note<input name="note"></label><button>Enregistrer le transfert</button>
   </form>
 
-  <form class="card" method="post" action="/transferts/truies">
+  <form class="card" method="post" action="/transferts/truies" id="deplacer-truies">
     <h2>Déplacer des truies</h2>
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <label>Destination<select name="case_dest_id" required><option value="">Choisir…</option>{% for c in cases %}<option value="{{ c.case_id }}">{{ c.site }} · {{ c.salle }} · {{ c.case_nom }}</option>{% endfor %}</select></label>

@@ -192,6 +192,16 @@
     #page-alert .page-alert-close{background:transparent;border:0;color:inherit;font-size:20px;line-height:1;
       padding:0 4px;cursor:pointer}
   </style>
+  <script>
+  // Page ouverte dans la fenêtre d'une étape de la frise : menus masqués, et la
+  // page d'origine est prévenue des envois (« eo:contenu-actualise » = réussi).
+  if(window.name==='eo-fenetre'&&window.top!==window){
+    document.documentElement.classList.add('en-fenetre');
+    document.addEventListener('submit',function(){window.parent.postMessage('eo-envoi',location.origin)},true);
+    document.addEventListener('eo:contenu-actualise',function(){window.parent.postMessage('eo-enregistre',location.origin)});
+  }
+  </script>
+  <style>.en-fenetre .rust-nav,.en-fenetre .nav-pouce,.en-fenetre .rust-footer,.en-fenetre .fil-ariane,.en-fenetre .section-tabs,.en-fenetre .farm-alert-panel,.en-fenetre #fab,.en-fenetre #fab-panel{display:none!important}.en-fenetre body{padding-bottom:0}.en-fenetre .rust-main{padding-top:8px;margin-top:0}</style>
 </head>
 <body class="{% block body_class %}{% endblock %}">
 {% if session %}
