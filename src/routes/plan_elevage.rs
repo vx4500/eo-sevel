@@ -172,6 +172,24 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
     let instant = chrono::Utc::now().timestamp();
     let mut salles = super::ambiance::salles(&state.pool).await?;
     for salle in &mut salles {
+        if let Some(id) = salle.get("id").and_then(Value::as_i64) {
+            let inoccupee = super::salles::inoccupee(&state.pool, id).await.unwrap_or(false);
+            if let Some(objet) = salle.as_object_mut() {
+                objet.insert("inoccupee".into(), json!(inoccupee));
+                // Sans porc et hors maternité, la bande notée par la régulation
+                // est celle d'un lot déjà parti : ne pas l'afficher.
+                let type_salle: Option<String> = sqlx::query_scalar("SELECT type FROM salle WHERE id=?")
+                    .bind(id)
+                    .fetch_optional(&state.pool)
+                    .await?
+                    .flatten();
+                let porcs = super::salles::animaux(&state.pool, id).await?.1;
+                if porcs == 0 && !type_salle.unwrap_or_default().to_lowercase().starts_with("mater") {
+                    objet.insert("bande".into(), Value::Null);
+                    objet.insert("jour_bande".into(), Value::Null);
+                }
+            }
+        }
         if salle.get("a_mesure") == Some(&json!(true)) {
             continue;
         }

@@ -63,6 +63,7 @@ pub async fn init(pool: &SqlitePool) -> anyhow::Result<()> {
     completer_vitrine(pool).await?;
     apparence_comme_un_eleveur(pool).await?;
     plan_demo(pool).await?;
+    sanitaire_demo(pool).await?;
     ambiance_fictive(pool).await?;
     soupe_fictive(pool).await?;
     completer_economie(pool).await?;
@@ -152,6 +153,42 @@ async fn plan_demo(pool: &SqlitePool) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Plan sanitaire fictif, pour que l'accueil montre des vaccins à faire : un
+/// en retard, un pour aujourd'hui, les autres à venir ; le reste est pointé
+/// fait. Posé une seule fois, et seulement si la démo n'a aucun acte.
+async fn sanitaire_demo(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let demo: Option<String> = sqlx::query_scalar("SELECT valeur FROM parametre WHERE cle='demo_portal'")
+        .fetch_optional(&mut *tx)
+        .await?;
+    anyhow::ensure!(demo.as_deref() == Some("1"), "Plan sanitaire fictif réservé à la démonstration");
+    let actes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM acteprotocole").fetch_one(&mut *tx).await?;
+    if actes > 0 {
+        tx.commit().await?;
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO acteprotocole(libelle,cible,reference,jour,produit,dose,unite,voie,aiguille,categorie,actif) VALUES \
+         ('Vermifugation','truie','mise_bas',3,'Vermifuge (démo)','1','ml pour 33 kg','sous-cutanée','1,6 × 30 mm','traitement',1), \
+         ('Grippe porcine','truie','mise_bas',14,'Vaccin grippe (démo)','2','ml','intramusculaire','1,6 × 38 mm','vaccin',1), \
+         ('Parvovirose-rouget','truie','mise_bas',42,'Vaccin parvovirose-rouget (démo)','2','ml','intramusculaire','1,6 × 38 mm','vaccin',1)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    // Tout ce qui est passé est fait, sauf la grippe des dix derniers jours.
+    sqlx::query(
+        "INSERT INTO acterealise(acte_id,bande_id,date_realise,note) \
+         SELECT a.id,b.id,date(b.date_mb,printf('%+d day',a.jour)),'Fait (démo)' \
+         FROM acteprotocole a JOIN bande b ON b.active=1 AND b.date_mb IS NOT NULL \
+         WHERE date(b.date_mb,printf('%+d day',a.jour))<date('now','localtime') \
+           AND NOT (a.libelle='Grippe porcine' AND date(b.date_mb,printf('%+d day',a.jour))>=date('now','localtime','-10 day'))",
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1331,6 +1368,31 @@ mod tests {
         assert!(ambiance_fictive(&p).await.is_err(), "jamais sur une vraie base");
         Ok(())
     }
+    #[tokio::test]
+    async fn les_vaccins_de_la_demo_ont_un_retard_et_un_du_jour() -> anyhow::Result<()> {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+        sqlx::raw_sql("CREATE TABLE parametre(cle TEXT PRIMARY KEY,valeur TEXT); INSERT INTO parametre VALUES('demo_portal','1');
+          CREATE TABLE bande(id INTEGER PRIMARY KEY,code TEXT,date_mb TEXT,active INTEGER);
+          CREATE TABLE acteprotocole(id INTEGER PRIMARY KEY,libelle TEXT,cible TEXT,reference TEXT,jour INTEGER,produit TEXT,dose TEXT,unite TEXT,voie TEXT,aiguille TEXT,categorie TEXT,actif INTEGER);
+          CREATE TABLE acterealise(id INTEGER PRIMARY KEY,acte_id INTEGER,bande_id INTEGER,date_realise TEXT,note TEXT);
+          INSERT INTO bande VALUES(1,'B1',date('now','localtime'),1),(2,'B2',date('now','localtime','-21 days'),1),(3,'B3',date('now','localtime','-42 days'),1);").execute(&p).await?;
+        super::sanitaire_demo(&p).await?;
+        super::sanitaire_demo(&p).await?;
+        let actes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM acteprotocole").fetch_one(&p).await?;
+        assert_eq!(actes, 3);
+        let faits: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT a.libelle,r.bande_id FROM acterealise r JOIN acteprotocole a ON a.id=r.acte_id ORDER BY 1,2",
+        )
+        .fetch_all(&p)
+        .await?;
+        // Grippe de B2 (il y a 7 j) en retard, rappel de B3 pour aujourd'hui.
+        assert_eq!(
+            faits,
+            vec![("Grippe porcine".into(), 3), ("Vermifugation".into(), 2), ("Vermifugation".into(), 3)]
+        );
+        Ok(())
+    }
+
     #[test]
     fn partage_des_animaux_et_des_salles() {
         assert_eq!(partager(10, 3), vec![4, 3, 3]);
