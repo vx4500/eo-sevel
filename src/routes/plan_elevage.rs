@@ -176,6 +176,7 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
             let inoccupee = super::salles::inoccupee(&state.pool, id).await.unwrap_or(false);
             if let Some(objet) = salle.as_object_mut() {
                 objet.insert("inoccupee".into(), json!(inoccupee));
+                objet.insert("ventil_manuel".into(), json!(vitesse_manuelle(&state.pool, id).await));
                 // Sans porc et hors maternité, la bande notée par la régulation
                 // est celle d'un lot déjà parti : ne pas l'afficher.
                 let type_salle: Option<String> = sqlx::query_scalar("SELECT type FROM salle WHERE id=?")
@@ -788,6 +789,10 @@ pub(super) async fn salle_reglage(
 ) -> AppResult<Response> {
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
+    if let Some(pct) = form_f64(&form, "ventil_manuel") {
+        commander_vitesse(&state.pool, salle_id, pct, &session.identifiant).await?;
+        return Ok(axum::Json(json!({ "ok": true })).into_response());
+    }
     if ["pas_consigne", "pas_hygro", "pas_ventil", "raz"].iter().any(|c| form.contains_key(*c)) {
         ajuster_salle(&state.pool, salle_id, &form).await?;
         return Ok(axum::Json(json!({ "ok": true })).into_response());
@@ -829,6 +834,82 @@ pub(super) async fn salle_reglage(
     .execute(&state.pool)
     .await?;
     Ok(axum::Json(json!({ "ok": true })).into_response())
+}
+
+/// Variateur d'une salle sans régulation : sa vitesse se règle à la main.
+/// Rend son chemin Zigbee, ou rien si la salle est régulée ou sans variateur.
+async fn variateur_manuel(pool: &SqlitePool, salle_id: i64) -> Option<String> {
+    let actif: Option<i64> = sqlx::query_scalar("SELECT actif FROM ambiance_salle WHERE salle_id=?")
+        .bind(salle_id)
+        .fetch_optional(pool)
+        .await
+        .ok()?;
+    if actif.unwrap_or(0) != 0 {
+        return None;
+    }
+    let chemin = super::mcp::variateur_zigbee(pool, salle_id).await.ok().flatten()?;
+    chemin.trim().ends_with("/brightness").then_some(chemin)
+}
+
+/// Vitesse à afficher : la commande qui vient de partir tant que l'appareil
+/// n'a pas répondu, sinon la dernière valeur reçue.
+async fn vitesse_manuelle(pool: &SqlitePool, salle_id: i64) -> Option<f64> {
+    let chemin = variateur_manuel(pool, salle_id).await?;
+    let ieee = chemin.trim().strip_suffix("/brightness")?;
+    let en_route: Option<String> = sqlx::query_scalar(
+        "SELECT charge FROM zigbee_commande WHERE ieee=?1 AND demande>=?2 AND charge LIKE '%brightness%' \
+         AND demande>=COALESCE((SELECT ts FROM zigbee_valeur WHERE ieee=?1 AND cle='brightness'),0) \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(ieee)
+    .bind(chrono::Utc::now().timestamp() - 30)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let envoyee = en_route
+        .and_then(|charge| serde_json::from_str::<Value>(&charge).ok())
+        .and_then(|charge| charge["brightness"].as_f64());
+    match envoyee {
+        Some(valeur) => Some(crate::regul_core::variateur_vers_pourcent(valeur)),
+        None => super::mcp::pourcent_variateur(pool, &chemin).await,
+    }
+}
+
+async fn commander_vitesse(pool: &SqlitePool, salle_id: i64, pct: f64, auteur: &str) -> AppResult<()> {
+    let Some(chemin) = variateur_manuel(pool, salle_id).await else {
+        return Err(AppError::Invalid(
+            "Cette salle n'a pas de ventilateur réglable à la main".into(),
+        ));
+    };
+    if super::ambiance::etat_demon(pool).await["actif"].as_bool() != Some(true) {
+        return Err(AppError::Invalid(
+            "La régulation ne tourne pas : la commande ne partirait pas".into(),
+        ));
+    }
+    let pct = if pct.is_finite() { pct.clamp(0.0, 100.0).round() } else { return Ok(()) };
+    let eteint = super::mcp::pourcent_variateur(pool, &chemin).await == Some(0.0);
+    // Un forçage en cours remettrait l'ancienne vitesse à son échéance.
+    sqlx::query("UPDATE ambiance_salle SET forcage_pct=NULL,forcage_fin=NULL,forcage_retour=NULL WHERE salle_id=?")
+        .bind(salle_id)
+        .execute(pool)
+        .await?;
+    let envoi = |e: String| AppError::Invalid(format!("Commande impossible : {e}"));
+    super::mcp::commander_variateur(pool, &chemin, pct).await.map_err(envoi)?;
+    if eteint && pct > 0.0 {
+        let marche = chemin.trim().replace("/brightness", "/state");
+        super::mcp::commander_variateur(pool, &marche, 1.0).await.map_err(envoi)?;
+    }
+    sqlx::query(
+        "INSERT INTO journal(horodatage,utilisateur,action,objet,detail,chemin) \
+         VALUES(CURRENT_TIMESTAMP,?,'ventilation_manuelle',(SELECT nom FROM salle WHERE id=?),?,'/ambiance/plan')",
+    )
+    .bind(auteur)
+    .bind(salle_id)
+    .bind(format!("{pct:.0} %"))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Boutons − / + des vignettes d'une salle : la consigne, le seuil
@@ -1058,6 +1139,42 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(fixe, (20.5, 40.0, 40.0));
+        pool.close().await;
+        let _ = std::fs::remove_file(&chemin);
+        Ok(())
+    }
+
+    /// Sans régulation, le variateur se commande à la main ; une salle régulée
+    /// reste à la régulation.
+    #[tokio::test]
+    async fn le_ventilateur_se_regle_a_la_main_sans_regulation() -> anyhow::Result<()> {
+        let chemin = std::env::temp_dir().join(format!("eo-plan-manuel-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&chemin)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        crate::db::init(&pool).await?;
+        sqlx::raw_sql(
+            "INSERT INTO site(id,code) VALUES(1,'S');\
+             INSERT INTO salle(id,site_id,nom,type) VALUES(1,1,'E1','engraissement'),(2,1,'E2','engraissement');\
+             INSERT INTO ambiance_salle(salle_id,actif) VALUES(1,0),(2,1);\
+             INSERT INTO ipx_point(hote,chemin,nom,role,salle_id) VALUES('zigbee','0xaa/brightness','v1','ventilation',1),('zigbee','0xbb/brightness','v2','ventilation',2);\
+             INSERT INTO zigbee_valeur(ieee,cle,valeur,ts) VALUES('0xaa','brightness',51,1);\
+             INSERT OR REPLACE INTO ambiance_heartbeat(id,ts,cycles,erreurs) VALUES(1,strftime('%s','now'),1,0);",
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(super::vitesse_manuelle(&pool, 1).await, Some(20.0));
+        super::commander_vitesse(&pool, 1, 40.0, "essai").await?;
+        let charge: String = sqlx::query_scalar("SELECT charge FROM zigbee_commande ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(charge, "{\"brightness\":102}");
+        assert_eq!(super::vitesse_manuelle(&pool, 1).await, Some(40.0));
+        assert_eq!(super::vitesse_manuelle(&pool, 2).await, None);
+        assert!(super::commander_vitesse(&pool, 2, 40.0, "essai").await.is_err());
         pool.close().await;
         let _ = std::fs::remove_file(&chemin);
         Ok(())

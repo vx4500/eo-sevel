@@ -623,17 +623,23 @@
         (s.courbe_ecart ? ' <b>' + (s.courbe_ecart > 0 ? '+' : '') + nb(s.courbe_ecart, 1) + ' °C</b><button type="button" data-raz="consigne">↺ Courbe seule</button>' : '') + '</p>';
       var hygroReglable = reglable && s.hygro_cible != null && s.hygro_influence > 0;
       var mini = s.vise_ventil_min, maxi = s.vise_ventil_max;
+      // Salle sans régulation mais avec variateur : vitesse choisie à la main.
+      var manuel = modifier && !s.actif && s.ventil_manuel != null;
+      var vitesse = manuel ? s.ventil_manuel : s.ventil;
       h += '<div class="fs-deux"><div>Humidité<b>' + nb(s.h, 0) + ' %</b>' +
         (hygroReglable ? stepper('pas_hygro', 5, s.hygro_cible, 0, ' %', 40, 90, 'ventile dès') : '') + '</div>' +
-        '<div>Ventilation<b>' + nb(s.ventil, 0) + ' %</b><i><u style="width:' + Math.max(0, Math.min(100, s.ventil || 0)) + '%"></u></i>' +
+        '<div>Ventilation' + (manuel ? stepper('ventil_manuel', 5, vitesse, 0, ' %', 0, 100, 'à la main') : '<b>' + nb(vitesse, 0) + ' %</b>') +
+        '<i><u style="width:' + Math.max(0, Math.min(100, vitesse || 0)) + '%"></u></i>' +
         (reglable && mini != null ? stepper('pas_ventil', 5, mini, 0, ' %', 0, mini >= maxi ? 100 : Math.max(mini, maxi - 5), mini >= maxi ? 'fixe' : 'mini') : '') + '</div></div>';
       if (reglable && s.suit_courbe && s.courbe_ecart_ventil) h += '<p class="fs-courbe">Ventilation mini : courbe <b>' + (s.courbe_ecart_ventil > 0 ? '+' : '') + nb(s.courbe_ecart_ventil, 0) + ' %</b><button type="button" data-raz="ventil">↺ Courbe seule</button></p>';
-      if (reglable) h += '<p class="plan-message" id="plan-message"></p>';
+      if (reglable || manuel) h += '<p class="plan-message" id="plan-message"></p>';
       h += '<p class="fs-etat">' + m[0] + ' ' + esc(m[1]) + (s.message ? ' · ' + esc(s.message) : '') +
         (s.mesure_age_texte ? ' · mesure ' + esc(s.mesure_age_texte) : '') + '</p>';
       h += blocAlertes(s.alertes);
       h += '<div id="plan-histo-place"></div>';
-      if (!s.configuree) {
+      if (manuel) {
+        h += '<p class="muted">Pas de régulation dans cette salle : la vitesse reste celle choisie ici et ne suit pas la température.</p>';
+      } else if (!s.configuree) {
         h += '<p class="muted">Salle pas encore raccordée à la régulation.</p>';
       } else if (modifier) {
         var fige = s.suit_courbe ? ' disabled' : '';
@@ -657,7 +663,7 @@
   var attente = null;
   function envoyer(salleId, donnees){
     return poster('/ambiance/plan/salle/' + salleId + '/reglage', donnees)
-      .then(function(){ message('Enregistré — appliqué au prochain cycle'); return charger(); })
+      .then(function(){ message(donnees.ventil_manuel != null ? 'Envoyé au ventilateur' : 'Enregistré — appliqué au prochain cycle'); return charger(); })
       .catch(function(e){ message(e.message, true); return charger(); });
   }
   function envoyerPas(){
@@ -670,10 +676,13 @@
     var n = v + parseFloat(b.dataset.delta);
     n = Math.round(Math.min(Math.max(n, Math.min(v, +el.dataset.min)), Math.max(v, +el.dataset.max)) * 10) / 10;
     if (n == v) { message('Limite atteinte', true); return; }
+    var k = b.dataset.pas, manuel = k == 'ventil_manuel';
+    if (manuel && n == 0 && !confirm('Arrêter le ventilateur ?')) return;
     if (attente && attente.salle != ouvert.ref_id) envoyerPas();
     if (!attente) attente = {salle: ouvert.ref_id, d: {}};
-    var k = b.dataset.pas;
-    attente.d[k] = Math.round(((attente.d[k] || 0) + n - v) * 10) / 10;
+    // La vitesse à la main part telle quelle, les autres réglages en écart.
+    attente.d[k] = manuel ? n : Math.round(((attente.d[k] || 0) + n - v) * 10) / 10;
+    if (manuel) b.closest('.fs-deux>div').querySelector('u').style.width = n + '%';
     el.dataset.v = n; el.textContent = nb(n, +el.dataset.dec) + el.dataset.unite;
     message('…');
     clearTimeout(attente.minuterie); attente.minuterie = setTimeout(envoyerPas, 700);

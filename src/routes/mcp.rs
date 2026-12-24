@@ -355,14 +355,14 @@ fn l_forcage_actif(l: Option<&LigneAmbiance>) -> bool {
 
 /// Variateur Zigbee rangé pour la ventilation de la salle (table ipx_point,
 /// rôle ventilation, hôte zigbee) : chemin « <ieee>/brightness ».
-async fn variateur_zigbee(pool: &SqlitePool, salle_id: i64) -> Result<Option<String>, String> {
+pub(super) async fn variateur_zigbee(pool: &SqlitePool, salle_id: i64) -> Result<Option<String>, String> {
     sqlx::query_scalar(
         "SELECT COALESCE(NULLIF(chemin_ecriture,''),chemin) FROM ipx_point WHERE salle_id=? AND role='ventilation' AND hote='zigbee' AND actif=1 ORDER BY ordre,id LIMIT 1",
     ).bind(salle_id).fetch_optional(pool).await.map_err(|e| e.to_string())
 }
 
 /// Pourcentage réel d'un variateur Zigbee d'après la dernière valeur reçue.
-async fn pourcent_variateur(pool: &SqlitePool, chemin: &str) -> Option<f64> {
+pub(super) async fn pourcent_variateur(pool: &SqlitePool, chemin: &str) -> Option<f64> {
     let ieee = chemin.trim().strip_suffix("/brightness")?;
     let brightness: Option<f64> = sqlx::query_scalar("SELECT valeur FROM zigbee_valeur WHERE ieee=? AND cle='brightness'")
         .bind(ieee).fetch_optional(pool).await.ok().flatten().flatten();
@@ -373,7 +373,7 @@ async fn pourcent_variateur(pool: &SqlitePool, chemin: &str) -> Option<f64> {
 
 /// Dépose une consigne pour un variateur Zigbee (publiée dans la seconde par
 /// le pont d'eo-regul).
-async fn commander_variateur(pool: &SqlitePool, chemin: &str, pct: f64) -> Result<(), String> {
+pub(super) async fn commander_variateur(pool: &SqlitePool, chemin: &str, pct: f64) -> Result<(), String> {
     let (ieee, cle) = chemin.trim().split_once('/').ok_or("chemin Zigbee invalide")?;
     let valeur = if cle == "brightness" { crate::regul_core::pourcent_vers_variateur(pct) } else { pct };
     let charge = match cle {
