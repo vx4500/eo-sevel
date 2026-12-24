@@ -176,6 +176,7 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
             let inoccupee = super::salles::inoccupee(&state.pool, id).await.unwrap_or(false);
             if let Some(objet) = salle.as_object_mut() {
                 objet.insert("inoccupee".into(), json!(inoccupee));
+                objet.insert("variateur_manuel".into(), json!(variateur_manuel(&state.pool, id).await.is_some()));
                 objet.insert("ventil_manuel".into(), json!(vitesse_manuelle(&state.pool, id).await));
                 // Sans porc et hors maternité, la bande notée par la régulation
                 // est celle d'un lot déjà parti : ne pas l'afficher.
@@ -257,6 +258,41 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
         };
         objet.insert(cle, valeur.unwrap_or(Value::Null));
         cle_mesure_age(objet, instant - ts);
+    }
+    // Sondes hors salle (frigo…) : seuils réglables ici, et leurs alarmes
+    // (celles d'une salle arrivent déjà avec la salle).
+    let sondes: Vec<(String, Option<f64>, Option<f64>)> = sqlx::query_as(
+        "SELECT a.ieee,a.t_min,a.t_max FROM zigbee_appareil a WHERE a.categorie='sonde' \
+         AND a.ieee IN (SELECT libelle FROM plan_repere WHERE type='zigbee') \
+         AND NOT EXISTS(SELECT 1 FROM ipx_point p WHERE p.hote='zigbee' \
+                        AND p.chemin LIKE a.ieee||'/%' AND p.salle_id IS NOT NULL)",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for (ieee, t_min, t_max) in sondes {
+        let alertes: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT a.id,a.type,a.gravite,a.message,strftime('%d/%m à %Hh%M', z.jusqu_a, 'localtime') \
+             FROM ambiance_alerte a \
+             LEFT JOIN alerte_sourdine z ON z.salle_id=0 AND z.type=a.type AND z.jusqu_a>datetime('now') \
+             WHERE a.salle_id IS NULL AND a.fin IS NULL AND a.type LIKE 'zigbee%:'||? ORDER BY a.debut",
+        )
+        .bind(&ieee)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
+        if let Some(objet) = zigbee.get_mut(&ieee).and_then(Value::as_object_mut) {
+            objet.insert("seuils".into(), json!({ "min": t_min, "max": t_max }));
+            objet.insert(
+                "alertes".into(),
+                json!(alertes
+                    .into_iter()
+                    .map(|(id, type_alerte, gravite, message, coupee)| json!({
+                        "id": id, "salle_id": 0, "type": type_alerte, "gravite": gravite,
+                        "message": message, "coupee_jusqu_a": coupee,
+                    }))
+                    .collect::<Vec<_>>()),
+            );
+        }
     }
     // Détecteurs de vibration (marche d'une machine : compresseur…) :
     // démarrages des dernières 24 h et ancienneté du dernier.
@@ -836,6 +872,65 @@ pub(super) async fn salle_reglage(
     Ok(axum::Json(json!({ "ok": true })).into_response())
 }
 
+/// Seuils d'alerte d'une sonde hors salle (frigo…), réglés depuis le plan.
+pub(super) async fn sonde_seuils(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionData>,
+    Path(ieee): Path<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult<Response> {
+    require_writer(&session)?;
+    verify_csrf(&session, &form)?;
+    regler_seuils(&state.pool, &ieee, form_f64(&form, "t_min"), form_f64(&form, "t_max"), &session.identifiant).await?;
+    Ok(axum::Json(json!({ "ok": true })).into_response())
+}
+
+/// Seul le seuil envoyé change.
+async fn regler_seuils(
+    pool: &SqlitePool,
+    ieee: &str,
+    t_min: Option<f64>,
+    t_max: Option<f64>,
+    auteur: &str,
+) -> AppResult<()> {
+    let actuel: Option<(String, Option<f64>, Option<f64>)> = sqlx::query_as(
+        "SELECT a.nom,a.t_min,a.t_max FROM zigbee_appareil a WHERE a.ieee=?1 AND a.categorie='sonde' \
+         AND NOT EXISTS(SELECT 1 FROM ipx_point p WHERE p.hote='zigbee' \
+                        AND p.chemin LIKE ?1||'/%' AND p.salle_id IS NOT NULL)",
+    )
+    .bind(ieee)
+    .fetch_optional(pool)
+    .await?;
+    let Some((nom, bas, haut)) = actuel else {
+        return Err(AppError::Invalid("Cette sonde se règle avec sa salle".into()));
+    };
+    let bas = t_min.or(bas);
+    let haut = t_max.or(haut);
+    if [bas, haut].iter().flatten().any(|v| !(-40.0..=60.0).contains(v)) {
+        return Err(AppError::Invalid("Un seuil reste entre -40 et 60 °C".into()));
+    }
+    if matches!((bas, haut), (Some(b), Some(h)) if b >= h) {
+        return Err(AppError::Invalid("Le seuil bas doit rester sous le seuil haut".into()));
+    }
+    sqlx::query("UPDATE zigbee_appareil SET t_min=?,t_max=? WHERE ieee=?")
+        .bind(bas)
+        .bind(haut)
+        .bind(ieee)
+        .execute(pool)
+        .await?;
+    let texte = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{v}"));
+    sqlx::query(
+        "INSERT INTO journal(horodatage,utilisateur,action,objet,detail,chemin) \
+         VALUES(CURRENT_TIMESTAMP,?,'seuils_sonde',?,?,'/ambiance/plan')",
+    )
+    .bind(auteur)
+    .bind(nom)
+    .bind(format!("{} à {} °C", texte(bas), texte(haut)))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Variateur d'une salle sans régulation : sa vitesse se règle à la main.
 /// Rend son chemin Zigbee, ou rien si la salle est régulée ou sans variateur.
 async fn variateur_manuel(pool: &SqlitePool, salle_id: i64) -> Option<String> {
@@ -872,7 +967,22 @@ async fn vitesse_manuelle(pool: &SqlitePool, salle_id: i64) -> Option<f64> {
         .and_then(|charge| charge["brightness"].as_f64());
     match envoyee {
         Some(valeur) => Some(crate::regul_core::variateur_vers_pourcent(valeur)),
-        None => super::mcp::pourcent_variateur(pool, &chemin).await,
+        None => match super::mcp::pourcent_variateur(pool, &chemin).await {
+            Some(valeur) => Some(valeur),
+            // Certains variateurs n'annoncent jamais leur vitesse : on montre
+            // alors la dernière demandée.
+            None => sqlx::query_scalar::<_, String>(
+                "SELECT charge FROM zigbee_commande WHERE ieee=? AND charge LIKE '%brightness%' ORDER BY id DESC LIMIT 1",
+            )
+            .bind(ieee)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|charge| serde_json::from_str::<Value>(&charge).ok())
+            .and_then(|charge| charge["brightness"].as_f64())
+            .map(crate::regul_core::variateur_vers_pourcent),
+        },
     }
 }
 
@@ -1175,6 +1285,51 @@ mod tests {
         assert_eq!(super::vitesse_manuelle(&pool, 1).await, Some(40.0));
         assert_eq!(super::vitesse_manuelle(&pool, 2).await, None);
         assert!(super::commander_vitesse(&pool, 2, 40.0, "essai").await.is_err());
+        // Un variateur muet sur sa vitesse reste réglable : on retient la
+        // dernière demandée, même ancienne.
+        sqlx::raw_sql(
+            "INSERT INTO salle(id,site_id,nom,type) VALUES(3,1,'PS3','ps');\
+             INSERT INTO ipx_point(hote,chemin,nom,role,salle_id) VALUES('zigbee','0xcc/brightness','v3','ventilation',3);",
+        )
+        .execute(&pool)
+        .await?;
+        assert!(super::variateur_manuel(&pool, 3).await.is_some());
+        assert_eq!(super::vitesse_manuelle(&pool, 3).await, None);
+        super::commander_vitesse(&pool, 3, 25.0, "essai").await?;
+        sqlx::query("UPDATE zigbee_commande SET demande=1").execute(&pool).await?;
+        assert_eq!(super::vitesse_manuelle(&pool, 3).await, Some(25.0));
+        pool.close().await;
+        let _ = std::fs::remove_file(&chemin);
+        Ok(())
+    }
+
+    /// Seuils d'une sonde hors salle : un seul côté change, le bas reste sous
+    /// le haut, une sonde de salle ne se règle pas ici.
+    #[tokio::test]
+    async fn les_seuils_dune_sonde_seule_se_reglent() -> anyhow::Result<()> {
+        let chemin = std::env::temp_dir().join(format!("eo-plan-seuils-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&chemin)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        crate::db::init(&pool).await?;
+        sqlx::raw_sql(
+            "INSERT INTO site(id,code) VALUES(1,'S');\
+             INSERT INTO salle(id,site_id,nom,type) VALUES(1,1,'E1','engraissement');\
+             INSERT INTO zigbee_appareil(ieee,nom,categorie,t_min,t_max) VALUES('0xf1','Frigo','sonde',2,8),('0xf2','S1','sonde',NULL,NULL);\
+             INSERT INTO ipx_point(hote,chemin,nom,role,salle_id) VALUES('zigbee','0xf2/temperature','t','temperature',1);",
+        )
+        .execute(&pool)
+        .await?;
+        super::regler_seuils(&pool, "0xf1", Some(1.5), None, "essai").await?;
+        let seuils: (f64, f64) = sqlx::query_as("SELECT t_min,t_max FROM zigbee_appareil WHERE ieee='0xf1'")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(seuils, (1.5, 8.0));
+        assert!(super::regler_seuils(&pool, "0xf1", Some(9.0), None, "essai").await.is_err());
+        assert!(super::regler_seuils(&pool, "0xf2", Some(10.0), None, "essai").await.is_err());
         pool.close().await;
         let _ = std::fs::remove_file(&chemin);
         Ok(())

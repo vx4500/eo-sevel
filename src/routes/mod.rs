@@ -226,6 +226,7 @@ pub fn router(state: AppState) -> Router {
         .route("/demandes-ia/{id}/installer", post(demandes_ia::installer))
         .route("/demandes-ia/{id}/abandonner", post(demandes_ia::abandonner))
         .route("/ambiance/plan/salle/{id}/reglage", post(plan_elevage::salle_reglage))
+        .route("/ambiance/plan/sonde/{ieee}/seuils", post(plan_elevage::sonde_seuils))
         .route("/ambiance/eclairage", get(eclairage::page))
         .route("/ambiance/eclairage/etat.json", get(eclairage::etat_json))
         .route("/ambiance/eclairage/nouveau", get(eclairage::nouveau))
