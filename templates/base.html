@@ -374,6 +374,7 @@
 <button id="fab" type="button" title="Saisie rapide" aria-label="Ouvrir la saisie rapide" aria-controls="fab-panel" aria-expanded="false">+</button>
 <aside id="fab-panel" aria-label="Saisie rapide" aria-hidden="true">
   <div class="fab-head">Saisie rapide <button type="button" id="fab-close" class="fab-close" aria-label="Fermer la saisie rapide">✕</button></div>
+  {% if (session.role == 'admin' or session.role == 'eleveur') and 'sanitaire' in session.pages %}<a class="fab-scan" href="/pharmacie/scan">📷 Scanner un médicament</a>{% endif %}
   <label class="fab-types">Type de saisie
     <select id="fab-type-choix" class="fab-type-choix">
       <option class="fab-t on" data-type="ia" value="ia" selected>IA / saillie</option>

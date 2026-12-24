@@ -4,8 +4,22 @@
 <a href="/quotidien" class="acc-btn">Contrôle quotidien</a><a href="/bandes" class="acc-btn plein">Gérer les bandes</a></div>
 {% include "accueil_kpis.html" %}
 {% if formule_en_ligne() %}{% include "formule_encart.html" %}{% else %}
-<div class="acc-tete"><div><h2>Ambiance des salles</h2></div><a href="/ambiance">Toutes les salles</a></div>
-<div class="acc-grille acc-salles">{% for s in salles_suivies %}{% include "accueil_salle.html" %}{% else %}<p class="acc-vide">Aucune salle suivie par la régulation.</p>{% endfor %}{% include "accueil_soupe.html" %}</div>{% endif %}
+<div class="acc-tete" style="align-items:center"><div style="display:flex;align-items:center;gap:12px"><h2>Ambiance des salles</h2><button type="button" id="acc-amb-bouton" class="acc-plier" style="margin-left:auto" aria-controls="acc-amb-salles" aria-expanded="true" aria-label="Réduire l’ambiance des salles" title="Réduire">−</button></div><span id="acc-amb-alerte" class="acc-pastille mal" hidden></span><a href="/ambiance">Toutes les salles</a></div>
+<div class="acc-grille acc-salles" id="acc-amb-salles">{% for s in salles_suivies %}{% include "accueil_salle.html" %}{% else %}<p class="acc-vide">Aucune salle suivie par la régulation.</p>{% endfor %}{% include "accueil_soupe.html" %}</div>
+<script>
+(function(){
+  var b=document.getElementById("acc-amb-bouton"), g=document.getElementById("acc-amb-salles"), a=document.getElementById("acc-amb-alerte"), CLE="eo_accueil_ambiance";
+  function poser(reduit){
+    g.hidden=reduit; b.textContent=reduit?"+":"−"; b.setAttribute("aria-expanded",String(!reduit));
+    b.title=reduit?"Afficher":"Réduire"; b.setAttribute("aria-label",b.title+" l’ambiance des salles");
+    var n=[].filter.call(g.querySelectorAll(".acc-salle"),function(s){return s.classList.contains("hors")||s.querySelector(".acc-pastille.mal");}).length;
+    a.hidden=!reduit||!n; a.textContent="⚠ "+n+(n>1?" salles":" salle")+" à surveiller";
+  }
+  var reduit=false; try{reduit=localStorage.getItem(CLE)==="1";}catch(e){}
+  poser(reduit);
+  b.addEventListener("click",function(){ reduit=!reduit; poser(reduit); try{localStorage.setItem(CLE,reduit?"1":"0");}catch(e){} });
+})();
+</script>{% endif %}
 <section class="acc-carte" style="display:flex;flex-direction:column;gap:12px;min-width:0"><div class="acc-tete"><div><h2>Conduite des bandes</h2></div><a href="/planning">Planning complet</a></div>{% set etiq = 190 %}{% set haut = 54 %}{% include "accueil_frise.html" %}</section>
 <div class="acc-grille" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start">
 <section class="acc-carte"><h2 style="margin-bottom:8px">Prochaines interventions</h2>{% include "accueil_interventions.html" %}</section>
