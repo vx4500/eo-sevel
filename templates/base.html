@@ -305,6 +305,11 @@
       <a href="/ambiance/eclairage"><b>Éclairage</b><small>Lampes et programmes par salle</small></a>
       {% if session.module_equipements %}<a href="/equipements"><b>Mes équipements</b><small>Automate, Zigbee, soupe, caméras, serveur</small></a>{% endif %}{% endif %}
     </div>{% endif %}
+    {% if session.module_vente_directe and 'vente' in session.pages %}<div class="rust-sub-groupe menu-tel"><h3>Vente à la ferme</h3>
+      <a href="/vente-directe"><b>Vente directe</b><small>Produits, clients, sessions</small></a>
+      <a href="/vente-directe/commandes"><b>Commandes clients</b><small>À préparer et à livrer</small></a>
+      <a href="/vente-directe/bilan"><b>Récapitulatif des ventes</b><small>Sessions, marges, communications</small></a>
+    </div>{% endif %}
     <div class="rust-sub-groupe"><h3>Mon compte</h3>
       <a href="/mon-compte/mdp"><b>Mot de passe</b><small>Changer mon mot de passe</small></a>
       <a href="/logout"><b>Déconnexion</b><small>Fermer la session</small></a>

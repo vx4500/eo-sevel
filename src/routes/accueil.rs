@@ -262,9 +262,8 @@ pub(super) async fn frise_bandes(pool: &SqlitePool) -> AppResult<(Value, Vec<Val
 }
 
 pub(super) async fn enrichir(pool: &SqlitePool, ctx: &mut Map<String, Value>, mut bandes: Vec<Value>) -> AppResult<()> {
-    // Salles suivies par la régulation, avec les animaux présents d'après les
-    // emplacements des bandes (mêmes calculs que le tableau classique).
-    let mut presents: HashMap<i64, (i64, Vec<String>)> = HashMap::new();
+    // Salles suivies par la régulation, avec les animaux présents.
+    let mut presents: HashMap<i64, Vec<String>> = HashMap::new();
     for b in bandes.iter_mut() {
         let porcs: i64 = b["flux"]["emplacements"].as_array().into_iter().flatten()
             .filter(|e| e["animaux"] == "Porcs").filter_map(|e| e["effectif"].as_i64()).sum();
@@ -273,11 +272,13 @@ pub(super) async fn enrichir(pool: &SqlitePool, ctx: &mut Map<String, Value>, mu
     for b in &bandes {
         let code = b["code"].as_str().unwrap_or("").to_string();
         for e in b["flux"]["emplacements"].as_array().into_iter().flatten() {
+            if e["animaux"] != "Porcs" {
+                continue;
+            }
             if let Some(id) = e["salle_id"].as_i64() {
-                let p = presents.entry(id).or_default();
-                p.0 += e["effectif"].as_i64().unwrap_or(0);
-                if !p.1.contains(&code) {
-                    p.1.push(code.clone());
+                let codes = presents.entry(id).or_default();
+                if !codes.contains(&code) {
+                    codes.push(code.clone());
                 }
             }
         }
@@ -292,8 +293,27 @@ pub(super) async fn enrichir(pool: &SqlitePool, ctx: &mut Map<String, Value>, mu
     )?;
     for s in salles.iter_mut() {
         let id = s["id"].as_i64().unwrap_or(0);
-        let (n, codes) = presents.get(&id).cloned().unwrap_or_default();
-        s["effectif"] = json!(n);
+        // Le nombre vient du même comptage que « Mes salles » ; les emplacements
+        // des bandes ne servent qu'à nommer les lots de porcs.
+        let (truies, porcs) = super::salles::animaux(pool, id).await?;
+        let mut codes: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT t.bande_code FROM truie t LEFT JOIN casesalle c ON c.id=t.case_id \
+             WHERE t.reformee=0 AND COALESCE(c.salle_id, t.salle_id)=? AND COALESCE(t.bande_code,'')<>'' ORDER BY 1",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        if porcs > 0 {
+            for code in presents.get(&id).into_iter().flatten() {
+                if !codes.contains(code) {
+                    codes.push(code.clone());
+                }
+            }
+        }
+        let vide = super::salles::inoccupee(pool, id).await?;
+        s["truies"] = json!(truies);
+        s["porcs"] = json!(porcs);
+        s["effectif"] = json!(truies + porcs);
         s["bandes"] = json!(codes.join(", "));
         s["bandes_liste"] = json!(codes);
         let ecart = match (s["t"].as_f64(), s["consigne"].as_f64()) {
@@ -301,7 +321,7 @@ pub(super) async fn enrichir(pool: &SqlitePool, ctx: &mut Map<String, Value>, mu
             _ => None,
         };
         s["ecart"] = json!(ecart);
-        s["hors_consigne"] = json!(ecart.is_some_and(|e| e.abs() >= 3.0));
+        s["hors_consigne"] = json!(!vide && ecart.is_some_and(|e| e.abs() >= 3.0));
     }
     // Salles occupées d'abord (ordre de la tournée), puis les vides.
     salles.sort_by_key(|s| (s["effectif"].as_i64().unwrap_or(0) == 0) as u8);

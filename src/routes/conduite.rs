@@ -186,6 +186,13 @@ fn quand(jours: i64, date: NaiveDate) -> String {
     match jours {
         0 => "aujourd’hui".into(),
         1 => "demain".into(),
+        -1 => "hier".into(),
+        n if n < 0 => format!(
+            "il y a {} j ({} {})",
+            -n,
+            jour_semaine(date),
+            date.format("%d/%m")
+        ),
         n => format!(
             "dans {n} j ({} {})",
             jour_semaine(date),

@@ -123,6 +123,45 @@ async fn bande_en_place(pool: &SqlitePool, salle_id: i64) -> AppResult<Option<Va
     Ok(ligne.map(|(id, code, jours)| json!({"id": id, "code": code, "jour": jours.max(0)})))
 }
 
+/// Truies présentes et porcs d'une salle (cases : dernier inventaire, puis
+/// transferts et morts). Même compte sur « Mes salles » et sur l'accueil.
+pub(super) async fn animaux(pool: &SqlitePool, salle_id: i64) -> AppResult<(i64, i64)> {
+    let cases: Vec<i64> = sqlx::query_scalar("SELECT id FROM casesalle WHERE salle_id=?")
+        .bind(salle_id)
+        .fetch_all(pool)
+        .await?;
+    let mut porcs = 0;
+    for case_id in cases {
+        porcs += case_pig_count(pool, case_id).await?.max(0);
+    }
+    let truies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM truie t LEFT JOIN casesalle c ON c.id=t.case_id \
+         WHERE t.reformee=0 AND COALESCE(c.salle_id, t.salle_id)=?",
+    )
+    .bind(salle_id)
+    .fetch_one(pool)
+    .await?;
+    Ok((truies, porcs))
+}
+
+/// Ni truie, ni porc, ni verrat, ni porcelet sous la mère : la régulation n'y
+/// déclenche pas d'alarme, l'accueil ne la signale donc pas non plus.
+pub(super) async fn inoccupee(pool: &SqlitePool, salle_id: i64) -> AppResult<bool> {
+    if animaux(pool, salle_id).await? != (0, 0) {
+        return Ok(false);
+    }
+    let autres: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM verrat v JOIN casesalle c ON c.id=v.case_id WHERE v.actif=1 AND c.salle_id=?1) \
+         + (SELECT COUNT(*) FROM portee_effectif p JOIN evenement e ON e.id=p.id JOIN casesalle mb ON mb.id=e.case_id \
+            WHERE p.cloturee=0 AND p.sevrage_id IS NULL AND p.avant_sevrage>0 AND p.date>=date('now','-70 days') \
+              AND mb.salle_id=?1)",
+    )
+    .bind(salle_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(autres == 0)
+}
+
 /// Résumé d'une salle pour la liste : ce qui se lit d'un coup d'œil.
 async fn resume(pool: &SqlitePool, ligne: &sqlx::sqlite::SqliteRow) -> AppResult<Value> {
     let id: i64 = ligne.try_get("id")?;
@@ -132,18 +171,16 @@ async fn resume(pool: &SqlitePool, ligne: &sqlx::sqlite::SqliteRow) -> AppResult
             .bind(id)
             .fetch_all(pool)
             .await?;
-    let mut porcs = 0;
-    for (case_id, _) in &cases {
-        porcs += case_pig_count(pool, *case_id).await?.max(0);
-    }
+    let (truies, porcs) = animaux(pool, id).await?;
     let places: i64 = cases.iter().filter_map(|(_, p)| *p).sum();
-    let truies: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM truie t LEFT JOIN casesalle c ON c.id=t.case_id \
-         WHERE t.reformee=0 AND COALESCE(c.salle_id, t.salle_id)=?",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await?;
+    let type_salle: String = ligne.try_get("type").unwrap_or_default();
+    // La bande vient du dernier transfert de porcs : sans porc dans la salle,
+    // elle désignerait un lot déjà parti (hors maternité, suivie par les mises-bas).
+    let bande = if porcs > 0 || type_salle.to_lowercase().starts_with("mater") {
+        bande_en_place(pool, id).await?
+    } else {
+        None
+    };
     let etat: Option<(i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>, i64)> =
         sqlx::query_as("SELECT ts,t,h,lux,consigne,sonde_ok FROM ambiance_etat WHERE salle_id=?")
             .bind(id)
@@ -193,13 +230,12 @@ async fn resume(pool: &SqlitePool, ligne: &sqlx::sqlite::SqliteRow) -> AppResult
             .ok()
             .map(|d| (Local::now().date_naive() - d).num_days())
     });
-    let type_salle: String = ligne.try_get("type").unwrap_or_default();
     Ok(json!({
         "id": id,
         "nom": ligne.try_get::<String, _>("nom").unwrap_or_default(),
         "type": type_salle,
         "site": ligne.try_get::<Option<String>, _>("site").ok().flatten(),
-        "bande": bande_en_place(pool, id).await?,
+        "bande": bande,
         "truies": truies,
         "porcs": porcs,
         "places": (places > 0).then_some(places),
