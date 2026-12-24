@@ -788,6 +788,10 @@ pub(super) async fn salle_reglage(
 ) -> AppResult<Response> {
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
+    if ["pas_consigne", "pas_hygro", "pas_ventil", "raz"].iter().any(|c| form.contains_key(*c)) {
+        ajuster_salle(&state.pool, salle_id, &form).await?;
+        return Ok(axum::Json(json!({ "ok": true })).into_response());
+    }
     let actuel: Option<(f64, f64, f64, f64)> = sqlx::query_as(
         "SELECT t_cible_fixe,plage,ventil_min,ventil_max FROM ambiance_salle WHERE salle_id=?",
     )
@@ -825,6 +829,98 @@ pub(super) async fn salle_reglage(
     .execute(&state.pool)
     .await?;
     Ok(axum::Json(json!({ "ok": true })).into_response())
+}
+
+/// Boutons − / + des vignettes d'une salle : la consigne, le seuil
+/// d'hygrométrie ou la ventilation mini bougent d'un pas. Une salle qui suit
+/// une courbe la garde : seul l'écart à la courbe change.
+async fn ajuster_salle(
+    pool: &SqlitePool,
+    salle_id: i64,
+    form: &HashMap<String, String>,
+) -> AppResult<()> {
+    type Ligne = (Option<i64>, f64, f64, f64, Option<f64>, f64, f64, f64);
+    let ligne: Option<Ligne> = sqlx::query_as(
+        "SELECT courbe_id,t_cible_fixe,ventil_min,ventil_max,hygro_cible,hygro_influence,\
+         courbe_ecart,courbe_ecart_ventil FROM ambiance_salle WHERE salle_id=?",
+    )
+    .bind(salle_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((courbe_id, mut fixe, mut mini, mut maxi, mut hygro, influence, mut ecart, mut ecart_ventil)) = ligne
+    else {
+        return Err(AppError::Invalid(
+            "Cette salle n'est pas encore raccordée : réglez-la d'abord dans Températures et ventilation".into(),
+        ));
+    };
+    let jour: Option<i64> = sqlx::query_scalar::<_, Option<i64>>("SELECT jour_bande FROM ambiance_etat WHERE salle_id=?")
+        .bind(salle_id)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+    let courbe = super::ambiance::courbe_du_jour(pool, courbe_id, jour).await;
+    let pas = |champ: &str, limite: f64| {
+        form_f64(form, champ)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+            .clamp(-limite, limite)
+    };
+    let dixieme = |v: f64| (v * 10.0).round() / 10.0;
+
+    let d = pas("pas_consigne", 5.0);
+    if d != 0.0 {
+        if courbe.is_some() {
+            ecart = dixieme((ecart + d).clamp(-5.0, 5.0));
+        } else {
+            fixe = dixieme((fixe + d).clamp(5.0, 40.0));
+        }
+    }
+    // Le mini s'arrête 5 points sous le maxi : une salle régulée ne devient
+    // pas fixe par mégarde. Une ventilation déjà fixe (mini = maxi) bouge
+    // d'un bloc.
+    let d = pas("pas_ventil", 100.0);
+    if d != 0.0 {
+        match &courbe {
+            Some(c) => {
+                let base = c.ventil_min.unwrap_or(mini);
+                let plafond = c.ventil_max.unwrap_or(maxi);
+                let actuel = base + ecart_ventil;
+                let mut voulu = actuel + d;
+                if plafond > base {
+                    voulu = voulu.min((plafond - 5.0).max(actuel));
+                }
+                ecart_ventil = dixieme(voulu.clamp(0.0, 100.0) - base);
+            }
+            None if mini >= maxi => {
+                mini = (mini + d).clamp(0.0, 100.0);
+                maxi = mini;
+            }
+            None => mini = (mini + d).min((maxi - 5.0).max(mini)).clamp(0.0, 100.0),
+        }
+    }
+    let d = pas("pas_hygro", 20.0);
+    if d != 0.0 && influence > 0.0 {
+        hygro = hygro.map(|cible| (cible + d).clamp(40.0, 90.0));
+    }
+    match form.get("raz").map(String::as_str) {
+        Some("consigne") => ecart = 0.0,
+        Some("ventil") => ecart_ventil = 0.0,
+        _ => {}
+    }
+    sqlx::query(
+        "UPDATE ambiance_salle SET t_cible_fixe=?,ventil_min=?,ventil_max=?,hygro_cible=?,\
+         courbe_ecart=?,courbe_ecart_ventil=? WHERE salle_id=?",
+    )
+    .bind(fixe)
+    .bind(mini)
+    .bind(maxi)
+    .bind(hygro)
+    .bind(ecart)
+    .bind(ecart_ventil)
+    .bind(salle_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -914,6 +1010,56 @@ mod tests {
         for suffixe in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffixe}", chemin.display()));
         }
+        Ok(())
+    }
+
+    /// Les boutons − / + : une courbe garde la main (seul l'écart bouge), une
+    /// salle sans courbe change sa valeur fixe, une ventilation fixe reste fixe.
+    #[tokio::test]
+    async fn les_vignettes_ajustent_la_salle() -> anyhow::Result<()> {
+        let chemin = std::env::temp_dir().join(format!("eo-plan-vignettes-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&chemin)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        crate::db::init(&pool).await?;
+        sqlx::raw_sql(
+            "INSERT INTO site(id,code) VALUES(1,'S');\
+             INSERT INTO salle(id,site_id,nom,type) VALUES(1,1,'Mater','maternite'),(2,1,'Verraterie','verraterie');\
+             INSERT INTO ambiance_courbe(id,nom) VALUES(90,'Essai');\
+             INSERT INTO ambiance_courbe_point(courbe_id,jour,t_cible,ventil_min,ventil_max) VALUES(90,0,22,20,100);\
+             INSERT INTO ambiance_salle(salle_id,courbe_id,t_cible_fixe,ventil_min,ventil_max,hygro_cible,hygro_influence) \
+               VALUES(1,90,21,10,100,60,1),(2,NULL,21,35,35,NULL,0);\
+             INSERT INTO ambiance_etat(salle_id,ts,jour_bande) VALUES(1,0,3);",
+        )
+        .execute(&pool)
+        .await?;
+        let form = |paires: &[(&str, &str)]| -> std::collections::HashMap<String, String> {
+            paires.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect()
+        };
+        super::ajuster_salle(&pool, 1, &form(&[("pas_consigne", "0.5"), ("pas_ventil", "5"), ("pas_hygro", "5")])).await?;
+        let (fixe, ecart, ecart_ventil, hygro): (f64, f64, f64, f64) = sqlx::query_as(
+            "SELECT t_cible_fixe,courbe_ecart,courbe_ecart_ventil,hygro_cible FROM ambiance_salle WHERE salle_id=1",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!((fixe, ecart, ecart_ventil, hygro), (21.0, 0.5, 5.0, 65.0));
+        super::ajuster_salle(&pool, 1, &form(&[("raz", "consigne")])).await?;
+        let ecart: f64 = sqlx::query_scalar("SELECT courbe_ecart FROM ambiance_salle WHERE salle_id=1")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(ecart, 0.0);
+        super::ajuster_salle(&pool, 2, &form(&[("pas_consigne", "-0.5"), ("pas_ventil", "5")])).await?;
+        let fixe: (f64, f64, f64) = sqlx::query_as(
+            "SELECT t_cible_fixe,ventil_min,ventil_max FROM ambiance_salle WHERE salle_id=2",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(fixe, (20.5, 40.0, 40.0));
+        pool.close().await;
+        let _ = std::fs::remove_file(&chemin);
         Ok(())
     }
 }

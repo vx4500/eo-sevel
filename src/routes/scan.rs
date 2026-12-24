@@ -243,3 +243,15 @@ pub(super) async fn page(
     );
     render(&state, "pharmacie_scan.html", Value::Object(contexte))
 }
+
+#[cfg(test)]
+mod tests_page {
+    /// Les deux routes lisent un formulaire classique : un envoi en FormData
+    /// (multipart) est refusé avec une 415 et le scan ne répond jamais.
+    #[test]
+    fn la_page_envoie_un_formulaire_classique() {
+        let page = include_str!("../../templates/pharmacie_scan.html");
+        assert!(page.contains("new URLSearchParams()"));
+        assert!(!page.contains("new FormData"));
+    }
+}

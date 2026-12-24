@@ -414,6 +414,7 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     colonne_genres_passage(pool).await?;
+    colonnes_ecart_courbe(pool).await?;
     // (2.99.0) Véhicules reconnus d'après les exemples de l'éleveur.
     sqlx::raw_sql(include_str!("../migrations/0037_vehicule_vu.sql"))
         .execute(pool)
@@ -1016,6 +1017,23 @@ pub async fn colonne_genres_passage(pool: &SqlitePool) -> Result<(), sqlx::Error
         .await?;
     if existe == 0 {
         sqlx::query("ALTER TABLE camera_passage ADD COLUMN genres TEXT").execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// (2.135) Écarts choisis sur le plan, ajoutés à la courbe d'une salle :
+/// la consigne continue de suivre l'âge de la bande.
+pub async fn colonnes_ecart_courbe(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    for colonne in ["courbe_ecart", "courbe_ecart_ventil"] {
+        let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('ambiance_salle') WHERE name=?")
+            .bind(colonne)
+            .fetch_one(pool)
+            .await?;
+        if existe == 0 {
+            sqlx::query(&format!("ALTER TABLE ambiance_salle ADD COLUMN {colonne} REAL NOT NULL DEFAULT 0"))
+                .execute(pool)
+                .await?;
+        }
     }
     Ok(())
 }

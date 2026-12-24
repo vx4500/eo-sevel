@@ -783,10 +783,13 @@ pub(super) async fn reglages(
             ));
         }
     }
+    crate::db::colonnes_ecart_courbe(&state.pool).await?;
     sqlx::query(
         "INSERT INTO ambiance_salle(salle_id,courbe_id,t_cible_fixe,plage,ventil_min,ventil_max,\
          t_alerte_min,t_alerte_max,h_alerte_max,ventil_vide) VALUES(?,?,?,?,?,?,?,?,?,?) \
-         ON CONFLICT(salle_id) DO UPDATE SET courbe_id=excluded.courbe_id, t_cible_fixe=excluded.t_cible_fixe, \
+         ON CONFLICT(salle_id) DO UPDATE SET courbe_ecart=CASE WHEN ambiance_salle.courbe_id IS excluded.courbe_id THEN ambiance_salle.courbe_ecart ELSE 0 END, \
+         courbe_ecart_ventil=CASE WHEN ambiance_salle.courbe_id IS excluded.courbe_id THEN ambiance_salle.courbe_ecart_ventil ELSE 0 END, \
+         courbe_id=excluded.courbe_id, t_cible_fixe=excluded.t_cible_fixe, \
          plage=excluded.plage, ventil_min=excluded.ventil_min, ventil_max=excluded.ventil_max, \
          t_alerte_min=excluded.t_alerte_min, t_alerte_max=excluded.t_alerte_max, h_alerte_max=excluded.h_alerte_max, \
          ventil_vide=excluded.ventil_vide",

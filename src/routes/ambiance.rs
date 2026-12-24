@@ -8,7 +8,7 @@
 //! croire à des valeurs figées.
 
 use super::*;
-use crate::regul_core::{consigne_courbe, PointCourbe};
+use crate::regul_core::{appliquer_ecarts, consigne_courbe, Consigne, PointCourbe};
 
 /// Au-delà de ce délai sans battement, la régulation est considérée à l'arrêt.
 const SEUIL_BATTEMENT_S: i64 = 180;
@@ -78,14 +78,9 @@ pub(super) async fn etat_demon(pool: &SqlitePool) -> Value {
 /// Consigne théorique du jour pour une salle, recalculée côté application avec
 /// exactement le même noyau que le démon. Sert à afficher ce qui *devrait*
 /// être appliqué, y compris quand la régulation ne tourne pas.
-async fn consigne_theorique(
-    pool: &SqlitePool,
-    courbe_id: Option<i64>,
-    jour: Option<i64>,
-    fixe: f64,
-) -> f64 {
+pub(super) async fn courbe_du_jour(pool: &SqlitePool, courbe_id: Option<i64>, jour: Option<i64>) -> Option<Consigne> {
     let (Some(courbe_id), Some(jour)) = (courbe_id, jour) else {
-        return fixe;
+        return None;
     };
     let lignes = sqlx::query_as::<_, (i64, f64, Option<f64>, Option<f64>)>(
         "SELECT jour,t_cible,ventil_min,ventil_max FROM ambiance_courbe_point \
@@ -105,8 +100,6 @@ async fn consigne_theorique(
         })
         .collect();
     consigne_courbe(&points, jour)
-        .map(|consigne| consigne.t_cible)
-        .unwrap_or(fixe)
 }
 
 /// Lignes de salles affichées, état compris.
@@ -227,8 +220,6 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
             "h": ligne.try_get::<f64, _>("h").ok(),
             "lux": ligne.try_get::<f64, _>("lux").ok(),
             "consigne": ligne.try_get::<f64, _>("consigne").ok(),
-            "consigne_theorique":
-                consigne_theorique(pool, courbe_id, jour_bande, t_cible_fixe).await,
             "ventil": ligne.try_get::<f64, _>("ventil").ok(),
             "mode": ligne.try_get::<String, _>("mode").ok(),
             "forcage": forcage,
@@ -252,6 +243,37 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
                 "heures_avant": heures_avant,
             })),
         }));
+        let (ecart_t, ecart_ventil): (f64, f64) = sqlx::query_as(
+            "SELECT courbe_ecart,courbe_ecart_ventil FROM ambiance_salle WHERE salle_id=?",
+        )
+        .bind(salle_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or((0.0, 0.0));
+        let mini = ligne.try_get::<f64, _>("ventil_min").unwrap_or(20.0);
+        let maxi = ligne.try_get::<f64, _>("ventil_max").unwrap_or(100.0);
+        let courbe = courbe_du_jour(pool, courbe_id, jour_bande).await;
+        let suit_courbe = courbe.is_some();
+        let (t_visee, mini_vise, maxi_vise) = match courbe {
+            Some(c) => appliquer_ecarts(
+                c.t_cible,
+                c.ventil_min.unwrap_or(mini),
+                c.ventil_max.unwrap_or(maxi),
+                ecart_t,
+                ecart_ventil,
+            ),
+            None => (t_cible_fixe, mini, maxi),
+        };
+        if let Some(objet) = resultat.last_mut().and_then(Value::as_object_mut) {
+            objet.insert("consigne_theorique".into(), json!((t_visee * 10.0).round() / 10.0));
+            objet.insert("suit_courbe".into(), json!(suit_courbe));
+            objet.insert("courbe_ecart".into(), json!(ecart_t));
+            objet.insert("courbe_ecart_ventil".into(), json!(ecart_ventil));
+            objet.insert("vise_ventil_min".into(), json!(mini_vise.round()));
+            objet.insert("vise_ventil_max".into(), json!(maxi_vise.round()));
+        }
     }
     Ok(resultat)
 }
@@ -473,6 +495,7 @@ pub(super) async fn enregistrer(
         ));
     }
 
+    crate::db::colonnes_ecart_courbe(&state.pool).await?;
     sqlx::query(
         "INSERT INTO ambiance_salle(salle_id,actif,pilote,ipx_hote,entree_t,entree_h,entree_lux,\
          sortie_ventil,courbe_id,t_cible_fixe,plage,ventil_min,ventil_max,hygro_cible,\
@@ -482,7 +505,9 @@ pub(super) async fn enregistrer(
            actif=excluded.actif, pilote=excluded.pilote, ipx_hote=excluded.ipx_hote, \
            entree_t=excluded.entree_t, entree_h=excluded.entree_h, \
            entree_lux=excluded.entree_lux, sortie_ventil=excluded.sortie_ventil, \
-           courbe_id=excluded.courbe_id, t_cible_fixe=excluded.t_cible_fixe, \
+           courbe_ecart=CASE WHEN ambiance_salle.courbe_id IS excluded.courbe_id THEN ambiance_salle.courbe_ecart ELSE 0 END, \
+         courbe_ecart_ventil=CASE WHEN ambiance_salle.courbe_id IS excluded.courbe_id THEN ambiance_salle.courbe_ecart_ventil ELSE 0 END, \
+         courbe_id=excluded.courbe_id, t_cible_fixe=excluded.t_cible_fixe, \
            plage=excluded.plage, ventil_min=excluded.ventil_min, \
            ventil_max=excluded.ventil_max, hygro_cible=excluded.hygro_cible, \
            hygro_influence=excluded.hygro_influence, anticipation=excluded.anticipation, \

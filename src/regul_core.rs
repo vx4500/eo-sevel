@@ -131,6 +131,18 @@ pub struct Decision {
     pub message: Option<String>,
 }
 
+/// Écarts choisis par l'éleveur, ajoutés à ce que dit la courbe (consigne en
+/// °C, ventilation mini en points). Rend (consigne, mini, maxi) ; le maxi ne
+/// passe jamais sous le mini.
+pub fn appliquer_ecarts(t: f64, mini: f64, maxi: f64, ecart_t: f64, ecart_ventil: f64) -> (f64, f64, f64) {
+    let t = if ecart_t == 0.0 { t } else { (t + ecart_t).clamp(5.0, 40.0) };
+    if ecart_ventil == 0.0 {
+        return (t, mini, maxi);
+    }
+    let mini = (mini + ecart_ventil).clamp(0.0, 100.0);
+    (t, mini, maxi.max(mini))
+}
+
 /// Consigne interpolée pour un jour de présence donné.
 ///
 /// Avant le premier point et après le dernier, la valeur extrême est tenue :
@@ -534,6 +546,14 @@ mod tests {
                 ventil_max: Some(100.0),
             },
         ]
+    }
+
+    #[test]
+    fn les_ecarts_sajoutent_a_la_courbe() {
+        assert_eq!(appliquer_ecarts(22.0, 20.0, 100.0, 0.0, 0.0), (22.0, 20.0, 100.0));
+        assert_eq!(appliquer_ecarts(22.0, 20.0, 100.0, -0.5, 5.0), (21.5, 25.0, 100.0));
+        // Une ventilation fixe monte d'un bloc : le maxi suit le mini.
+        assert_eq!(appliquer_ecarts(22.0, 35.0, 35.0, 0.0, 5.0), (22.0, 40.0, 40.0));
     }
 
     #[test]

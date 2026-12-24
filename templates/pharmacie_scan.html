@@ -99,11 +99,15 @@
     if (!code || code === dernierCode) { return; }
     dernierCode = code;
     if (navigator.vibrate) { navigator.vibrate(60); }
-    var donnees = new FormData();
+    // Formulaire classique : la route refuse le multipart de FormData (415).
+    var donnees = new URLSearchParams();
     donnees.append('csrf_token', csrf);
     donnees.append('code', code);
     fetch('/pharmacie/scan/analyser', { method: 'POST', body: donnees, credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) { throw new Error('erreur ' + r.status); }
+        return r.json();
+      })
       .then(function (d) {
         resultat.hidden = false;
         message.textContent = d.message || '';
@@ -119,7 +123,10 @@
         if (!d.connu) { document.getElementById('champ-produit').focus(); }
         resultat.scrollIntoView({ behavior: 'smooth', block: 'start' });
       })
-      .catch(function () { dit('Analyse impossible : le serveur n’a pas répondu.', true); });
+      .catch(function (e) {
+        dernierCode = '';
+        dit('Analyse impossible (' + (e && e.message ? e.message : 'pas de réponse') + '). Réessayez, ou rechargez la page.', true);
+      });
   }
 
   document.getElementById('scan-analyser-manuel').addEventListener('click', function () {

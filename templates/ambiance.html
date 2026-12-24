@@ -108,7 +108,7 @@
     <div class="ambiance-tile ambiance-tile-principale{% if hors_temp %} danger{% endif %}">
       <span class="ambiance-tile-label">Température</span>
       <b class="ambiance-tile-valeur js-t-valeur">{% if s.t is not none %}{{ s.t }}<small>°C</small>{% else %}—{% endif %}</b>
-      <span class="ambiance-tile-sub">Consigne {{ s.consigne_theorique }} °C{% if s.courbe_nom %} · {{ s.courbe_nom }}{% endif %}</span>
+      <span class="ambiance-tile-sub">Consigne {{ s.consigne_theorique }} °C{% if s.courbe_nom %} · {{ s.courbe_nom }}{% if s.courbe_ecart %} ({% if s.courbe_ecart > 0 %}+{% endif %}{{ s.courbe_ecart }} °C){% endif %}{% endif %}</span>
     </div>
     <div class="ambiance-tile ambiance-tile-principale{% if not s.sonde_ok %} danger{% endif %}">
       <span class="ambiance-tile-label">Ventilation</span>

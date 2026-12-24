@@ -116,6 +116,18 @@
 .fs-deux i{display:block;height:5px;border-radius:3px;background:rgba(100,116,139,.18)}
 .fs-deux u{display:block;height:5px;border-radius:3px;background:#1e4d3a}
 .fs-etat{font-size:.82rem;color:#64748b;margin:0 0 6px}
+.fs-pas{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px}
+.fs-pas button{flex:0 0 40px;width:40px;height:40px;min-height:0;margin:0;padding:0;border-radius:10px;border:1px solid #c5d3cb;background:#fff;color:#1e4d3a;font-size:1.5rem;font-weight:700;line-height:1;box-shadow:none}
+.fs-pas span{flex:1;text-align:center;font-size:.76rem;line-height:1.2;color:#64748b}
+.fs-pas span b{display:block;font-size:1.05rem;color:#1d2620;white-space:nowrap}
+.fs-temp{flex-wrap:wrap;gap:6px;padding:12px 10px}.fs-temp>b{font-size:2.3rem}
+.fs-temp .fs-pas{margin:0;flex:1 1 150px;min-width:0;max-width:180px;gap:3px}
+.fs-temp .fs-pas button{flex-basis:36px;width:36px}
+.fs-deux{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.fs-deux .fs-pas{gap:2px}.fs-deux .fs-pas button{flex-basis:36px;width:36px}
+.fs-temp .fs-pas span{text-align:center}
+.fs-temp .fs-pas em{font-size:.95rem}
+.fs-courbe{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:.8rem;color:#64748b;margin:6px 0 0}
+.fs-courbe button{min-height:0;margin:0;padding:5px 9px;border-radius:8px;border:1px solid #c5d3cb;background:#fff;color:#1e4d3a;font-size:.8rem;box-shadow:none}
 .fs-reglage{margin:10px 0;border:1px solid var(--line,#dfe4e0);border-radius:10px;padding:0 10px}
 .fs-reglage summary{cursor:pointer;padding:11px 0;font-weight:700}
 .fs-reglage[open]{padding-bottom:10px}
@@ -524,7 +536,7 @@
   function ouvrir(r, rafraichir){
     var ancienHisto = rafraichir ? document.getElementById('plan-histo') : null;
     var actif = document.activeElement;
-    if (rafraichir && panneau.contains(actif) && actif.tagName == 'INPUT') return;
+    if (rafraichir && (attente || panneau.contains(actif) && actif.tagName == 'INPUT')) return;
     ouvert = r; var h = '';
     if (r.type == 'texte' || r.type == 'tempo') { fermer(); return; }
     if (r.type == 'note') { if (!rafraichir) ouvrirNote(r); return; }
@@ -585,13 +597,38 @@
       var s = salle(r.ref_id); if (!s) { fermer(); return; }
       var m = mode(s);
       var deplie = rafraichir && corps.querySelector('.fs-reglage[open]') ? ' open' : '';
-      var ecart = s.t != null && s.consigne != null ? s.t - s.consigne : null;
+      var reglable = modifier && s.configuree && s.actif;
+      var cons = s.actif ? s.consigne_theorique : s.consigne;
+      var ecart = s.t != null && cons != null ? Math.round((s.t - cons) * 10) / 10 : null;
+      if (ecart != null && !ecart) ecart = 0;
       var loin = !s.inoccupee && ecart != null && Math.abs(ecart) >= 3;
+      var ecartTexte = ecart != null ? '<em>' + (ecart > 0 ? '+' : '') + nb(ecart, 1) + ' °C</em>' : '';
+      // Bouton − valeur + : data-min / data-max bornent comme le serveur.
+      var stepper = function(cle, pasUn, v, dec, unite, min, max, legende, apres){
+        return '<div class="fs-pas"><button type="button" data-pas="' + cle + '" data-delta="-' + pasUn + '" aria-label="Diminuer">−</button>' +
+          '<span>' + legende + '<b data-v="' + v + '" data-dec="' + dec + '" data-unite="' + unite + '" data-min="' + min + '" data-max="' + max + '">' + nb(v, dec) + unite + '</b>' + (apres || '') + '</span>' +
+          '<button type="button" data-pas="' + cle + '" data-delta="' + pasUn + '" aria-label="Augmenter">+</button></div>';
+      };
       h = '<h2>' + esc(s.nom) + '</h2><p class="fs-sous">' + (s.inoccupee ? '<span class="fs-pastille">Salle vide</span>' :
         s.bande ? 'Bande ' + esc(s.bande) + (s.jour_bande != null ? ' · jour ' + s.jour_bande : '') : '') + '</p>';
-      h += '<div class="fs-temp' + (loin ? ' mal' : '') + '"><b>' + nb(s.t, 1) + '<small> °C</small></b>' +
-        (s.consigne != null ? '<span>consigne ' + nb(s.consigne, 1) + ' °C' + (ecart != null ? '<em>' + (ecart > 0 ? '+' : '') + nb(ecart, 1) + ' °C</em>' : '') + '</span>' : '') + '</div>';
-      h += '<div class="fs-deux"><div>Humidité<b>' + nb(s.h, 0) + ' %</b></div><div>Ventilation<b>' + nb(s.ventil, 0) + ' %</b><i><u style="width:' + Math.max(0, Math.min(100, s.ventil || 0)) + '%"></u></i></div></div>';
+      h += '<div class="fs-temp' + (loin ? ' mal' : '') + '"><b>' + nb(s.t, 1) + '<small> °C</small></b>';
+      if (reglable && cons != null) {
+        var base = s.suit_courbe ? Math.round((cons - s.courbe_ecart) * 10) / 10 : null;
+        h += stepper('pas_consigne', 0.5, cons, 1, ' °C', s.suit_courbe ? base - 5 : 5, s.suit_courbe ? base + 5 : 40, 'consigne', ecartTexte);
+      } else if (cons != null) {
+        h += '<span>consigne ' + nb(cons, 1) + ' °C' + ecartTexte + '</span>';
+      }
+      h += '</div>';
+      if (reglable && s.suit_courbe) h += '<p class="fs-courbe">Suit la courbe « ' + esc(s.courbe_nom) + ' »' +
+        (s.courbe_ecart ? ' <b>' + (s.courbe_ecart > 0 ? '+' : '') + nb(s.courbe_ecart, 1) + ' °C</b><button type="button" data-raz="consigne">↺ Courbe seule</button>' : '') + '</p>';
+      var hygroReglable = reglable && s.hygro_cible != null && s.hygro_influence > 0;
+      var mini = s.vise_ventil_min, maxi = s.vise_ventil_max;
+      h += '<div class="fs-deux"><div>Humidité<b>' + nb(s.h, 0) + ' %</b>' +
+        (hygroReglable ? stepper('pas_hygro', 5, s.hygro_cible, 0, ' %', 40, 90, 'ventile dès') : '') + '</div>' +
+        '<div>Ventilation<b>' + nb(s.ventil, 0) + ' %</b><i><u style="width:' + Math.max(0, Math.min(100, s.ventil || 0)) + '%"></u></i>' +
+        (reglable && mini != null ? stepper('pas_ventil', 5, mini, 0, ' %', 0, mini >= maxi ? 100 : Math.max(mini, maxi - 5), mini >= maxi ? 'fixe' : 'mini') : '') + '</div></div>';
+      if (reglable && s.suit_courbe && s.courbe_ecart_ventil) h += '<p class="fs-courbe">Ventilation mini : courbe <b>' + (s.courbe_ecart_ventil > 0 ? '+' : '') + nb(s.courbe_ecart_ventil, 0) + ' %</b><button type="button" data-raz="ventil">↺ Courbe seule</button></p>';
+      if (reglable) h += '<p class="plan-message" id="plan-message"></p>';
       h += '<p class="fs-etat">' + m[0] + ' ' + esc(m[1]) + (s.message ? ' · ' + esc(s.message) : '') +
         (s.mesure_age_texte ? ' · mesure ' + esc(s.mesure_age_texte) : '') + '</p>';
       h += blocAlertes(s.alertes);
@@ -599,21 +636,47 @@
       if (!s.configuree) {
         h += '<p class="muted">Salle pas encore raccordée à la régulation.</p>';
       } else if (modifier) {
-        h += '<details class="fs-reglage"' + deplie + '><summary>⚙️ Régler la consigne et la ventilation</summary>' +
+        var fige = s.suit_courbe ? ' disabled' : '';
+        h += '<details class="fs-reglage"' + deplie + '><summary>⚙️ Autres réglages</summary>' +
           '<form id="plan-reglage" class="grille" onsubmit="return false">' +
-          '<label>Consigne °C<input name="t_cible_fixe" inputmode="decimal" value="' + nb(s.t_cible_fixe, 1) + '"' + (s.courbe_id ? ' disabled' : '') + '></label>' +
+          (reglable ? '' : '<label>Consigne °C<input name="t_cible_fixe" inputmode="decimal" value="' + nb(s.t_cible_fixe, 1) + '"' + (s.courbe_id ? ' disabled' : '') + '></label>') +
           '<label>Plage °C<input name="plage" inputmode="decimal" value="' + nb(s.plage, 1) + '"></label>' +
-          '<label>Ventil. mini %<input name="ventil_min" inputmode="decimal" value="' + nb(s.ventil_min, 0) + '"></label>' +
-          '<label>Ventil. maxi %<input name="ventil_max" inputmode="decimal" value="' + nb(s.ventil_max, 0) + '"></label>' +
-          '</form>' + (s.courbe_id ? '<p class="muted">La consigne suit la courbe « ' + esc(s.courbe_nom) + ' » (' + nb(s.consigne_theorique, 1) + ' °C aujourd\'hui).</p>' : '') +
+          (reglable ? '' : '<label>Ventil. mini %<input name="ventil_min" inputmode="decimal" value="' + nb(s.ventil_min, 0) + '"></label>') +
+          '<label>Ventil. maxi %<input name="ventil_max" inputmode="decimal" value="' + nb(s.suit_courbe ? s.vise_ventil_max : s.ventil_max, 0) + '"' + fige + '></label>' +
+          '</form>' + (s.suit_courbe ? '<p class="muted">La ventilation maxi vient de la courbe.</p>' : '') +
           '<div class="boutons"><button type="button" id="plan-enregistrer">Enregistrer</button></div></details>';
       }
       h += '<div class="fs-liens"><a href="/ambiance#salle-' + s.id + '">Tous les réglages</a><a href="/ambiance/salle/' + s.id + '/historique">Historique détaillé</a></div>';
     }
-    corps.innerHTML = h + '<div class="plan-message" id="plan-message"></div>';
+    corps.innerHTML = h + (h.indexOf('id="plan-message"') < 0 ? '<div class="plan-message" id="plan-message"></div>' : '');
     if (rafraichir && dernierMessage) message(dernierMessage[0], dernierMessage[1]); else dernierMessage = null;
     histo(r, ancienHisto);
     panneau.classList.add('ouvert');
+  }
+  /* Boutons − / + des vignettes : les appuis rapprochés partent en un envoi. */
+  var attente = null;
+  function envoyer(salleId, donnees){
+    return poster('/ambiance/plan/salle/' + salleId + '/reglage', donnees)
+      .then(function(){ message('Enregistré — appliqué au prochain cycle'); return charger(); })
+      .catch(function(e){ message(e.message, true); return charger(); });
+  }
+  function envoyerPas(){
+    var a = attente; if (!a) return;
+    attente = null; clearTimeout(a.minuterie);
+    envoyer(a.salle, a.d);
+  }
+  function pas(b){
+    var el = b.parentNode.querySelector('b'), v = parseFloat(el.dataset.v);
+    var n = v + parseFloat(b.dataset.delta);
+    n = Math.round(Math.min(Math.max(n, Math.min(v, +el.dataset.min)), Math.max(v, +el.dataset.max)) * 10) / 10;
+    if (n == v) { message('Limite atteinte', true); return; }
+    if (attente && attente.salle != ouvert.ref_id) envoyerPas();
+    if (!attente) attente = {salle: ouvert.ref_id, d: {}};
+    var k = b.dataset.pas;
+    attente.d[k] = Math.round(((attente.d[k] || 0) + n - v) * 10) / 10;
+    el.dataset.v = n; el.textContent = nb(n, +el.dataset.dec) + el.dataset.unite;
+    message('…');
+    clearTimeout(attente.minuterie); attente.minuterie = setTimeout(envoyerPas, 700);
   }
   /* Historique des capteurs dans l'encart */
   var TYPES_HISTO = ['salle','temperature','humidite','ventil','mode','zigbee','compteur'];
@@ -751,7 +814,12 @@
   panneau.querySelector('.fermer').addEventListener('click', fermer);
   panneau.addEventListener('click', function(ev){
     var b = ev.target.closest('button'); if (!b || !ouvert) return;
-    if (b.dataset.relais) {
+    if (b.dataset.pas) {
+      pas(b);
+    } else if (b.dataset.raz) {
+      b.disabled = true; envoyerPas();
+      envoyer(ouvert.ref_id, {raz: b.dataset.raz});
+    } else if (b.dataset.relais) {
       b.disabled = true;
       poster('/ambiance/ipx/point/' + ouvert.ref_id + '/commander', {valeur: b.dataset.relais, retour: '/ambiance/plan'})
         .then(function(){ message('Commande envoyée'); setTimeout(charger, 1000); })

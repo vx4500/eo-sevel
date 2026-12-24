@@ -47,7 +47,7 @@ mod formule;
 mod zigbee_pont;
 
 use regul_core::{
-    age_le_plus_ancien, calculer, consigne_courbe, depuis_dixiemes, doit_ecrire, doit_enregistrer, en_dixiemes,
+    age_le_plus_ancien, appliquer_ecarts, calculer, consigne_courbe, depuis_dixiemes, doit_ecrire, doit_enregistrer, en_dixiemes,
     Decision, Lecture, Mode, PointCourbe, Reglages,
     hote_et_chemin, pourcent_vers_variateur, sortie_divergente, variateur_vers_pourcent,
 };
@@ -639,11 +639,42 @@ async fn bande_de_la_salle(pool: &SqlitePool, salle_id: i64) -> Result<Option<(i
 async fn lire_courbe(pool: &SqlitePool, salle: &SalleRegulee) -> Result<LectureCourbe> {
     let bande = bande_de_la_salle(pool, salle.salle_id).await?;
     let courbe = match (salle.courbe_id, bande) {
-        (Some(courbe_id), Some((_, jours))) => consigne_courbe(&points_courbe(pool, courbe_id).await?, jours)
-            .map(|valeur| (valeur.t_cible, valeur.ventil_min, valeur.ventil_max)),
+        (Some(courbe_id), Some((_, jours))) => match consigne_courbe(&points_courbe(pool, courbe_id).await?, jours) {
+            Some(valeur) => {
+                let (ecart_t, ecart_ventil) = ecarts_courbe(pool, salle.salle_id).await?;
+                let (t, mini, maxi) = appliquer_ecarts(
+                    valeur.t_cible,
+                    valeur.ventil_min.unwrap_or(salle.reglages.ventil_min),
+                    valeur.ventil_max.unwrap_or(salle.reglages.ventil_max),
+                    ecart_t,
+                    ecart_ventil,
+                );
+                if ecart_ventil == 0.0 {
+                    Some((t, valeur.ventil_min, valeur.ventil_max))
+                } else {
+                    Some((t, Some(mini), Some(maxi)))
+                }
+            }
+            None => None,
+        },
         _ => None,
     };
     Ok(LectureCourbe { bande, courbe })
+}
+
+async fn ecarts_courbe(pool: &SqlitePool, salle_id: i64) -> Result<(f64, f64)> {
+    let lu = sqlx::query_as::<_, (f64, f64)>(
+        "SELECT courbe_ecart,courbe_ecart_ventil FROM ambiance_salle WHERE salle_id=?",
+    )
+    .bind(salle_id)
+    .fetch_optional(pool)
+    .await;
+    match lu {
+        Ok(ecarts) => Ok(ecarts.unwrap_or((0.0, 0.0))),
+        // Base pas encore mise à niveau par le serveur web.
+        Err(error) if error.to_string().contains("no such column") => Ok((0.0, 0.0)),
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn preconditionnement_en_attente(
