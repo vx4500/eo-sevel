@@ -54,13 +54,14 @@
   </div>
   {% else %}<p class="sl-vide" style="margin-top:0">Aucune sortie de ventilation rattachée à cette salle.</p>{% endif %}
   {% if session.peut_modifier %}
+  <div class="vc" data-ventil="{{ salle.id }}" data-csrf="{{ session.csrf }}" hidden></div>
   <form method="post" action="/salles/{{ salle.id }}/reglages" data-no-ajax class="sl-reglages">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <label>Consigne de température<select name="courbe_id"><option value="">Fixe (ci-contre)</option>{% for c in courbes %}<option value="{{ c.id }}"{% if reglages and reglages.courbe_id == c.id %} selected{% endif %}>Courbe « {{ c.nom }} » (selon l'âge de la bande)</option>{% endfor %}</select></label>
     <label class="selon-courbe">Température fixe (°C) <span class="par-courbe">— fixé par la courbe</span><input name="t_cible_fixe" inputmode="decimal" value="{{ reglages.t_cible_fixe if reglages and reglages.t_cible_fixe is not none else 22 }}"></label>
     <label>Plage (°C)<input name="plage" inputmode="decimal" value="{{ reglages.plage if reglages and reglages.plage is not none else 3 }}"></label>
-    <label class="selon-courbe">Ventilation mini (%) <span class="par-courbe">— fixé par la courbe</span><input name="ventil_min" inputmode="decimal" value="{{ reglages.ventil_min if reglages and reglages.ventil_min is not none else 20 }}"></label>
-    <label class="selon-courbe">Ventilation maxi (%) <span class="par-courbe">— fixé par la courbe</span><input name="ventil_max" inputmode="decimal" value="{{ reglages.ventil_max if reglages and reglages.ventil_max is not none else 100 }}"></label>
+    <label class="selon-courbe">Ventilation mini (%) <span class="par-courbe">— suit la courbe, à ajuster au-dessus</span><input name="ventil_min" inputmode="decimal" value="{{ reglages.ventil_min if reglages and reglages.ventil_min is not none else 20 }}"></label>
+    <label class="selon-courbe">Ventilation maxi (%) <span class="par-courbe">— suit la courbe, à ajuster au-dessus</span><input name="ventil_max" inputmode="decimal" value="{{ reglages.ventil_max if reglages and reglages.ventil_max is not none else 100 }}"></label>
     <label>Ventilation salle vide (%)<input name="ventil_vide" inputmode="decimal" value="{{ reglages.ventil_vide if reglages and reglages.ventil_vide is not none else '' }}" placeholder="désactivé" title="Sans aucun animal dans la salle (ni arrivée préparée), la ventilation est tenue à ce pourcentage pour économiser l'énergie. Vide = régulation normale."></label>
     <label>Alerte sous (°C)<input name="t_alerte_min" inputmode="decimal" value="{{ reglages.t_alerte_min if reglages and reglages.t_alerte_min is not none else '' }}" placeholder="aucune"></label>
     <label>Alerte au-dessus (°C)<input name="t_alerte_max" inputmode="decimal" value="{{ reglages.t_alerte_max if reglages and reglages.t_alerte_max is not none else '' }}" placeholder="aucune"></label>
@@ -219,4 +220,5 @@ document.addEventListener('keydown', function (e) {
 img.camera-grande { position:fixed; inset:0; z-index:1000; width:100vw !important; height:100vh; object-fit:contain;
   background:#000 !important; border-radius:0 !important; cursor:zoom-out !important; }
 </style>{% endif %}
+<script src="/static/ventil.js?v={{ app_version }}" defer></script>
 {% endblock %}

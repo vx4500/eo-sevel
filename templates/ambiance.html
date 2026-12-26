@@ -113,7 +113,7 @@
     <div class="ambiance-tile ambiance-tile-principale{% if not s.sonde_ok %} danger{% endif %}">
       <span class="ambiance-tile-label">Ventilation</span>
       <b class="ambiance-tile-valeur js-ventil-valeur">{% if s.ventil is not none %}{{ s.ventil }}<small>%</small>{% else %}—{% endif %}</b>
-      <span class="ambiance-tile-sub">{% if not s.sonde_ok %}Repli à {{ s.ventil_securite }} %{% else %}entre {{ s.ventil_min }} % et {{ s.ventil_max }} %{% endif %}</span>
+      <span class="ambiance-tile-sub">{% if not s.sonde_ok %}Repli à {{ s.ventil_securite }} %{% else %}entre {{ s.vise_ventil_min }} % et {{ s.vise_ventil_max }} %{% endif %}</span>
     </div>
     <div class="ambiance-tile{% if hors_hygro %} danger{% endif %}">
       <span class="ambiance-tile-label">Hygrométrie</span>
@@ -142,6 +142,7 @@
   {% endif %}
 
   {% if session.peut_modifier %}
+  <div class="vc" data-ventil="{{ s.id }}" data-csrf="{{ session.csrf }}" hidden></div>
   <details id="reglages-{{ s.id }}"><summary>Réglages</summary>
   <form method="post" action="/ambiance/salle/{{ s.id }}">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
@@ -164,8 +165,8 @@
         <label>Courbe suivant l'âge de la bande<select name="courbe_id"><option value="">Aucune : consigne fixe</option>{% for c in courbes %}<option value="{{ c.id }}"{% if s.courbe_id == c.id %} selected{% endif %}>{{ c.nom }} ({{ c.points }} points)</option>{% endfor %}</select></label>
         <label class="selon-courbe">Consigne fixe (°C) <span class="par-courbe">— fixé par la courbe</span><input name="t_cible_fixe" inputmode="decimal" value="{{ s.t_cible_fixe }}"></label>
         <label>Plage de régulation (°C)<input name="plage" inputmode="decimal" value="{{ s.plage }}"></label>
-        <label class="selon-courbe">Ventilation minimale (%) <span class="par-courbe">— fixé par la courbe</span><input name="ventil_min" inputmode="decimal" value="{{ s.ventil_min }}"></label>
-        <label class="selon-courbe">Ventilation maximale (%) <span class="par-courbe">— fixé par la courbe</span><input name="ventil_max" inputmode="decimal" value="{{ s.ventil_max }}"></label>
+        <label class="selon-courbe">Ventilation minimale (%) <span class="par-courbe">— suit la courbe, à ajuster avec Mini / Maxi au-dessus</span><input name="ventil_min" inputmode="decimal" value="{{ s.ventil_min }}"></label>
+        <label class="selon-courbe">Ventilation maximale (%) <span class="par-courbe">— suit la courbe, à ajuster avec Mini / Maxi au-dessus</span><input name="ventil_max" inputmode="decimal" value="{{ s.ventil_max }}"></label>
         <label>Ventilation quand la salle est vide (%)<input name="ventil_vide" inputmode="decimal" value="{{ s.ventil_vide if s.ventil_vide is not none else '' }}" placeholder="régulation normale"></label>
         <p class="muted">Sans aucun animal dans la salle (ni arrivée préparée) : les alarmes d’ambiance sont coupées et la ventilation est tenue à ce pourcentage. Vide = la régulation continue, sans alarmes.</p>
         <p class="muted">À la consigne, la ventilation est au minimum ; à la consigne plus la plage, au maximum. Le minimum n'est pas qu'un réglage de confort : c'est lui qui évacue l'ammoniac même quand il fait froid.</p>
@@ -249,7 +250,7 @@
           if (vide) { vide.hidden = s.mode !== 'vide'; }
           var ventil = salle.querySelector('.js-ventil-valeur');
           if (ventil) {
-            ventil.parentElement.querySelector('.ambiance-tile-sub').textContent = !s.sonde_ok ? 'Repli à ' + s.ventil_securite + ' %' : 'entre ' + s.ventil_min + ' % et ' + s.ventil_max + ' %';
+            ventil.parentElement.querySelector('.ambiance-tile-sub').textContent = !s.sonde_ok ? 'Repli à ' + s.ventil_securite + ' %' : 'entre ' + s.vise_ventil_min + ' % et ' + s.vise_ventil_max + ' %';
           }
           var age = salle.querySelector('.js-age-valeur');
           if (age) {
@@ -385,4 +386,5 @@
   });
 })();
 </script>
+<script src="/static/ventil.js?v={{ app_version }}" defer></script>
 {% endblock %}

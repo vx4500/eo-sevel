@@ -693,3 +693,17 @@ body.theme-console .ambiance-tile{background:#0c2434;border-color:#194660;color:
 .cp-visites ul{margin:0 0 6px;padding-left:18px}.cp-visites li{margin:2px 0}
 .cp-vehicule{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}.cp-vehicule select{max-width:100%}
 .cp-depot{display:grid;gap:10px;max-width:560px}.cp-depot label{display:grid;gap:4px}
+
+/* (2.138) Ventilation mini / maxi et « maxi 24 h » (Ambiance, fiche de salle). */
+.vc{margin:10px 0;padding:10px;border:1px solid var(--line,#dfe4e0);border-radius:12px;max-width:520px}
+.vc-champs{display:flex;flex-wrap:wrap;gap:10px}
+.vc-champ{flex:1 1 150px;min-width:0;font-size:.82rem;color:#64748b}
+.vc-pas{display:flex;gap:4px;margin-top:4px}
+.vc-pas button{flex:0 0 40px;width:40px;min-height:40px;margin:0;padding:0;border-radius:10px;border:1px solid #c5d3cb;background:#fff;color:#1e4d3a;font-size:1.4rem;font-weight:700;box-shadow:none}
+.vc .vc-pas input{flex:1;width:100%;min-width:0;min-height:40px;margin:0;padding:2px;text-align:center;font-size:1.05rem;font-weight:700}
+.vc .vc-maxi{display:block;width:100%;margin:10px 0 0;border:1px solid #c5d3cb;background:#fff;color:#1e4d3a;box-shadow:none}
+.vc .vc-maxi.actif{background:#1e4d3a;color:#fff}
+.vc-note{margin:6px 0 0;font-size:.8rem;color:#64748b}
+.vc .vc-raz{min-height:0;margin:0 0 0 6px;padding:4px 8px;border:1px solid #c5d3cb;background:#fff;color:#1e4d3a;font-size:.8rem;box-shadow:none}
+.vc-message{margin:6px 0 0;font-size:.8rem;color:#1e4d3a;min-height:1em}
+.vc-message.erreur{color:#b3261e}

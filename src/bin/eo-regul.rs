@@ -642,12 +642,21 @@ async fn lire_courbe(pool: &SqlitePool, salle: &SalleRegulee) -> Result<LectureC
         (Some(courbe_id), Some((_, jours))) => match consigne_courbe(&points_courbe(pool, courbe_id).await?, jours) {
             Some(valeur) => {
                 let (ecart_t, ecart_ventil) = ecarts_courbe(pool, salle.salle_id).await?;
+                // Colonne plus récente : absente tant que le serveur web n'a pas mis la base à niveau.
+                let ecart_maxi: f64 = sqlx::query_scalar("SELECT courbe_ecart_maxi FROM ambiance_salle WHERE salle_id=?")
+                    .bind(salle.salle_id)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0.0);
                 let (t, mini, maxi) = appliquer_ecarts(
                     valeur.t_cible,
                     valeur.ventil_min.unwrap_or(salle.reglages.ventil_min),
                     valeur.ventil_max.unwrap_or(salle.reglages.ventil_max),
                     ecart_t,
                     ecart_ventil,
+                    ecart_maxi,
                 );
                 if ecart_ventil == 0.0 {
                     Some((t, valeur.ventil_min, valeur.ventil_max))

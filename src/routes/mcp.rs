@@ -388,6 +388,82 @@ pub(super) async fn commander_variateur(pool: &SqlitePool, chemin: &str, pct: f6
 
 /// Le démon eo-regul donne-t-il signe de vie ? Sans lui, un forçage ne
 /// finirait jamais : on refuse plutôt que de laisser une salle à 100 %.
+/// Dernière vitesse demandée à un variateur, en % (certains ne l'annoncent jamais).
+pub(super) async fn derniere_demande(pool: &SqlitePool, chemin: &str) -> Option<f64> {
+    let ieee = chemin.trim().strip_suffix("/brightness")?;
+    let charge: String = sqlx::query_scalar(
+        "SELECT charge FROM zigbee_commande WHERE ieee=? AND charge LIKE '%brightness%' ORDER BY id DESC LIMIT 1",
+    ).bind(ieee).fetch_optional(pool).await.ok().flatten()?;
+    serde_json::from_str::<Value>(&charge).ok()
+        .and_then(|charge| charge["brightness"].as_f64())
+        .map(crate::regul_core::variateur_vers_pourcent)
+}
+
+/// Force la ventilation d'une salle à `pct` % pendant `minutes` (connecteur et
+/// bouton « Maxi 24 h » du plan). Rend le résumé ; `executer` faux : dit
+/// seulement ce qui serait fait.
+pub(super) async fn poser_forcage(pool: &SqlitePool, salle_id: i64, nom: &str, pct: f64, minutes: i64, executer: bool) -> Result<String, String> {
+    if !(0.0..=100.0).contains(&pct) { return Err("Le pourcentage va de 0 à 100.".into()); }
+    if minutes < 1 { return Err("Durée d'au moins 1 minute.".into()); }
+    if minutes > crate::regul_core::FORCAGE_MAX_MIN {
+        return Err(format!("Un forçage dure 24 h au plus ({minutes} min demandées). Pour un changement durable, utilise regler_ambiance."));
+    }
+    if !demon_vivant(pool).await {
+        return Err("Le service de régulation (eo-regul) ne donne pas signe de vie : le forçage ne pourrait pas se terminer tout seul. Refusé ; à vérifier sur la page Ambiance.".into());
+    }
+    let ambiance = ambiance_de(pool, salle_id).await?;
+    let regulee = ambiance.as_ref().is_some_and(|l| l.0 != 0);
+    let fin_ts = chrono::Utc::now().timestamp() + minutes * 60;
+    let fin = crate::regul_core::instant_utc(fin_ts);
+    let (resume, variateur, retour) = if regulee {
+        let l = ambiance.as_ref().unwrap();
+        if l.1 == 0 { return Err(format!("{nom} est en observation seulement (ventilation non pilotée par EO_Sevel) : rien à forcer. Coche « Piloter la ventilation » dans Ambiance.")); }
+        if l.3.as_deref().unwrap_or("").trim().is_empty() { return Err(format!("{nom} n'a pas de sortie de ventilation réglée dans Ambiance.")); }
+        (format!("{nom} forcée à {pct:.0} % pendant {} (jusqu'à {}), puis la régulation reprend toute seule. Appliqué par eo-regul dans la minute.", duree_texte(minutes), heure_locale(&fin)), None, None)
+    } else {
+        let chemin = variateur_zigbee(pool, salle_id).await?
+            .ok_or_else(|| format!("{nom} n'est ni régulée ni équipée d'un variateur Zigbee rangé pour la ventilation : rien à forcer."))?;
+        // La vitesse à remettre à la fin : sans elle le ventilateur resterait forcé.
+        let actuel = match ambiance.as_ref().and_then(|l| l.6) {
+            Some(r) if l_forcage_actif(ambiance.as_ref()) => r,
+            _ => match pourcent_variateur(pool, &chemin).await {
+                Some(v) => v,
+                None => match derniere_demande(pool, &chemin).await {
+                    Some(v) => v,
+                    None => sqlx::query_scalar("SELECT ventil_min FROM ambiance_salle WHERE salle_id=?")
+                        .bind(salle_id).fetch_optional(pool).await.map_err(|e| e.to_string())?.unwrap_or(20.0),
+                },
+            },
+        };
+        (format!("{nom} : variateur mis à {pct:.0} % pendant {} (jusqu'à {}), puis remis à {actuel:.0} %. Envoyé au Zigbee tout de suite.",
+            duree_texte(minutes), heure_locale(&fin)), Some(chemin), Some(actuel))
+    };
+    if !executer { return Ok(resume); }
+    if let Some(chemin) = &variateur {
+        sqlx::query("INSERT INTO ambiance_salle(salle_id,actif,pilote,ipx_hote,sortie_ventil) VALUES(?,0,0,'zigbee',?) ON CONFLICT(salle_id) DO UPDATE SET sortie_ventil=COALESCE(NULLIF(ambiance_salle.sortie_ventil,''),excluded.sortie_ventil), ipx_hote=COALESCE(NULLIF(ambiance_salle.ipx_hote,''),'zigbee')")
+            .bind(salle_id).bind(chemin).execute(pool).await.map_err(|e| e.to_string())?;
+        commander_variateur(pool, chemin, pct).await?;
+    }
+    sqlx::query("UPDATE ambiance_salle SET forcage_pct=?, forcage_fin=?, forcage_retour=COALESCE(?,forcage_retour) WHERE salle_id=?")
+        .bind(pct).bind(&fin).bind(retour).bind(salle_id).execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(resume)
+}
+
+/// Arrête un forçage en cours. Mêmes conventions que `poser_forcage`.
+pub(super) async fn lever_forcage(pool: &SqlitePool, salle_id: i64, nom: &str, executer: bool) -> Result<String, String> {
+    let ambiance = ambiance_de(pool, salle_id).await?;
+    if !l_forcage_actif(ambiance.as_ref()) { return Err(format!("Pas de forçage en cours en {nom}.")); }
+    let l = ambiance.unwrap();
+    let regulee = l.0 != 0 && l.1 != 0;
+    let resume = if regulee { format!("{nom} : fin du forçage, la régulation reprend dans la minute.") }
+        else { format!("{nom} : fin du forçage, variateur remis à {}.", l.6.map(|v| format!("{v:.0} %")).unwrap_or("— valeur d'avant inconnue, à régler à la main".into())) };
+    if !executer { return Ok(resume); }
+    if let (false, Some(retour), Some(chemin)) = (regulee, l.6, l.3.as_deref()) { commander_variateur(pool, chemin, retour).await?; }
+    sqlx::query("UPDATE ambiance_salle SET forcage_pct=NULL, forcage_fin=NULL, forcage_retour=NULL WHERE salle_id=?")
+        .bind(salle_id).execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(resume)
+}
+
 async fn demon_vivant(pool: &SqlitePool) -> bool {
     super::ambiance::etat_demon(pool).await["actif"].as_bool() == Some(true)
 }
@@ -521,54 +597,16 @@ async fn appeler(state: &AppState, nom: &str, a: &Value) -> Result<String, Strin
         "forcer_ventilation" => {
             let (salle_id, nom, _) = salle_par_nom(pool, arg(a, "salle")).await?;
             let pct = a.get("pourcentage").and_then(Value::as_f64).ok_or("Pourcentage manquant (0 à 100).")?;
-            if !(0.0..=100.0).contains(&pct) { return Err("Le pourcentage va de 0 à 100.".into()); }
             let minutes = match a.get("duree_minutes") { None | Some(Value::Null) => 120, Some(v) => v.as_i64().ok_or("Durée en minutes attendue.")? };
-            if minutes < 1 { return Err("Durée d'au moins 1 minute.".into()); }
-            if minutes > crate::regul_core::FORCAGE_MAX_MIN {
-                return Err(format!("Un forçage dure 24 h au plus ({minutes} min demandées). Pour un changement durable, utilise regler_ambiance."));
-            }
-            if !demon_vivant(pool).await {
-                return Err("Le service de régulation (eo-regul) ne donne pas signe de vie : le forçage ne pourrait pas se terminer tout seul. Refusé ; à vérifier sur la page Ambiance.".into());
-            }
-            let ambiance = ambiance_de(pool, salle_id).await?;
-            let regulee = ambiance.as_ref().is_some_and(|l| l.0 != 0);
-            let fin_ts = chrono::Utc::now().timestamp() + minutes * 60;
-            let fin = crate::regul_core::instant_utc(fin_ts);
-            let (resume, variateur, retour) = if regulee {
-                let l = ambiance.as_ref().unwrap();
-                if l.1 == 0 { return Err(format!("{nom} est en observation seulement (ventilation non pilotée par EO_Sevel) : rien à forcer. Coche « Piloter la ventilation » dans Ambiance.")); }
-                if l.3.as_deref().unwrap_or("").trim().is_empty() { return Err(format!("{nom} n'a pas de sortie de ventilation réglée dans Ambiance.")); }
-                (format!("{nom} forcée à {pct:.0} % pendant {} (jusqu'à {}), puis la régulation reprend toute seule. Appliqué par eo-regul dans la minute.", duree_texte(minutes), heure_locale(&fin)), None, None)
-            } else {
-                let chemin = variateur_zigbee(pool, salle_id).await?
-                    .ok_or_else(|| format!("{nom} n'est ni régulée ni équipée d'un variateur Zigbee rangé pour la ventilation : rien à forcer."))?;
-                let actuel = match ambiance.as_ref().and_then(|l| l.6) { Some(r) if l_forcage_actif(ambiance.as_ref()) => Some(r), _ => pourcent_variateur(pool, &chemin).await };
-                (format!("{nom} : variateur mis à {pct:.0} % pendant {} (jusqu'à {}), puis remis à {}. Envoyé au Zigbee tout de suite.",
-                    duree_texte(minutes), heure_locale(&fin), actuel.map(|v| format!("{v:.0} %")).unwrap_or("sa valeur d'avant (inconnue pour l'instant)".into())), Some(chemin), actuel)
-            };
+            let resume = poser_forcage(pool, salle_id, &nom, pct, minutes, confirme(a)).await?;
             if !confirme(a) { return Ok(format!("À CONFIRMER (rien n'est fait) : {resume}")); }
-            if let Some(chemin) = &variateur {
-                sqlx::query("INSERT INTO ambiance_salle(salle_id,actif,pilote,ipx_hote,sortie_ventil) VALUES(?,0,0,'zigbee',?) ON CONFLICT(salle_id) DO UPDATE SET sortie_ventil=COALESCE(NULLIF(ambiance_salle.sortie_ventil,''),excluded.sortie_ventil), ipx_hote=COALESCE(NULLIF(ambiance_salle.ipx_hote,''),'zigbee')")
-                    .bind(salle_id).bind(chemin).execute(pool).await.map_err(|e| e.to_string())?;
-                commander_variateur(pool, chemin, pct).await?;
-            }
-            sqlx::query("UPDATE ambiance_salle SET forcage_pct=?, forcage_fin=?, forcage_retour=COALESCE(?,forcage_retour) WHERE salle_id=?")
-                .bind(pct).bind(&fin).bind(retour).bind(salle_id).execute(pool).await.map_err(|e| e.to_string())?;
             journaliser(pool, "forcer_ventilation", &nom, &resume).await;
             Ok(format!("Fait : {resume}"))
         }
         "arreter_forcage" => {
             let (salle_id, nom, _) = salle_par_nom(pool, arg(a, "salle")).await?;
-            let ambiance = ambiance_de(pool, salle_id).await?;
-            if !l_forcage_actif(ambiance.as_ref()) { return Err(format!("Pas de forçage en cours en {nom}.")); }
-            let l = ambiance.unwrap();
-            let regulee = l.0 != 0 && l.1 != 0;
-            let resume = if regulee { format!("{nom} : fin du forçage, la régulation reprend dans la minute.") }
-                else { format!("{nom} : fin du forçage, variateur remis à {}.", l.6.map(|v| format!("{v:.0} %")).unwrap_or("— valeur d'avant inconnue, à régler à la main".into())) };
+            let resume = lever_forcage(pool, salle_id, &nom, confirme(a)).await?;
             if !confirme(a) { return Ok(format!("À CONFIRMER (rien n'est fait) : {resume}")); }
-            if let (false, Some(retour), Some(chemin)) = (regulee, l.6, l.3.as_deref()) { commander_variateur(pool, chemin, retour).await?; }
-            sqlx::query("UPDATE ambiance_salle SET forcage_pct=NULL, forcage_fin=NULL, forcage_retour=NULL WHERE salle_id=?")
-                .bind(salle_id).execute(pool).await.map_err(|e| e.to_string())?;
             journaliser(pool, "arreter_forcage", &nom, &resume).await;
             Ok(format!("Fait : {resume}"))
         }

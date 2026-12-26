@@ -176,7 +176,17 @@ pub(super) async fn etat_json(State(state): State<AppState>) -> AppResult<Respon
             let inoccupee = super::salles::inoccupee(&state.pool, id).await.unwrap_or(false);
             if let Some(objet) = salle.as_object_mut() {
                 objet.insert("inoccupee".into(), json!(inoccupee));
-                objet.insert("variateur_manuel".into(), json!(variateur_manuel(&state.pool, id).await.is_some()));
+                let manuel = variateur_manuel(&state.pool, id).await.is_some();
+                let pilotee: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM ambiance_salle WHERE salle_id=? AND actif=1 AND pilote=1 AND TRIM(COALESCE(sortie_ventil,''))<>''",
+                )
+                .bind(id)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap_or(0);
+                objet.insert("variateur_manuel".into(), json!(manuel));
+                // Bouton « Maxi 24 h » : seulement là où un forçage peut agir.
+                objet.insert("maxi_possible".into(), json!(manuel || pilotee > 0));
                 objet.insert("ventil_manuel".into(), json!(vitesse_manuelle(&state.pool, id).await));
                 // Sans porc et hors maternité, la bande notée par la régulation
                 // est celle d'un lot déjà parti : ne pas l'afficher.
@@ -829,7 +839,11 @@ pub(super) async fn salle_reglage(
         commander_vitesse(&state.pool, salle_id, pct, &session.identifiant).await?;
         return Ok(axum::Json(json!({ "ok": true })).into_response());
     }
-    if ["pas_consigne", "pas_hygro", "pas_ventil", "raz"].iter().any(|c| form.contains_key(*c)) {
+    if let Some(maxi) = form.get("maxi24") {
+        ventilation_maxi(&state.pool, salle_id, maxi == "1", &session.identifiant).await?;
+        return Ok(axum::Json(json!({ "ok": true })).into_response());
+    }
+    if ["pas_consigne", "pas_hygro", "mini", "maxi", "raz"].iter().any(|c| form.contains_key(*c)) {
         ajuster_salle(&state.pool, salle_id, &form).await?;
         return Ok(axum::Json(json!({ "ok": true })).into_response());
     }
@@ -971,17 +985,7 @@ async fn vitesse_manuelle(pool: &SqlitePool, salle_id: i64) -> Option<f64> {
             Some(valeur) => Some(valeur),
             // Certains variateurs n'annoncent jamais leur vitesse : on montre
             // alors la dernière demandée.
-            None => sqlx::query_scalar::<_, String>(
-                "SELECT charge FROM zigbee_commande WHERE ieee=? AND charge LIKE '%brightness%' ORDER BY id DESC LIMIT 1",
-            )
-            .bind(ieee)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|charge| serde_json::from_str::<Value>(&charge).ok())
-            .and_then(|charge| charge["brightness"].as_f64())
-            .map(crate::regul_core::variateur_vers_pourcent),
+            None => super::mcp::derniere_demande(pool, &chemin).await,
         },
     }
 }
@@ -1022,23 +1026,49 @@ async fn commander_vitesse(pool: &SqlitePool, salle_id: i64, pct: f64, auteur: &
     Ok(())
 }
 
-/// Boutons − / + des vignettes d'une salle : la consigne, le seuil
-/// d'hygrométrie ou la ventilation mini bougent d'un pas. Une salle qui suit
-/// une courbe la garde : seul l'écart à la courbe change.
+/// Bouton « Maxi 24 h » : 100 % pendant une journée au plus, puis retour à la
+/// régulation (ou à la vitesse d'avant).
+async fn ventilation_maxi(pool: &SqlitePool, salle_id: i64, marche: bool, auteur: &str) -> AppResult<()> {
+    let nom: String = sqlx::query_scalar("SELECT nom FROM salle WHERE id=?")
+        .bind(salle_id)
+        .fetch_one(pool)
+        .await?;
+    let (action, resume) = if marche {
+        ("forcer_ventilation", super::mcp::poser_forcage(pool, salle_id, &nom, 100.0, crate::regul_core::FORCAGE_MAX_MIN, true).await)
+    } else {
+        ("arreter_forcage", super::mcp::lever_forcage(pool, salle_id, &nom, true).await)
+    };
+    let resume = resume.map_err(AppError::Invalid)?;
+    sqlx::query(
+        "INSERT INTO journal(horodatage,utilisateur,action,objet,detail,chemin) \
+         VALUES(CURRENT_TIMESTAMP,?,?,?,?,'/ambiance/plan')",
+    )
+    .bind(auteur)
+    .bind(action)
+    .bind(nom)
+    .bind(resume)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Vignettes d'une salle : la consigne et le seuil d'hygrométrie bougent d'un
+/// pas, la ventilation mini et maxi reçoivent la valeur choisie. Une salle qui
+/// suit une courbe la garde : seul l'écart à la courbe change.
 async fn ajuster_salle(
     pool: &SqlitePool,
     salle_id: i64,
     form: &HashMap<String, String>,
 ) -> AppResult<()> {
-    type Ligne = (Option<i64>, f64, f64, f64, Option<f64>, f64, f64, f64);
+    type Ligne = (Option<i64>, f64, f64, f64, Option<f64>, f64, f64, f64, f64);
     let ligne: Option<Ligne> = sqlx::query_as(
         "SELECT courbe_id,t_cible_fixe,ventil_min,ventil_max,hygro_cible,hygro_influence,\
-         courbe_ecart,courbe_ecart_ventil FROM ambiance_salle WHERE salle_id=?",
+         courbe_ecart,courbe_ecart_ventil,courbe_ecart_maxi FROM ambiance_salle WHERE salle_id=?",
     )
     .bind(salle_id)
     .fetch_optional(pool)
     .await?;
-    let Some((courbe_id, mut fixe, mut mini, mut maxi, mut hygro, influence, mut ecart, mut ecart_ventil)) = ligne
+    let Some((courbe_id, mut fixe, mut mini, mut maxi, mut hygro, influence, mut ecart, mut ecart_ventil, mut ecart_maxi)) = ligne
     else {
         return Err(AppError::Invalid(
             "Cette salle n'est pas encore raccordée : réglez-la d'abord dans Températures et ventilation".into(),
@@ -1066,27 +1096,32 @@ async fn ajuster_salle(
             fixe = dixieme((fixe + d).clamp(5.0, 40.0));
         }
     }
-    // Le mini s'arrête 5 points sous le maxi : une salle régulée ne devient
-    // pas fixe par mégarde. Une ventilation déjà fixe (mini = maxi) bouge
-    // d'un bloc.
-    let d = pas("pas_ventil", 100.0);
-    if d != 0.0 {
-        match &courbe {
-            Some(c) => {
-                let base = c.ventil_min.unwrap_or(mini);
-                let plafond = c.ventil_max.unwrap_or(maxi);
-                let actuel = base + ecart_ventil;
-                let mut voulu = actuel + d;
-                if plafond > base {
-                    voulu = voulu.min((plafond - 5.0).max(actuel));
-                }
-                ecart_ventil = dixieme(voulu.clamp(0.0, 100.0) - base);
+    // Mini et maxi au choix entre 0 et 100 ; s'ils se croisent, l'autre suit.
+    let choisi = |champ: &str| form_f64(form, champ).filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 100.0));
+    let (nouveau_mini, nouveau_maxi) = (choisi("mini"), choisi("maxi"));
+    if nouveau_mini.is_some() || nouveau_maxi.is_some() {
+        let base = courbe.as_ref().map(|c| (c.ventil_min.unwrap_or(mini), c.ventil_max.unwrap_or(maxi)));
+        let (mut bas, mut haut) = match base {
+            Some((b, h)) => {
+                let bas = (b + ecart_ventil).clamp(0.0, 100.0);
+                (bas, (h + ecart_maxi).clamp(0.0, 100.0).max(bas))
             }
-            None if mini >= maxi => {
-                mini = (mini + d).clamp(0.0, 100.0);
-                maxi = mini;
+            None => (mini, maxi),
+        };
+        if let Some(v) = nouveau_mini {
+            bas = v;
+            haut = haut.max(v);
+        }
+        if let Some(v) = nouveau_maxi {
+            haut = v;
+            bas = bas.min(v);
+        }
+        match base {
+            Some((b, h)) => {
+                ecart_ventil = dixieme(bas - b);
+                ecart_maxi = dixieme(haut - h);
             }
-            None => mini = (mini + d).min((maxi - 5.0).max(mini)).clamp(0.0, 100.0),
+            None => (mini, maxi) = (bas, haut),
         }
     }
     let d = pas("pas_hygro", 20.0);
@@ -1095,12 +1130,12 @@ async fn ajuster_salle(
     }
     match form.get("raz").map(String::as_str) {
         Some("consigne") => ecart = 0.0,
-        Some("ventil") => ecart_ventil = 0.0,
+        Some("ventil") => (ecart_ventil, ecart_maxi) = (0.0, 0.0),
         _ => {}
     }
     sqlx::query(
         "UPDATE ambiance_salle SET t_cible_fixe=?,ventil_min=?,ventil_max=?,hygro_cible=?,\
-         courbe_ecart=?,courbe_ecart_ventil=? WHERE salle_id=?",
+         courbe_ecart=?,courbe_ecart_ventil=?,courbe_ecart_maxi=? WHERE salle_id=?",
     )
     .bind(fixe)
     .bind(mini)
@@ -1108,6 +1143,7 @@ async fn ajuster_salle(
     .bind(hygro)
     .bind(ecart)
     .bind(ecart_ventil)
+    .bind(ecart_maxi)
     .bind(salle_id)
     .execute(pool)
     .await?;
@@ -1230,25 +1266,82 @@ mod tests {
         let form = |paires: &[(&str, &str)]| -> std::collections::HashMap<String, String> {
             paires.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect()
         };
-        super::ajuster_salle(&pool, 1, &form(&[("pas_consigne", "0.5"), ("pas_ventil", "5"), ("pas_hygro", "5")])).await?;
+        super::ajuster_salle(&pool, 1, &form(&[("pas_consigne", "0.5"), ("mini", "25"), ("maxi", "80"), ("pas_hygro", "5")])).await?;
         let (fixe, ecart, ecart_ventil, hygro): (f64, f64, f64, f64) = sqlx::query_as(
             "SELECT t_cible_fixe,courbe_ecart,courbe_ecart_ventil,hygro_cible FROM ambiance_salle WHERE salle_id=1",
         )
         .fetch_one(&pool)
         .await?;
         assert_eq!((fixe, ecart, ecart_ventil, hygro), (21.0, 0.5, 5.0, 65.0));
+        let maxi: f64 = sqlx::query_scalar("SELECT courbe_ecart_maxi FROM ambiance_salle WHERE salle_id=1").fetch_one(&pool).await?;
+        assert_eq!(maxi, -20.0);
         super::ajuster_salle(&pool, 1, &form(&[("raz", "consigne")])).await?;
         let ecart: f64 = sqlx::query_scalar("SELECT courbe_ecart FROM ambiance_salle WHERE salle_id=1")
             .fetch_one(&pool)
             .await?;
         assert_eq!(ecart, 0.0);
-        super::ajuster_salle(&pool, 2, &form(&[("pas_consigne", "-0.5"), ("pas_ventil", "5")])).await?;
+        super::ajuster_salle(&pool, 2, &form(&[("pas_consigne", "-0.5"), ("mini", "40")])).await?;
         let fixe: (f64, f64, f64) = sqlx::query_as(
             "SELECT t_cible_fixe,ventil_min,ventil_max FROM ambiance_salle WHERE salle_id=2",
         )
         .fetch_one(&pool)
         .await?;
         assert_eq!(fixe, (20.5, 40.0, 40.0));
+        // Chacun se règle à part, et l'autre suit quand ils se croisent.
+        let ventil = "SELECT ventil_min,ventil_max FROM ambiance_salle WHERE salle_id=2";
+        super::ajuster_salle(&pool, 2, &form(&[("maxi", "90")])).await?;
+        assert_eq!(sqlx::query_as::<_, (f64, f64)>(ventil).fetch_one(&pool).await?, (40.0, 90.0));
+        super::ajuster_salle(&pool, 2, &form(&[("maxi", "15")])).await?;
+        assert_eq!(sqlx::query_as::<_, (f64, f64)>(ventil).fetch_one(&pool).await?, (15.0, 15.0));
+        pool.close().await;
+        let _ = std::fs::remove_file(&chemin);
+        Ok(())
+    }
+
+    /// « Maxi 24 h » : 100 % avec une échéance, et la vitesse d'avant gardée
+    /// pour une salle sans régulation.
+    #[tokio::test]
+    async fn la_ventilation_maxi_s_arrete_au_bout_de_24_h() -> anyhow::Result<()> {
+        let chemin = std::env::temp_dir().join(format!("eo-plan-maxi-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&chemin);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&chemin)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        crate::db::init(&pool).await?;
+        sqlx::raw_sql(
+            "INSERT INTO site(id,code) VALUES(1,'S');\
+             INSERT INTO salle(id,site_id,nom,type) VALUES(1,1,'E1','engraissement'),(2,1,'G','gestante');\
+             INSERT INTO ambiance_salle(salle_id,actif,pilote,ipx_hote,sortie_ventil,ventil_min) VALUES(1,0,0,'zigbee','0xaa/brightness',30),(2,1,1,'h','api/x',35);\
+             INSERT INTO ipx_point(hote,chemin,nom,role,salle_id) VALUES('zigbee','0xaa/brightness','v1','ventilation',1);\
+             INSERT OR REPLACE INTO ambiance_heartbeat(id,ts,cycles,erreurs) VALUES(1,strftime('%s','now'),1,0);",
+        )
+        .execute(&pool)
+        .await?;
+        let lire = |id: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (Option<f64>, Option<f64>, Option<f64>)>(
+                    "SELECT forcage_pct,forcage_retour,(julianday(forcage_fin)-julianday('now'))*24 FROM ambiance_salle WHERE salle_id=?",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+            }
+        };
+        for id in [1, 2] {
+            super::ventilation_maxi(&pool, id, true, "essai").await?;
+        }
+        // Variateur qui n'annonce rien : le mini de la salle sera remis.
+        let (pct, retour, heures) = lire(1).await?;
+        assert_eq!((pct, retour), (Some(100.0), Some(30.0)));
+        assert!(heures.is_some_and(|h| h > 23.9 && h <= 24.0));
+        assert_eq!((lire(2).await?.0, lire(2).await?.1), (Some(100.0), None));
+        for id in [1, 2] {
+            super::ventilation_maxi(&pool, id, false, "essai").await?;
+            assert_eq!(lire(id).await?.0, None);
+        }
         pool.close().await;
         let _ = std::fs::remove_file(&chemin);
         Ok(())

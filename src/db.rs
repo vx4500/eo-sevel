@@ -1024,7 +1024,7 @@ pub async fn colonne_genres_passage(pool: &SqlitePool) -> Result<(), sqlx::Error
 /// (2.135) Écarts choisis sur le plan, ajoutés à la courbe d'une salle :
 /// la consigne continue de suivre l'âge de la bande.
 pub async fn colonnes_ecart_courbe(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    for colonne in ["courbe_ecart", "courbe_ecart_ventil"] {
+    for colonne in ["courbe_ecart", "courbe_ecart_ventil", "courbe_ecart_maxi"] {
         let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('ambiance_salle') WHERE name=?")
             .bind(colonne)
             .fetch_one(pool)

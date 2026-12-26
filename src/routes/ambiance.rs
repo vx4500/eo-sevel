@@ -243,15 +243,15 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
                 "heures_avant": heures_avant,
             })),
         }));
-        let (ecart_t, ecart_ventil): (f64, f64) = sqlx::query_as(
-            "SELECT courbe_ecart,courbe_ecart_ventil FROM ambiance_salle WHERE salle_id=?",
+        let (ecart_t, ecart_ventil, ecart_maxi): (f64, f64, f64) = sqlx::query_as(
+            "SELECT courbe_ecart,courbe_ecart_ventil,courbe_ecart_maxi FROM ambiance_salle WHERE salle_id=?",
         )
         .bind(salle_id)
         .fetch_optional(pool)
         .await
         .ok()
         .flatten()
-        .unwrap_or((0.0, 0.0));
+        .unwrap_or((0.0, 0.0, 0.0));
         let mini = ligne.try_get::<f64, _>("ventil_min").unwrap_or(20.0);
         let maxi = ligne.try_get::<f64, _>("ventil_max").unwrap_or(100.0);
         let courbe = courbe_du_jour(pool, courbe_id, jour_bande).await;
@@ -263,6 +263,7 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
                 c.ventil_max.unwrap_or(maxi),
                 ecart_t,
                 ecart_ventil,
+                ecart_maxi,
             ),
             None => (t_cible_fixe, mini, maxi),
         };
@@ -271,6 +272,7 @@ pub(super) async fn salles(pool: &SqlitePool) -> AppResult<Vec<Value>> {
             objet.insert("suit_courbe".into(), json!(suit_courbe));
             objet.insert("courbe_ecart".into(), json!(ecart_t));
             objet.insert("courbe_ecart_ventil".into(), json!(ecart_ventil));
+            objet.insert("courbe_ecart_maxi".into(), json!(ecart_maxi));
             objet.insert("vise_ventil_min".into(), json!(mini_vise.round()));
             objet.insert("vise_ventil_max".into(), json!(maxi_vise.round()));
         }
@@ -507,6 +509,7 @@ pub(super) async fn enregistrer(
            entree_lux=excluded.entree_lux, sortie_ventil=excluded.sortie_ventil, \
            courbe_ecart=CASE WHEN ambiance_salle.courbe_id IS excluded.courbe_id THEN ambiance_salle.courbe_ecart ELSE 0 END, \
          courbe_ecart_ventil=CASE WHEN ambiance_salle.courbe_id IS excluded.courbe_id THEN ambiance_salle.courbe_ecart_ventil ELSE 0 END, \
+         courbe_ecart_maxi=CASE WHEN ambiance_salle.courbe_id IS excluded.courbe_id THEN ambiance_salle.courbe_ecart_maxi ELSE 0 END, \
          courbe_id=excluded.courbe_id, t_cible_fixe=excluded.t_cible_fixe, \
            plage=excluded.plage, ventil_min=excluded.ventil_min, \
            ventil_max=excluded.ventil_max, hygro_cible=excluded.hygro_cible, \

@@ -126,6 +126,10 @@
 .fs-deux{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.fs-deux .fs-pas{gap:2px}.fs-deux .fs-pas button{flex-basis:36px;width:36px}
 .fs-temp .fs-pas span{text-align:center}
 .fs-temp .fs-pas em{font-size:.95rem}
+.fs-pas input{width:100%;min-width:0;min-height:40px;margin:0;padding:2px;border:1px solid #c5d3cb;border-radius:8px;background:#fff;text-align:center;font-family:inherit;font-size:1.05rem;font-weight:700;color:#1d2620}
+.fs-maxi{display:block;width:100%;min-height:36px;margin:8px 0 0;padding:4px;border-radius:9px;border:1px solid #c5d3cb;background:#fff;color:#1e4d3a;font-size:.85rem;font-weight:700;box-shadow:none}
+.fs-maxi.actif{background:#1e4d3a;color:#fff}
+.fs-deux small{display:block;text-align:center;font-size:.74rem;margin-top:3px}
 .fs-courbe{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:.8rem;color:#64748b;margin:6px 0 0}
 .fs-courbe button{min-height:0;margin:0;padding:5px 9px;border-radius:8px;border:1px solid #c5d3cb;background:#fff;color:#1e4d3a;font-size:.8rem;box-shadow:none}
 .fs-reglage{margin:10px 0;border:1px solid var(--line,#dfe4e0);border-radius:10px;padding:0 10px}
@@ -225,7 +229,7 @@
   var cadre = document.getElementById('plan-cadre');
   var panneau = document.getElementById('plan-panneau'), corps = document.getElementById('plan-panneau-corps');
   var etat = {salles:[], programmes:[], reperes:[], relais:[]}, edition = false, ouvert = null, dernierMessage = null;
-  var MODES = {auto:['🔄','Automatique'], securite:['⚠️','Repli de sécurité'], arret:['⏹️','Arrêt'], vide:['⭕','Salle vide'], simulation:['🧪','Simulation (aucune commande envoyée)'], zigbee:['📡','Sondes Zigbee (hors régulation)']};
+  var MODES = {auto:['🔄','Automatique'], securite:['⚠️','Repli de sécurité'], arret:['⏹️','Arrêt'], vide:['⭕','Salle vide'], simulation:['🧪','Simulation (aucune commande envoyée)'], zigbee:['📡','Sondes Zigbee (hors régulation)'], force:['💨','Ventilation forcée']};
 
   function titreJournal(r){ return r.type == 'a_venir' ? '📅 À venir' : '📋 Dernières opérations'; }
   function lignesJournal(r){ return (r.type == 'a_venir' ? etat.a_venir : etat.operations) || []; }
@@ -363,7 +367,7 @@
         m = mode(s);
         return '<span class="nom">' + esc(s.nom) + '</span>' +
           '<span class="ligne"><span>🌡️ <b>' + nb(s.t, 1) + '</b>°</span><span>💧 ' + nb(s.h, 0) + ' %</span></span>' +
-          '<span class="ligne"><span>🌀 <b>' + nb(s.ventil, 0) + '</b> %</span><span title="' + esc(m[1]) + '">' + m[0] + '</span></span>' +
+          '<span class="ligne"><span>🌀 <b>' + nb(s.ventil, 0) + '</b> %' + (s.forcage ? ' 💨' : '') + '</span><span title="' + esc(m[1]) + '">' + m[0] + '</span></span>' +
           (s.inoccupee ? '<span class="petit">Vide</span>' : s.bande ? '<span class="petit">' + esc(s.bande) + (s.jour_bande != null ? ' · J' + s.jour_bande : '') + '</span>' : '');
       case 'temperature': return s ? '🌡️ <b>' + nb(s.t, 1) + '</b> °C' : '?';
       case 'humidite': return s ? '💧 <b>' + nb(s.h, 0) + '</b> %' : '?';
@@ -440,10 +444,10 @@
     switch (r.type) {
       case 'salle':
         if (!s) return '?';
-        if (court) return '<b>' + nb(s.t, 1) + '°</b>';
-        if (colonne) return '<b>' + nb(s.t, 1) + '°</b><span>💧' + nb(s.h, 0) + '</span><span>🌀' + nb(s.ventil, 0) + '</span>' +
+        if (court) return '<b>' + nb(s.t, 1) + '°</b>' + (s.forcage ? '💨' : '');
+        if (colonne) return '<b>' + nb(s.t, 1) + '°</b><span>💧' + nb(s.h, 0) + '</span><span>🌀' + nb(s.ventil, 0) + (s.forcage ? '💨' : '') + '</span>' +
           (s.inoccupee ? '<span>Vide</span>' : s.bande ? '<span>' + esc(s.bande) + '</span>' : '');
-        return '<b>' + esc(s.nom) + '</b> ' + nb(s.t, 1) + '° 🌀' + nb(s.ventil, 0) + '%';
+        return '<b>' + esc(s.nom) + '</b> ' + nb(s.t, 1) + '° 🌀' + nb(s.ventil, 0) + '%' + (s.forcage ? '💨' : '');
       case 'case':
         var cc = casep(r.ref_id); if (!cc) return '?';
         var v = esc(cc.vanne ? 'V' + cc.vanne : cc.nom);
@@ -533,6 +537,25 @@
     }).catch(function(){});
   }
 
+  function virgule(v){ return String(v).replace('.', ','); }
+  function lireNombre(t){
+    t = t.trim().replace(',', '.').replace('−', '-');
+    return /^-?\d+(\.\d*)?$/.test(t) ? Math.round(parseFloat(t) * 10) / 10 : NaN;
+  }
+  // Champs qui vont par deux : le seuil bas et le haut, le mini et le maxi.
+  var PAIRE = {t_min:'t_max', t_max:'t_min', mini:'maxi', maxi:'mini'};
+  // Met un champ à taper à la place de la valeur d'un bouton − valeur +.
+  // Pavé « téléphone » (chiffres, - et ,) ; sur iPhone il n'a pas le -, clavier complet.
+  function saisissable(html, cle, v, r, nom){
+    return html.replace(/(<b [^>]*>)[^<]*</, '$1<input type="text" inputmode="' + (/iP(hone|ad|od)/.test(navigator.userAgent) ? 'text' : 'tel') +
+      '" autocomplete="off" data-saisie="' + cle + '" data-url="' + esc(adresse(r)) + '" value="' + (v != null ? virgule(v) : '') + '" placeholder="' + (cle == 'ventil_manuel' ? '?' : '—') + '" aria-label="' + nom + '"><');
+  }
+  // Heure de fin d'un forçage, avec « demain » s'il passe minuit.
+  function quand(utc){
+    var d = new Date(utc.replace(' ', 'T') + 'Z');
+    return (d.toDateString() != new Date().toDateString() ? 'demain ' : '') + d.toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'});
+  }
+  function signe(v){ return (v > 0 ? '+' : '') + nb(v, 0) + ' %'; }
   // Bouton − valeur + : data-min / data-max bornent comme le serveur.
   function stepper(cle, pasUn, v, dec, unite, min, max, legende, apres){
     return '<div class="fs-pas"><button type="button" data-pas="' + cle + '" data-delta="-' + pasUn + '" aria-label="Diminuer">−</button>' +
@@ -544,6 +567,7 @@
     var ancienHisto = rafraichir ? document.getElementById('plan-histo') : null;
     var actif = document.activeElement;
     if (rafraichir && (attente || panneau.contains(actif) && actif.tagName == 'INPUT')) return;
+    if (!rafraichir && actif && actif.dataset && actif.dataset.saisie) actif.blur();
     ouvert = r; var h = '';
     if (r.type == 'texte' || r.type == 'tempo') { fermer(); return; }
     if (r.type == 'note') { if (!rafraichir) ouvrirNote(r); return; }
@@ -592,14 +616,13 @@
         var hors = temp != null && ((bas != null && temp < bas) || (haut != null && temp > haut));
         var seuil = function(cle, v, defaut, min, max){
           if (!modifier) return '<b>' + nb(v, 1) + ' °C</b>';
-          var s = stepper(cle, 0.5, v != null ? v : defaut, 1, ' °C', min, max, '');
-          return v != null ? s : s.replace(/(<b [^>]*>)[^<]*</, '$1— °C<');
+          return saisissable(stepper(cle, 0.5, v != null ? v : defaut, 1, ' °C', min, max, ''), cle, v, r, 'Seuil ' + (cle == 't_min' ? 'bas' : 'haut') + ' en °C');
         };
         var milieu = temp != null ? Math.round(temp) : 5;
         h = '<h2>🌡️ ' + esc(z.nom) + '</h2><div class="fs-temp' + (hors ? ' mal' : '') + '"><b>' + nb(temp, 1) + '<small> °C</small></b>' +
           '<span>' + (z.humidity != null ? '💧 ' + nb(z.humidity, 0) + ' %<br>' : '') + 'mesure il y a ' + depuis(z.age_s || 0) + '</span></div>' +
-          '<div class="fs-deux"><div>Alerte en dessous de' + seuil('t_min', bas, milieu - 2, -40, haut != null ? haut - 0.5 : 60) + '</div>' +
-          '<div>Alerte au-dessus de' + seuil('t_max', haut, milieu + 2, bas != null ? bas + 0.5 : -40, 60) + '</div></div>' +
+          '<div class="fs-deux fs-paire"><div>Alerte en dessous de' + (modifier ? ' (°C)' : '') + seuil('t_min', bas, milieu - 2, -40, haut != null ? haut - 0.5 : 60) + '</div>' +
+          '<div>Alerte au-dessus de' + (modifier ? ' (°C)' : '') + seuil('t_max', haut, milieu + 2, bas != null ? bas + 0.5 : -40, 60) + '</div></div>' +
           '<p class="plan-message" id="plan-message"></p>' + blocAlertes(alertesZigbee(r.libelle)) + '<div id="plan-histo-place"></div>' +
           '<p><a href="/ambiance/zigbee">Réseau Zigbee</a></p>';
       } else {
@@ -648,14 +671,27 @@
       var manuel = modifier && !s.actif && s.variateur_manuel;
       var vitesse = manuel ? s.ventil_manuel : s.ventil;
       // Vitesse jamais annoncée par l'appareil : « ? », les boutons partent du mini.
-      var saisie = manuel ? stepper('ventil_manuel', 5, vitesse != null ? vitesse : (s.ventil_min != null ? s.ventil_min : 20), 0, ' %', 0, 100, 'à la main') : '';
-      if (manuel && vitesse == null) saisie = saisie.replace(/(<b [^>]*>)[^<]*</, '$1? %<');
+      var saisie = manuel ? saisissable(stepper('ventil_manuel', 5, vitesse != null ? vitesse : (s.ventil_min != null ? s.ventil_min : 20), 0, ' %', 0, 100, 'à la main (%)'),
+        'ventil_manuel', vitesse, r, 'Vitesse du ventilateur en %') : '';
+      var bouton = '';
+      if (modifier && s.maxi_possible) {
+        var f = s.forcage;
+        bouton = '<button type="button" class="fs-maxi' + (f ? ' actif' : '') + '" data-maxi="' + (f ? 0 : 1) + '">' + (f ? '💨 Arrêter' : '💨 Maxi 24 h') + '</button>' +
+          (f ? '<small>' + (f.pct >= 100 ? 'maxi' : nb(f.pct, 0) + ' %') + ' jusqu\'à ' + quand(f.fin_utc) + '</small>' : '');
+      }
       h += '<div class="fs-deux"><div>Humidité<b>' + nb(s.h, 0) + ' %</b>' +
         (hygroReglable ? stepper('pas_hygro', 5, s.hygro_cible, 0, ' %', 40, 90, 'ventile dès') : '') + '</div>' +
         '<div>Ventilation' + (manuel ? saisie : '<b>' + nb(vitesse, 0) + ' %</b>') +
-        '<i><u style="width:' + Math.max(0, Math.min(100, vitesse || 0)) + '%"></u></i>' +
-        (reglable && mini != null ? stepper('pas_ventil', 5, mini, 0, ' %', 0, mini >= maxi ? 100 : Math.max(mini, maxi - 5), mini >= maxi ? 'fixe' : 'mini') : '') + '</div></div>';
-      if (reglable && s.suit_courbe && s.courbe_ecart_ventil) h += '<p class="fs-courbe">Ventilation mini : courbe <b>' + (s.courbe_ecart_ventil > 0 ? '+' : '') + nb(s.courbe_ecart_ventil, 0) + ' %</b><button type="button" data-raz="ventil">↺ Courbe seule</button></p>';
+        '<i><u style="width:' + Math.max(0, Math.min(100, vitesse || 0)) + '%"></u></i>' + bouton + '</div></div>';
+      if (reglable && mini != null) {
+        var champ = function(cle, v, nom){ return saisissable(stepper(cle, 5, v, 0, ' %', 0, 100, ''), cle, v, r, nom); };
+        h += '<div class="fs-deux fs-paire"><div>Ventil. mini (%)' + champ('mini', mini, 'Ventilation minimum en %') + '</div>' +
+          '<div>Ventil. maxi (%)' + champ('maxi', maxi, 'Ventilation maximum en %') + '</div></div>';
+      }
+      var eMin = s.courbe_ecart_ventil, eMax = s.courbe_ecart_maxi;
+      if (reglable && s.suit_courbe && (eMin || eMax)) h += '<p class="fs-courbe">Par rapport à la courbe : ' +
+        [eMin ? 'mini <b>' + signe(eMin) + '</b>' : '', eMax ? 'maxi <b>' + signe(eMax) + '</b>' : ''].filter(Boolean).join(', ') +
+        '<button type="button" data-raz="ventil">↺ Courbe seule</button></p>';
       if (reglable || manuel) h += '<p class="plan-message" id="plan-message"></p>';
       h += '<p class="fs-etat">' + m[0] + ' ' + esc(m[1]) + (s.message ? ' · ' + esc(s.message) : '') +
         (s.mesure_age_texte ? ' · mesure ' + esc(s.mesure_age_texte) : '') + '</p>';
@@ -672,8 +708,8 @@
           (reglable ? '' : '<label>Consigne °C<input name="t_cible_fixe" inputmode="decimal" value="' + nb(s.t_cible_fixe, 1) + '"' + (s.courbe_id ? ' disabled' : '') + '></label>') +
           '<label>Plage °C<input name="plage" inputmode="decimal" value="' + nb(s.plage, 1) + '"></label>' +
           (reglable ? '' : '<label>Ventil. mini %<input name="ventil_min" inputmode="decimal" value="' + nb(s.ventil_min, 0) + '"></label>') +
-          '<label>Ventil. maxi %<input name="ventil_max" inputmode="decimal" value="' + nb(s.suit_courbe ? s.vise_ventil_max : s.ventil_max, 0) + '"' + fige + '></label>' +
-          '</form>' + (s.suit_courbe ? '<p class="muted">La ventilation maxi vient de la courbe.</p>' : '') +
+          (reglable ? '' : '<label>Ventil. maxi %<input name="ventil_max" inputmode="decimal" value="' + nb(s.suit_courbe ? s.vise_ventil_max : s.ventil_max, 0) + '"' + fige + '></label>') +
+          '</form>' + (!reglable && s.suit_courbe ? '<p class="muted">La ventilation maxi vient de la courbe.</p>' : '') +
           '<div class="boutons"><button type="button" id="plan-enregistrer">Enregistrer</button></div></details>';
       }
       h += '<div class="fs-liens"><a href="/ambiance#salle-' + s.id + '">Tous les réglages</a><a href="/ambiance/salle/' + s.id + '/historique">Historique détaillé</a></div>';
@@ -690,7 +726,7 @@
   }
   function envoyer(url, donnees){
     return poster(url, donnees)
-      .then(function(){ message(donnees.ventil_manuel != null ? 'Envoyé au ventilateur' : donnees.t_min != null || donnees.t_max != null ? 'Seuil enregistré' : 'Enregistré — appliqué au prochain cycle'); return charger(); })
+      .then(function(){ message(donnees.maxi24 != null ? (donnees.maxi24 ? 'Ventilation maxi' : 'Maxi arrêté') + ' — appliqué dans les 30 secondes' : donnees.ventil_manuel != null ? 'Envoyé au ventilateur' : donnees.t_min != null || donnees.t_max != null ? 'Seuil enregistré' : 'Enregistré — appliqué au prochain cycle'); return charger(); })
       .catch(function(e){ message(e.message, true); return charger(); });
   }
   function envoyerPas(){
@@ -703,18 +739,52 @@
     var n = v + parseFloat(b.dataset.delta);
     n = Math.round(Math.min(Math.max(n, Math.min(v, +el.dataset.min)), Math.max(v, +el.dataset.max)) * 10) / 10;
     if (n == v) { message('Limite atteinte', true); return; }
-    var k = b.dataset.pas, manuel = k == 'ventil_manuel', absolu = manuel || k == 't_min' || k == 't_max';
+    var k = b.dataset.pas, manuel = k == 'ventil_manuel', absolu = manuel || PAIRE[k];
     if (manuel && n == 0 && !confirm('Arrêter le ventilateur ?')) return;
     var url = adresse(ouvert);
     if (attente && attente.url != url) envoyerPas();
     if (!attente) attente = {url: url, d: {}};
-    // Vitesse et seuils partent tels quels, les autres réglages en écart.
+    // Vitesse, seuils, mini et maxi partent tels quels, les autres réglages en écart.
     attente.d[k] = absolu ? n : Math.round(((attente.d[k] || 0) + n - v) * 10) / 10;
     if (manuel) b.closest('.fs-deux>div').querySelector('u').style.width = n + '%';
-    el.dataset.v = n; el.textContent = nb(n, +el.dataset.dec) + el.dataset.unite;
+    ecrire(el, n);
+    if (PAIRE[k]) pousser(k, n, b.closest('.fs-paire').querySelector('[data-saisie="' + PAIRE[k] + '"]'));
     message('…');
     clearTimeout(attente.minuterie); attente.minuterie = setTimeout(envoyerPas, 700);
   }
+  function ecrire(el, n){
+    el.dataset.v = n;
+    var champ = el.querySelector('input');
+    if (champ) champ.value = champ.defaultValue = virgule(n); else el.textContent = nb(n, +el.dataset.dec) + el.dataset.unite;
+  }
+  // Le mini ne dépasse pas le maxi : l'autre suit.
+  function pousser(k, n, autre){
+    if (k != 'mini' && k != 'maxi') return;
+    var a = +autre.parentNode.dataset.v;
+    if (k == 'mini' ? n > a : n < a) { ecrire(autre.parentNode, n); attente.d[PAIRE[k]] = n; }
+  }
+  /* Valeur tapée au clavier : envoyée dès qu'on valide ou qu'on quitte le champ. */
+  function saisir(champ){
+    var k = champ.dataset.saisie, url = champ.dataset.url, seuil = k == 't_min' || k == 't_max', bas = k == 't_min';
+    var autre = PAIRE[k] ? champ.closest('.fs-paire').querySelector('[data-saisie="' + PAIRE[k] + '"]') : null;
+    var n = lireNombre(champ.value), a = autre ? lireNombre(autre.defaultValue) : NaN;
+    var refus = isNaN(n) ? 'Nombre non reconnu' : !seuil ? (n < 0 || n > 100 ? 'La ventilation reste entre 0 et 100 %' : '') :
+      n < -40 || n > 60 ? 'Un seuil reste entre -40 et 60 °C' : (bas ? n >= a : n <= a) ? 'Le seuil bas doit rester sous le seuil haut' : '';
+    if (refus) { champ.value = champ.defaultValue; message(refus, true); return; }
+    if (k == 'ventil_manuel') {
+      if (n == 0 && !confirm('Arrêter le ventilateur ?')) { champ.value = champ.defaultValue; return; }
+      champ.closest('.fs-deux>div').querySelector('u').style.width = n + '%';
+    }
+    ecrire(champ.parentNode, n);
+    if (seuil) autre.parentNode.dataset[bas ? 'min' : 'max'] = bas ? n + 0.5 : n - 0.5;
+    if (attente && attente.url != url) envoyerPas();
+    if (!attente) attente = {url: url, d: {}};
+    attente.d[k] = n; if (autre) pousser(k, n, autre); message('…'); envoyerPas();
+  }
+  // Toucher le champ sélectionne tout : on tape le nouveau nombre directement.
+  panneau.addEventListener('focusin', function(ev){ var c = ev.target; if (c.dataset.saisie) setTimeout(function(){ c.select(); }, 0); });
+  panneau.addEventListener('change', function(ev){ if (ev.target.dataset.saisie) saisir(ev.target); });
+  panneau.addEventListener('keydown', function(ev){ if (ev.key == 'Enter' && ev.target.dataset.saisie) ev.target.blur(); });
   /* Historique des capteurs dans l'encart */
   var TYPES_HISTO = ['salle','temperature','humidite','ventil','mode','zigbee','compteur'];
   function histo(r, ancien){
@@ -853,6 +923,11 @@
     var b = ev.target.closest('button'); if (!b || !ouvert) return;
     if (b.dataset.pas) {
       pas(b);
+    } else if (b.dataset.maxi) {
+      var marche = b.dataset.maxi == '1', sm = salle(ouvert.ref_id);
+      if (marche && !confirm('Ventilation à 100 % dans ' + sm.nom + ' pendant 24 h ?')) return;
+      b.disabled = true; envoyerPas();
+      envoyer(adresse(ouvert), {maxi24: marche ? 1 : 0});
     } else if (b.dataset.raz) {
       b.disabled = true; envoyerPas();
       envoyer(adresse(ouvert), {raz: b.dataset.raz});
