@@ -1,8 +1,9 @@
 //! Couleur des jours EDF Tempo (bleu, blanc, rouge) pour l'encart du plan.
 //!
 //! Source : api-couleur-tempo.fr (données publiques RTE, sans compte). Rien
-//! de l'élevage n'est envoyé : on demande seulement la couleur d'aujourd'hui
-//! et de demain. Les couleurs lues sont gardées en base (table tempo_jour) ;
+//! de l'élevage n'est envoyé : on demande la couleur d'aujourd'hui et de
+//! demain, et le compte des jours de la saison (gardé en mémoire seulement).
+//! Les couleurs lues sont gardées en base (table tempo_jour) ;
 //! celle de demain est publiée vers 11 h, on la redemande au plus tous les
 //! quarts d'heure tant qu'elle manque. Un jour Tempo va de 6 h à 6 h.
 
@@ -37,20 +38,68 @@ async fn lue(pool: &SqlitePool, date: NaiveDate) -> Option<String> {
         .flatten()
 }
 
-async fn demander(pool: &SqlitePool, quel: &str) -> Result<(), String> {
+/// Compte des jours de la saison et heure de la dernière demande.
+static BILAN: Mutex<(Option<Instant>, Value)> = Mutex::new((None, Value::Null));
+
+/// Jours passés et restants par couleur, depuis le 1er septembre.
+fn lire_bilan(r: &Value) -> Option<Value> {
+    let n = |cle: &str| r.get(cle).and_then(Value::as_i64);
+    let ligne = |couleur: &str, pluriel: &str| {
+        Some(json!({
+            "couleur": couleur,
+            "passes": n(&format!("jours{pluriel}Consommes"))?,
+            "restants": n(&format!("jours{pluriel}Restants"))?,
+        }))
+    };
+    let jusqu = r.get("dernierJourInclus").and_then(Value::as_str)?;
+    let jusqu = NaiveDate::parse_from_str(jusqu, "%Y-%m-%d").ok()?;
+    Some(json!({
+        "jusqu": jusqu.format("%d/%m").to_string(),
+        "couleurs": [ligne("rouge", "Rouges")?, ligne("blanc", "Blancs")?, ligne("bleu", "Bleus")?],
+    }))
+}
+
+/// Dernier compte connu ; redemandé au plus tous les quarts d'heure.
+async fn bilan() -> Value {
+    let essayer = {
+        let mut b = BILAN.lock().unwrap_or_else(|e| e.into_inner());
+        let oui = b.0.is_none_or(|t| t.elapsed().as_secs() >= ATTENTE_S);
+        if oui {
+            b.0 = Some(Instant::now());
+        }
+        oui
+    };
+    if essayer {
+        match interroger("stats").await {
+            Ok(r) => {
+                if let Some(v) = lire_bilan(&r) {
+                    BILAN.lock().unwrap_or_else(|e| e.into_inner()).1 = v;
+                }
+            }
+            Err(e) => tracing::debug!(erreur=%e, "compte des jours Tempo non lu"),
+        }
+    }
+    BILAN.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+}
+
+async fn interroger(chemin: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .user_agent("EO_Sevel")
         .build()
         .map_err(|e| e.to_string())?;
-    let reponse: Value = client
-        .get(format!("https://www.api-couleur-tempo.fr/api/jourTempo/{quel}"))
+    client
+        .get(format!("https://www.api-couleur-tempo.fr/api/{chemin}"))
         .send()
         .await
         .map_err(|e| e.to_string())?
         .json()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+async fn demander(pool: &SqlitePool, quel: &str) -> Result<(), String> {
+    let reponse = interroger(&format!("jourTempo/{quel}")).await?;
     let date = reponse.get("dateJour").and_then(Value::as_str).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
     let couleur = reponse.get("codeJour").and_then(Value::as_i64).and_then(couleur_du_code);
     if let (Some(date), Some(couleur)) = (date, couleur) {
@@ -100,6 +149,7 @@ pub async fn encart(pool: &SqlitePool) -> Value {
         }
     }
     json!({
+        "bilan": bilan().await,
         "actuelle": actuelle,
         "prochaine": prochaine,
         "actuelle_jusqua": if maintenant.hour() < 6 { "jusqu’à 6 h" } else { "jusqu’à demain 6 h" },
@@ -110,6 +160,18 @@ pub async fn encart(pool: &SqlitePool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_compte_des_jours_se_lit() {
+        let r = json!({"dernierJourInclus": "2026-12-28",
+            "joursBleusConsommes": 95, "joursBlancsConsommes": 19, "joursRougesConsommes": 5,
+            "joursBleusRestants": 205, "joursBlancsRestants": 24, "joursRougesRestants": 17});
+        let b = lire_bilan(&r).unwrap();
+        assert_eq!(b["jusqu"], "28/12");
+        assert_eq!(b["couleurs"][0], json!({"couleur": "rouge", "passes": 5, "restants": 17}));
+        assert_eq!(b["couleurs"][2], json!({"couleur": "bleu", "passes": 95, "restants": 205}));
+        assert_eq!(lire_bilan(&json!({"message": "indisponible"})), None);
+    }
 
     #[test]
     fn le_jour_tempo_commence_a_6_h() {

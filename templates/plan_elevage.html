@@ -51,6 +51,8 @@
 .rep.journal b.titre{display:block;border-bottom:1px solid #bae6fd;margin-bottom:2px}
 .rep.journal .op{display:block}
 .rep.journal .op i{font-style:normal;color:#0369a1;font-weight:600}
+.plan-tempo .tp{display:inline-block;min-width:4.6em;text-align:center;padding:2px 8px;border-radius:4px;font-weight:700;border:1px solid #94a3b8}.plan-tempo .tp.bleu{background:#1d4ed8;color:#fff;border-color:#1d4ed8}.plan-tempo .tp.blanc{background:#fff;color:#0f172a}.plan-tempo .tp.rouge{background:#dc2626;color:#fff;border-color:#dc2626}
+.plan-tempo table{width:100%;border-collapse:collapse;margin-top:10px}.plan-tempo th,.plan-tempo td{padding:6px 4px;text-align:center;border-bottom:1px solid #e5e7eb}
 .rep.tempo{max-width:16em}.rep.tempo .op{margin-top:2px}.rep.tempo .op i{font-weight:400;color:#334155}
 .rep.tempo .tp{display:inline-block;min-width:4.2em;text-align:center;padding:0 6px;border-radius:4px;font-weight:700;border:1px solid #94a3b8}
 .rep.tempo .tp.bleu{background:#1d4ed8;color:#fff;border-color:#1d4ed8}.rep.tempo .tp.blanc{background:#fff;color:#0f172a}.rep.tempo .tp.rouge{background:#dc2626;color:#fff;border-color:#dc2626}.rep.tempo .tp.inconnu{background:#e2e8f0;color:#475569}
@@ -396,7 +398,6 @@
         return r.libelle ? esc(r.libelle).replace(/\n/g, '<br>') : '📝 <i>Note vide</i>';
       case 'tempo':
         var tp = etat.tempo || {};
-        function pastille(c){ return '<span class="tp ' + (c || 'inconnu') + '">' + (c ? c.toUpperCase() : '?') + '</span>'; }
         return '<b class="titre">⚡ EDF Tempo</b><span class="op">' + pastille(tp.actuelle) + ' <i>' + esc(tp.actuelle_jusqua || '') + '</i></span>' +
           '<span class="op">' + pastille(tp.prochaine) + ' <i>' + esc(tp.prochaine_texte || 'demain') + '</i></span>';
       case 'operations': case 'a_venir':
@@ -406,6 +407,16 @@
         return '<b class="titre">' + titreJournal(r) + '</b>' + (ops || '<span class="petit">Rien</span>');
       default: return esc(r.libelle);
     }
+  }
+  function pastille(c){ return '<span class="tp ' + (c || 'inconnu') + '">' + (c ? c.toUpperCase() : '?') + '</span>'; }
+  function panneauTempo(){
+    var tp = etat.tempo || {}, b = tp.bilan;
+    var h = '<div class="plan-journal plan-tempo"><h2>⚡ EDF Tempo</h2><ul><li>' + pastille(tp.actuelle) + ' ' + esc(tp.actuelle_jusqua || '') +
+      '</li><li>' + pastille(tp.prochaine) + ' ' + esc(tp.prochaine_texte || 'demain') + '</li></ul>';
+    if (!b) return h + '<p>Compte des jours indisponible pour le moment.</p></div>';
+    return h + '<table><tr><th>Jours</th><th>Passés</th><th>Restent</th></tr>' + b.couleurs.map(function(c){
+      return '<tr><td>' + pastille(c.couleur) + '</td><td>' + esc(c.passes) + '</td><td><b>' + esc(c.restants) + '</b></td></tr>';
+    }).join('') + '</table><p>Depuis le 1er septembre, jusqu’au ' + esc(b.jusqu) + ' compris.</p></div>';
   }
   function dessiner(){
     cadre.querySelectorAll('.rep').forEach(function(e){ e.remove(); });
@@ -569,7 +580,8 @@
     if (rafraichir && (attente || panneau.contains(actif) && actif.tagName == 'INPUT')) return;
     if (!rafraichir && actif && actif.dataset && actif.dataset.saisie) actif.blur();
     ouvert = r; var h = '';
-    if (r.type == 'texte' || r.type == 'tempo') { fermer(); return; }
+    if (r.type == 'texte') { fermer(); return; }
+    if (r.type == 'tempo') { corps.innerHTML = panneauTempo(); panneau.classList.add('ouvert'); return; }
     if (r.type == 'note') { if (!rafraichir) ouvrirNote(r); return; }
     if (r.type == 'operations' || r.type == 'a_venir') {
       h = '<div class="plan-journal"><h2>' + titreJournal(r) + '</h2><ul>' + (lignesJournal(r).map(function(o){
