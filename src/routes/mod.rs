@@ -51,6 +51,7 @@ mod vaccination;
 pub(crate) mod documents;
 mod factures;
 mod factures_csv;
+mod factures_eau;
 mod feuille_mise_bas;
 mod fiches_suivi;
 mod genetique_import;
@@ -591,6 +592,8 @@ pub fn router(state: AppState) -> Router {
         .route("/economique/veto/{id}/modifier", post(economique_veto_modifier))
         .route("/economique/semence/{id}/modifier", post(economique_semence_modifier))
         .route("/economique/veto", post(economique_veto))
+        .route("/economique/eau", post(factures_eau::ajouter))
+        .route("/economique/eau/{id}/supprimer", post(factures_eau::supprimer))
         .route("/economique/veto/{id}/rubrique", post(economique_veto_rubrique))
         .route("/economique/vente", post(economique_vente))
         .route("/economique/semence", post(economique_semence))
@@ -3208,6 +3211,10 @@ async fn dashboard(
         sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achatgenetique")
             .fetch_one(&state.pool)
             .await?;
+    let eau: f64 =
+        sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achateau")
+            .fetch_one(&state.pool)
+            .await?;
     let year = Local::now().format("%Y").to_string();
     let year_sales = sqlx::query_as::<_, (i64, f64, f64)>(
         "SELECT CAST(COALESCE(SUM(nb_porcs),0) AS INTEGER),CAST(COALESCE(SUM(poids_total),0) AS REAL),CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM venteapport WHERE substr(date,1,4)=?",
@@ -3306,7 +3313,7 @@ async fn dashboard(
     );
     ctx.insert(
         "stats".into(),
-        json!({"band_configured": bandes_configurees, "band_active": bands.len(), "truies": truies, "sevres": sevres, "marge": vente-aliment-veto-semence-genetique,"porcs_vendus_annee":year_sales.0,"prix_ht_kg":if year_sales.1>0.0{Some(year_sales.2/year_sales.1)}else{None},"prix_dernieres_ventes":if latest_average.1>0.0{Some(latest_average.0/latest_average.1)}else{None},"morts_annee":year_deaths}),
+        json!({"band_configured": bandes_configurees, "band_active": bands.len(), "truies": truies, "sevres": sevres, "marge": vente-aliment-veto-semence-genetique-eau,"porcs_vendus_annee":year_sales.0,"prix_ht_kg":if year_sales.1>0.0{Some(year_sales.2/year_sales.1)}else{None},"prix_dernieres_ventes":if latest_average.1>0.0{Some(latest_average.0/latest_average.1)}else{None},"morts_annee":year_deaths}),
     );
     let style_accueil = accueil::style(&state.pool).await?;
     if style_accueil != "classique" {
@@ -3915,6 +3922,7 @@ async fn bande_detail(
          UNION ALL SELECT 'Vétérinaire',x.date,COALESCE(x.fournisseur,x.produit,'—'),x.produit,ROUND(COALESCE(x.montant_ht/nb.n,0),2),nb.n FROM achatveto x JOIN affectationfacturebande af ON af.categorie='veto' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id WHERE af.bande_id={id} \
          UNION ALL SELECT 'Semence',x.date,COALESCE(x.fournisseur,x.designation,'—'),x.designation,ROUND(COALESCE(x.montant_ht/nb.n,0),2),nb.n FROM achatsemence x JOIN affectationfacturebande af ON af.categorie='semence' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id WHERE af.bande_id={id} \
          UNION ALL SELECT 'Génétique',x.date,COALESCE(x.fournisseur,x.designation,'—'),x.designation,ROUND(COALESCE(x.montant_ht*COALESCE(af.part,1.0/nb.n),0),2),nb.n FROM achatgenetique x JOIN affectationfacturebande af ON af.categorie='genetique' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id WHERE af.bande_id={id} \
+         UNION ALL SELECT 'Eau',x.date,COALESCE(x.fournisseur,'—'),x.num_facture,ROUND(x.montant_ht*af.part,2),(SELECT COUNT(*) FROM affectationeau n WHERE n.facture_id=x.id) FROM achateau x JOIN affectationeau af ON af.facture_id=x.id WHERE af.bande_id={id} \
          ORDER BY 1,2",
         id = band.id
     )).await?;
@@ -10469,6 +10477,10 @@ async fn economique(
         sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achatgenetique")
             .fetch_one(&state.pool)
             .await?;
+    let eau: f64 =
+        sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achateau")
+            .fetch_one(&state.pool)
+            .await?;
     let bands = generic_rows(
         &state.pool,
         "SELECT id,code,date_mb,site FROM bande ORDER BY active DESC,date_mb IS NULL,date_mb,id",
@@ -10476,11 +10488,11 @@ async fn economique(
     .await?;
     let band_results = generic_rows(
         &state.pool,
-        "WITH ventes AS (SELECT bande_id,SUM(COALESCE(nb_porcs,0)) AS porcs,SUM(COALESCE(poids_total,0)) AS poids,SUM(COALESCE(montant_ht,0)) AS recettes FROM ventelot GROUP BY bande_id),ap AS (SELECT num_apport,MAX(COALESCE(plus_value,0)) AS pv,MAX(COALESCE(total_retenues,0)) AS ret FROM venteapport WHERE num_apport IS NOT NULL GROUP BY num_apport),lp AS (SELECT num_apport,SUM(COALESCE(poids_total,0)) AS p FROM ventelot GROUP BY num_apport),pvr AS (SELECT l.bande_id,SUM(COALESCE(l.poids_total,0)*ap.pv) AS plus_values,SUM(ap.ret*COALESCE(l.poids_total,0)/NULLIF(lp.p,0)) AS retenues FROM ventelot l JOIN ap ON ap.num_apport=l.num_apport JOIN lp ON lp.num_apport=l.num_apport GROUP BY l.bande_id),nb AS (SELECT categorie,facture_id,COUNT(*) AS n FROM affectationfacturebande GROUP BY categorie,facture_id),aliment AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)*COALESCE(af.part,1.0/nb.n)) AS cout FROM livraisonaliment x JOIN affectationfacturebande af ON af.categorie='aliment' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id),veto AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)/nb.n) AS cout FROM achatveto x JOIN affectationfacturebande af ON af.categorie='veto' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id),semence AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)/nb.n) AS cout FROM achatsemence x JOIN affectationfacturebande af ON af.categorie='semence' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id),genetique AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)*COALESCE(af.part,1.0/nb.n)) AS cout FROM achatgenetique x JOIN affectationfacturebande af ON af.categorie='genetique' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id) SELECT b.id,b.code,b.site,CAST(COALESCE(v.porcs,0) AS INTEGER) AS porcs,ROUND(COALESCE(v.poids,0),1) AS poids,ROUND(COALESCE(v.recettes,0),2) AS recettes,ROUND(COALESCE(a.cout,0),2) AS aliment,ROUND(COALESCE(vt.cout,0),2) AS veto,ROUND(COALESCE(se.cout,0),2) AS semence,ROUND(COALESCE(g.cout,0),2) AS genetique,ROUND(COALESCE(pv.plus_values,0),2) AS plus_values,ROUND(COALESCE(pv.retenues,0),2) AS retenues,ROUND(COALESCE(v.recettes,0)-COALESCE(a.cout,0)-COALESCE(vt.cout,0)-COALESCE(se.cout,0)-COALESCE(g.cout,0),2) AS marge,ROUND((COALESCE(a.cout,0)+COALESCE(vt.cout,0)+COALESCE(se.cout,0)+COALESCE(g.cout,0))/NULLIF(v.porcs,0),2) AS cout_par_porc,ROUND(COALESCE(v.recettes,0)/NULLIF(v.poids,0),3) AS prix_ht_kg FROM bande b LEFT JOIN ventes v ON v.bande_id=b.id LEFT JOIN pvr pv ON pv.bande_id=b.id LEFT JOIN aliment a ON a.bande_id=b.id LEFT JOIN veto vt ON vt.bande_id=b.id LEFT JOIN semence se ON se.bande_id=b.id LEFT JOIN genetique g ON g.bande_id=b.id WHERE v.porcs IS NOT NULL OR a.cout IS NOT NULL OR vt.cout IS NOT NULL OR se.cout IS NOT NULL OR g.cout IS NOT NULL ORDER BY b.date_mb IS NULL,b.date_mb,b.id",
+        "WITH ventes AS (SELECT bande_id,SUM(COALESCE(nb_porcs,0)) AS porcs,SUM(COALESCE(poids_total,0)) AS poids,SUM(COALESCE(montant_ht,0)) AS recettes FROM ventelot GROUP BY bande_id),ap AS (SELECT num_apport,MAX(COALESCE(plus_value,0)) AS pv,MAX(COALESCE(total_retenues,0)) AS ret FROM venteapport WHERE num_apport IS NOT NULL GROUP BY num_apport),lp AS (SELECT num_apport,SUM(COALESCE(poids_total,0)) AS p FROM ventelot GROUP BY num_apport),pvr AS (SELECT l.bande_id,SUM(COALESCE(l.poids_total,0)*ap.pv) AS plus_values,SUM(ap.ret*COALESCE(l.poids_total,0)/NULLIF(lp.p,0)) AS retenues FROM ventelot l JOIN ap ON ap.num_apport=l.num_apport JOIN lp ON lp.num_apport=l.num_apport GROUP BY l.bande_id),nb AS (SELECT categorie,facture_id,COUNT(*) AS n FROM affectationfacturebande GROUP BY categorie,facture_id),aliment AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)*COALESCE(af.part,1.0/nb.n)) AS cout FROM livraisonaliment x JOIN affectationfacturebande af ON af.categorie='aliment' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id),veto AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)/nb.n) AS cout FROM achatveto x JOIN affectationfacturebande af ON af.categorie='veto' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id),semence AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)/nb.n) AS cout FROM achatsemence x JOIN affectationfacturebande af ON af.categorie='semence' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id),genetique AS (SELECT af.bande_id,SUM(COALESCE(x.montant_ht,0)*COALESCE(af.part,1.0/nb.n)) AS cout FROM achatgenetique x JOIN affectationfacturebande af ON af.categorie='genetique' AND af.facture_id=x.id JOIN nb ON nb.categorie=af.categorie AND nb.facture_id=af.facture_id GROUP BY af.bande_id),eau AS (SELECT af.bande_id,SUM(x.montant_ht*af.part) AS cout FROM achateau x JOIN affectationeau af ON af.facture_id=x.id GROUP BY af.bande_id) SELECT b.id,b.code,b.site,CAST(COALESCE(v.porcs,0) AS INTEGER) AS porcs,ROUND(COALESCE(v.poids,0),1) AS poids,ROUND(COALESCE(v.recettes,0),2) AS recettes,ROUND(COALESCE(a.cout,0),2) AS aliment,ROUND(COALESCE(vt.cout,0),2) AS veto,ROUND(COALESCE(se.cout,0),2) AS semence,ROUND(COALESCE(g.cout,0),2) AS genetique,ROUND(COALESCE(ea.cout,0),2) AS eau,ROUND(COALESCE(pv.plus_values,0),2) AS plus_values,ROUND(COALESCE(pv.retenues,0),2) AS retenues,ROUND(COALESCE(v.recettes,0)-COALESCE(a.cout,0)-COALESCE(vt.cout,0)-COALESCE(se.cout,0)-COALESCE(g.cout,0)-COALESCE(ea.cout,0),2) AS marge,ROUND((COALESCE(a.cout,0)+COALESCE(vt.cout,0)+COALESCE(se.cout,0)+COALESCE(g.cout,0)+COALESCE(ea.cout,0))/NULLIF(v.porcs,0),2) AS cout_par_porc,ROUND(COALESCE(v.recettes,0)/NULLIF(v.poids,0),3) AS prix_ht_kg FROM bande b LEFT JOIN ventes v ON v.bande_id=b.id LEFT JOIN pvr pv ON pv.bande_id=b.id LEFT JOIN aliment a ON a.bande_id=b.id LEFT JOIN veto vt ON vt.bande_id=b.id LEFT JOIN semence se ON se.bande_id=b.id LEFT JOIN genetique g ON g.bande_id=b.id LEFT JOIN eau ea ON ea.bande_id=b.id WHERE v.porcs IS NOT NULL OR a.cout IS NOT NULL OR vt.cout IS NOT NULL OR se.cout IS NOT NULL OR g.cout IS NOT NULL OR ea.cout IS NOT NULL ORDER BY b.date_mb IS NULL,b.date_mb,b.id",
     )
     .await?;
     let ventes = ventes::rows(&state.pool).await?;
-    let achats = generic_rows(&state.pool,"SELECT id,date,'aliment' AS categorie,produit AS libelle,tonnage AS quantite,montant_ht FROM livraisonaliment UNION ALL SELECT id,date,'vétérinaire',produit,quantite,montant_ht FROM achatveto UNION ALL SELECT id,date,'semence',designation,nb_doses,montant_ht FROM achatsemence UNION ALL SELECT id,date,'génétique',designation,nb_animaux,montant_ht FROM achatgenetique ORDER BY date DESC,id DESC LIMIT 50").await?;
+    let achats = generic_rows(&state.pool,"SELECT id,date,'aliment' AS categorie,produit AS libelle,tonnage AS quantite,montant_ht FROM livraisonaliment UNION ALL SELECT id,date,'vétérinaire',produit,quantite,montant_ht FROM achatveto UNION ALL SELECT id,date,'semence',designation,nb_doses,montant_ht FROM achatsemence UNION ALL SELECT id,date,'génétique',designation,nb_animaux,montant_ht FROM achatgenetique UNION ALL SELECT id,date,'eau',COALESCE(fournisseur,'Eau'),volume_m3,montant_ht FROM achateau ORDER BY date DESC,id DESC LIMIT 50").await?;
     let genetiques = generic_rows(&state.pool,"SELECT a.id,a.date,a.toutes_bandes,a.num_facture,a.fournisseur,a.designation,a.nb_animaux,a.poids_total,a.montant_ht,CASE WHEN a.montant_ht IS NULL THEN 1 ELSE 0 END AS ht_manquant,COALESCE((SELECT GROUP_CONCAT(b.code||CASE WHEN af.part IS NOT NULL THEN ' ('||CAST(ROUND(af.part*100) AS INTEGER)||' %)' ELSE '' END,', ')||CASE WHEN SUM(af.part)<0.995 THEN ' · '||CAST(ROUND((1-SUM(af.part))*100) AS INTEGER)||' % en attente (cochettes pas encore en bande)' ELSE '' END FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='genetique' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='genetique' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatgenetique a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     let mut aliments = generic_rows(&state.pool,"SELECT a.id,a.date,a.stade_aliment,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.silo,a.tonnage,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.attente=0),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.attente=0),'') AS bandes_ids,(SELECT GROUP_CONCAT(b.code||' '||CAST(ROUND(af.part*100) AS INTEGER)||' %'||CASE WHEN af.attente=1 THEN ' (truies mises en bande)' ELSE '' END,' · ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.part IS NOT NULL)||COALESCE((SELECT ' · '||COUNT(*)||' truie(s) hors bande '||CAST(ROUND(SUM(p.part)*100) AS INTEGER)||' % en attente' FROM partattente p WHERE p.facture_id=a.id AND p.bande_id IS NULL HAVING COUNT(*)>0),'') AS parts_txt,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='aliment' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM livraisonaliment a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     let mut veterinaires = generic_rows(&state.pool,"SELECT a.id,a.rubrique,a.date,COALESCE(NULLIF(trim(a.date_reference),''),trim(a.date)) AS date_reference,a.site,a.sites_json,replace(replace(a.sites_json,'[',''),']','') AS sites_ids,a.num_facture,a.fournisseur,a.produit,a.quantite,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='veto' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='veto' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatveto a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
@@ -10531,10 +10543,10 @@ async fn economique(
         .collect();
     let semences = generic_rows(&state.pool,"SELECT a.id,a.date,a.num_facture,a.fournisseur,a.designation,a.nb_doses,a.montant_ht,COALESCE((SELECT GROUP_CONCAT(b.code,', ') FROM affectationfacturebande af JOIN bande b ON b.id=af.bande_id WHERE af.categorie='semence' AND af.facture_id=a.id),'Non affecté') AS bandes_affectees,COALESCE((SELECT GROUP_CONCAT(af.bande_id) FROM affectationfacturebande af WHERE af.categorie='semence' AND af.facture_id=a.id),'') AS bandes_ids,EXISTS(SELECT 1 FROM affectationfacturebande af WHERE af.categorie='semence' AND af.facture_id=a.id AND af.automatique=1) AS affectation_auto FROM achatsemence a ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
     let valuations = generic_rows(&state.pool,"SELECT id,num_apport,date,libelle,montant,categorie,CASE WHEN lower(COALESCE(categorie,''))='retenue' THEN 1 ELSE 0 END AS est_retenue FROM valorisationapport ORDER BY date DESC,id DESC LIMIT 200").await?;
-    let monthly = generic_rows(&state.pool,"WITH RECURSIVE mois(m) AS (SELECT date('now','localtime','start of month',CASE WHEN EXISTS(SELECT 1 FROM parametre WHERE cle='demo_portal' AND valeur='1') THEN '-60 months' ELSE '-11 months' END) UNION ALL SELECT date(m,'+1 month') FROM mois WHERE m<date('now','localtime','start of month')),depenses AS (SELECT substr(date,1,7) AS m,SUM(COALESCE(montant_ht,0)) AS montant FROM livraisonaliment GROUP BY m UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatveto GROUP BY substr(date,1,7) UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatsemence GROUP BY substr(date,1,7) UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatgenetique GROUP BY substr(date,1,7)),revenus AS (SELECT substr(date,1,7) AS m,SUM(COALESCE(montant_ht,0)) AS montant,SUM(COALESCE(poids_total,0)) AS poids FROM venteapport GROUP BY m) SELECT substr(m.m,1,7) AS mois,ROUND(COALESCE((SELECT SUM(d.montant) FROM depenses d WHERE d.m=substr(m.m,1,7)),0),2) AS depenses,ROUND(COALESCE(r.montant,0),2) AS revenus,ROUND(r.montant/NULLIF(r.poids,0),3) AS prix_ht_kg FROM mois m LEFT JOIN revenus r ON r.m=substr(m.m,1,7) ORDER BY m.m").await?;
+    let monthly = generic_rows(&state.pool,"WITH RECURSIVE mois(m) AS (SELECT date('now','localtime','start of month',CASE WHEN EXISTS(SELECT 1 FROM parametre WHERE cle='demo_portal' AND valeur='1') THEN '-60 months' ELSE '-11 months' END) UNION ALL SELECT date(m,'+1 month') FROM mois WHERE m<date('now','localtime','start of month')),depenses AS (SELECT substr(date,1,7) AS m,SUM(COALESCE(montant_ht,0)) AS montant FROM livraisonaliment GROUP BY m UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatveto GROUP BY substr(date,1,7) UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatsemence GROUP BY substr(date,1,7) UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achatgenetique GROUP BY substr(date,1,7) UNION ALL SELECT substr(date,1,7),SUM(COALESCE(montant_ht,0)) FROM achateau GROUP BY substr(date,1,7)),revenus AS (SELECT substr(date,1,7) AS m,SUM(COALESCE(montant_ht,0)) AS montant,SUM(COALESCE(poids_total,0)) AS poids FROM venteapport GROUP BY m) SELECT substr(m.m,1,7) AS mois,ROUND(COALESCE((SELECT SUM(d.montant) FROM depenses d WHERE d.m=substr(m.m,1,7)),0),2) AS depenses,ROUND(COALESCE(r.montant,0),2) AS revenus,ROUND(r.montant/NULLIF(r.poids,0),3) AS prix_ht_kg FROM mois m LEFT JOIN revenus r ON r.m=substr(m.m,1,7) ORDER BY m.m").await?;
     // Truies hors bande mises en bande depuis : leur part d'aliment passe à la bande.
     crate::affectation::rattacher_attente(&state.pool).await.map_err(AppError::Internal)?;
-    let unallocated = generic_rows(&state.pool,"SELECT 'Aliment' AS categorie,ROUND(COALESCE(SUM(montant_ht),0),2) AS montant FROM livraisonaliment x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id) UNION ALL SELECT 'Vétérinaire',ROUND(COALESCE(SUM(montant_ht),0),2) FROM achatveto x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='veto' AND a.facture_id=x.id) UNION ALL SELECT 'Semence',ROUND(COALESCE(SUM(montant_ht),0),2) FROM achatsemence x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='semence' AND a.facture_id=x.id) UNION ALL SELECT 'Génétique',ROUND(COALESCE(SUM(COALESCE(montant_ht,0)),0),2) FROM achatgenetique x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='genetique' AND a.facture_id=x.id)").await?;
+    let unallocated = generic_rows(&state.pool,"SELECT 'Aliment' AS categorie,ROUND(COALESCE(SUM(montant_ht),0),2) AS montant FROM livraisonaliment x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='aliment' AND a.facture_id=x.id) UNION ALL SELECT 'Vétérinaire',ROUND(COALESCE(SUM(montant_ht),0),2) FROM achatveto x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='veto' AND a.facture_id=x.id) UNION ALL SELECT 'Semence',ROUND(COALESCE(SUM(montant_ht),0),2) FROM achatsemence x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='semence' AND a.facture_id=x.id) UNION ALL SELECT 'Génétique',ROUND(COALESCE(SUM(COALESCE(montant_ht,0)),0),2) FROM achatgenetique x WHERE NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='genetique' AND a.facture_id=x.id) UNION ALL SELECT 'Eau',ROUND(COALESCE(SUM(montant_ht),0),2) FROM achateau x WHERE NOT EXISTS(SELECT 1 FROM affectationeau a WHERE a.facture_id=x.id)").await?;
     let attente: f64 = sqlx::query_scalar("SELECT CAST(COALESCE(SUM(x.montant_ht*p.part),0) AS REAL) FROM partattente p JOIN livraisonaliment x ON x.id=p.facture_id WHERE p.bande_id IS NULL")
         .fetch_one(&state.pool)
         .await?;
@@ -10571,7 +10583,7 @@ async fn economique(
     );
     ctx.insert("cahiers".into(), Value::Array(cahiers));
     ctx.insert("cahiers_reels".into(), Value::Array(cahiers_reels));
-    ctx.insert("totaux".into(),json!({"ventes":ventes_total,"aliment":aliment,"veto":veto,"semence":semence,"genetique":genetique,"marge":ventes_total-aliment-veto-semence-genetique,"porcs":total_pigs,"prix_ht_kg":if total_weight>0.0{Some(ventes_total/total_weight)}else{None}}));
+    ctx.insert("totaux".into(),json!({"ventes":ventes_total,"aliment":aliment,"veto":veto,"semence":semence,"genetique":genetique,"eau":eau,"marge":ventes_total-aliment-veto-semence-genetique-eau,"porcs":total_pigs,"prix_ht_kg":if total_weight>0.0{Some(ventes_total/total_weight)}else{None}}));
     let porcs_sites = crate::affectation::porcs_par_site(&state.pool, &chrono::Local::now().format("%Y-%m-%d").to_string())
         .await
         .map_err(AppError::Internal)?;
@@ -10584,7 +10596,7 @@ async fn economique(
     }
     ctx.insert("bandes".into(), Value::Array(bands));
     let mut totaux = serde_json::Map::new();
-    for cle in ["porcs", "poids", "recettes", "plus_values", "retenues", "aliment", "veto", "semence", "genetique", "marge"] {
+    for cle in ["porcs", "poids", "recettes", "plus_values", "retenues", "aliment", "veto", "semence", "genetique", "eau", "marge"] {
         let somme: f64 = band_results.iter().filter_map(|r| r[cle].as_f64()).sum();
         totaux.insert(cle.into(), json!((somme * 100.0).round() / 100.0));
     }
@@ -10597,6 +10609,24 @@ async fn economique(
     ctx.insert("veterinaires".into(), Value::Array(veterinaires));
     ctx.insert("rubriques_veto".into(), Value::Array(rubriques_veto));
     ctx.insert("semences".into(), Value::Array(semences));
+    let mut eaux = generic_rows(&state.pool,"SELECT a.id,a.date,a.periode_debut,a.periode_fin,a.num_facture,a.fournisseur,a.volume_m3,a.montant_ht,COALESCE(s.nom,s.code,'Tous les sites') AS site FROM achateau a LEFT JOIN site s ON s.id=a.site_id ORDER BY a.date DESC,a.id DESC LIMIT 250").await?;
+    // Les bandes de chaque facture, de la plus ancienne à la plus récente.
+    let parts_eau: Vec<(i64, String, f64)> = sqlx::query_as("SELECT af.facture_id,b.code,af.part FROM affectationeau af JOIN bande b ON b.id=af.bande_id ORDER BY b.date_mb,b.id")
+        .fetch_all(&state.pool)
+        .await?;
+    for facture in eaux.iter_mut() {
+        let id = facture["id"].as_i64().unwrap_or_default();
+        let texte: Vec<String> = parts_eau
+            .iter()
+            .filter(|(f, _, _)| *f == id)
+            .map(|(_, code, part)| match (part * 100.0).round() as i64 {
+                0 => format!("{code} moins de 1 %"),
+                n => format!("{code} {n} %"),
+            })
+            .collect();
+        facture["bandes_affectees"] = json!(if texte.is_empty() { "Non affecté".to_string() } else { texte.join(" · ") });
+    }
+    ctx.insert("eaux".into(), Value::Array(eaux));
     ctx.insert(
         "secteur".into(),
         json!(query
@@ -16512,7 +16542,7 @@ async fn vente_session_cout_calculer(
         .await?
         .ok_or(AppError::NotFound)?;
     let costs = sqlx::query_as::<_, (f64, f64, f64, f64)>(
-        "SELECT CAST(COALESCE((SELECT SUM(x.montant_ht*COALESCE(a.part,1.0/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='aliment' AND n.facture_id=x.id))) FROM livraisonaliment x JOIN affectationfacturebande a ON a.categorie='aliment' AND a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL),CAST(COALESCE((SELECT SUM(x.montant_ht/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='veto' AND n.facture_id=x.id)) FROM achatveto x JOIN affectationfacturebande a ON a.categorie='veto' AND a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL),CAST(COALESCE((SELECT SUM(x.montant_ht/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='semence' AND n.facture_id=x.id)) FROM achatsemence x JOIN affectationfacturebande a ON a.categorie='semence' AND a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL),CAST(COALESCE((SELECT SUM(COALESCE(x.montant_ht,0)*COALESCE(a.part,1.0/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='genetique' AND n.facture_id=x.id))) FROM achatgenetique x JOIN affectationfacturebande a ON a.categorie='genetique' AND a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL)",
+        "SELECT CAST(COALESCE((SELECT SUM(x.montant_ht*COALESCE(a.part,1.0/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='aliment' AND n.facture_id=x.id))) FROM livraisonaliment x JOIN affectationfacturebande a ON a.categorie='aliment' AND a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL),CAST(COALESCE((SELECT SUM(x.montant_ht/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='veto' AND n.facture_id=x.id)) FROM achatveto x JOIN affectationfacturebande a ON a.categorie='veto' AND a.facture_id=x.id WHERE a.bande_id=?),0)+COALESCE((SELECT SUM(x.montant_ht*a.part) FROM achateau x JOIN affectationeau a ON a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL),CAST(COALESCE((SELECT SUM(x.montant_ht/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='semence' AND n.facture_id=x.id)) FROM achatsemence x JOIN affectationfacturebande a ON a.categorie='semence' AND a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL),CAST(COALESCE((SELECT SUM(COALESCE(x.montant_ht,0)*COALESCE(a.part,1.0/(SELECT COUNT(*) FROM affectationfacturebande n WHERE n.categorie='genetique' AND n.facture_id=x.id))) FROM achatgenetique x JOIN affectationfacturebande a ON a.categorie='genetique' AND a.facture_id=x.id WHERE a.bande_id=?),0) AS REAL)",
     )
     .bind(band_id)
     .bind(band_id)

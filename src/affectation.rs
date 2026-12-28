@@ -482,6 +482,130 @@ async fn parts_presence(
     })
 }
 
+/// Une truie boit à peu près comme six kilos d'aliment de porc en demanderaient :
+/// les porcs sont pesés par leur ration (`consommation_jour`), les truies par ce
+/// repère. Seul le rapport entre les bandes compte.
+const EAU_TRUIE: f64 = 6.0;
+
+/// Répartit une facture d'eau entre les bandes présentes sur le site pendant la
+/// période consommée, selon les animaux présents relevés chaque semaine.
+pub async fn repartir_eau(pool: &SqlitePool, id: i64) -> anyhow::Result<()> {
+    let Some((debut, fin, site)): Option<(String, String, Option<i64>)> =
+        sqlx::query_as("SELECT periode_debut,periode_fin,site_id FROM achateau WHERE id=?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+    else {
+        return Ok(());
+    };
+    let debut = chrono::NaiveDate::parse_from_str(&debut, "%Y-%m-%d")?;
+    let fin = chrono::NaiveDate::parse_from_str(&fin, "%Y-%m-%d")?;
+    let sites: Vec<i64> = site.into_iter().collect();
+    let json = serde_json::to_string(&sites)?;
+    let schedule = crate::routes::load_band_schedule(pool).await?;
+    // Une bande sans mouvement saisi est encore là où elle est née : sur le
+    // site des maternités, quel que soit le site où elle est partie ensuite.
+    let naissage: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT site_id FROM salle WHERE lower(COALESCE(type,'')) LIKE 'mater%' OR lower(nom) LIKE 'mater%'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let nait_ici = sites.is_empty() || sites.iter().any(|s| naissage.contains(s));
+    let mut poids: std::collections::BTreeMap<i64, f64> = Default::default();
+    let mut day = debut;
+    while day <= fin {
+        let jour = day.format("%Y-%m-%d").to_string();
+        let mut bands = cycle_present(pool, &jour, &sites, "tous").await?;
+        if !naissage.is_empty() {
+            let sans_mouvement: Vec<(i64, Option<String>)> = sqlx::query_as(
+                "SELECT b.id,b.date_mb FROM bande b WHERE NOT EXISTS(SELECT 1 FROM transfert t WHERE t.bande_id=b.id AND date(t.date)<=date(?))",
+            )
+            .bind(&jour)
+            .fetch_all(pool)
+            .await?;
+            for (band, mb) in sans_mouvement {
+                bands.retain(|b| *b != band);
+                let age = mb
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+                    .map(|d| (day - d).num_days());
+                if nait_ici && age.is_some_and(|a| (-schedule.gestation..schedule.departure).contains(&a)) {
+                    bands.push(band);
+                }
+            }
+        }
+        let truies = effectifs_sur_sites(pool, &jour, &sites, Some("truie")).await?;
+        let porcs = effectifs_sur_sites(pool, &jour, &sites, Some("porc")).await?;
+        for band in bands {
+            let (mb, suivi_truies, suivi_porcs): (Option<String>, i64, i64) = sqlx::query_as(
+                "SELECT date_mb,\
+                 EXISTS(SELECT 1 FROM transfert t WHERE t.bande_id=b.id AND date(t.date)<=date(?2) AND COALESCE(t.espece,'porc')='truie'),\
+                 EXISTS(SELECT 1 FROM transfert t WHERE t.bande_id=b.id AND date(t.date)<=date(?2) AND COALESCE(t.espece,'porc')='porc') \
+                 FROM bande b WHERE b.id=?1",
+            )
+            .bind(band)
+            .bind(&jour)
+            .fetch_one(pool)
+            .await?;
+            let age = mb
+                .and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+                .map(|d| (day - d).num_days());
+            let nb_truies: i64 = if suivi_truies == 1 {
+                *truies.get(&band).unwrap_or(&0)
+            } else {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM truie t JOIN bande b ON b.code=t.bande_code WHERE b.id=?1 \
+                     AND (t.reformee=0 OR (t.date_reforme IS NOT NULL AND date(t.date_reforme)>date(?2))) \
+                     AND (t.date_entree IS NULL OR date(t.date_entree)<=date(?2)) \
+                     AND (json_array_length(?3)=0 OR t.salle_id IS NULL \
+                          OR (SELECT s.site_id FROM salle s WHERE s.id=t.salle_id) IN (SELECT value FROM json_each(?3)))",
+                )
+                .bind(band)
+                .bind(&jour)
+                .bind(&json)
+                .fetch_one(pool)
+                .await?
+            };
+            let nb_porcs: i64 = if suivi_porcs == 1 {
+                *porcs.get(&band).unwrap_or(&0)
+            } else if age.is_some_and(|a| (0..schedule.departure).contains(&a)) {
+                match crate::routes::charger_presence(pool, band).await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
+                    Some(p) => p.effectifs(day).1,
+                    None => 0,
+                }
+            } else {
+                0
+            };
+            let p = nb_truies as f64 * EAU_TRUIE + nb_porcs as f64 * consommation_jour(age);
+            if p > 0.0 {
+                *poids.entry(band).or_default() += p;
+            }
+        }
+        day += chrono::Duration::days(7);
+    }
+    let total: f64 = poids.values().sum();
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM affectationeau WHERE facture_id=?").bind(id).execute(&mut *tx).await?;
+    for (band, p) in poids {
+        sqlx::query("INSERT INTO affectationeau(facture_id,bande_id,part) VALUES(?,?,?)")
+            .bind(id)
+            .bind(band)
+            .bind(p / total)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Toutes les factures d'eau : les mouvements saisis après coup sont repris.
+pub async fn repartir_eau_toutes(pool: &SqlitePool) -> anyhow::Result<()> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM achateau").fetch_all(pool).await?;
+    for id in ids {
+        repartir_eau(pool, id).await?;
+    }
+    Ok(())
+}
+
 /// La bande mange-t-elle cet aliment ? Au stade, oui ; les porcs restés après
 /// l'âge de départ mangent encore la finition. Croissance et finition : une
 /// bande à l'autre de ces deux stades mange aussi celui-ci quand le sien n'est
@@ -1199,7 +1323,7 @@ mod tests {
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql"))
             .execute(&p)
             .await?;
-        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
+        sqlx::raw_sql(concat!(concat!(include_str!("../migrations/0041_part_attente.sql"), include_str!("../migrations/0049_facture_eau.sql")), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
             .execute(&p)
             .await?;
         sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'A'),(2,2,'B'); INSERT INTO bande(id,code) VALUES(1,'B1'),(2,'B2'),(3,'B3'); INSERT INTO transfert(date,bande_id,salle_dest_id,nombre) VALUES('2026-01-01',1,1,10),('2026-01-01',2,1,20),('2026-01-01',3,2,30); INSERT INTO transfert(date,bande_id,salle_source_id,salle_dest_id,nombre) VALUES('2026-02-01',1,1,2,10); INSERT INTO transfert(date,bande_id,salle_source_id,nombre) VALUES('2026-03-01',1,2,10);").execute(&p).await?;
@@ -1225,7 +1349,7 @@ mod tests {
     async fn aliment_reparti_selon_les_porcs_du_site_livre() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
-        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), include_str!("../migrations/0049_facture_eau.sql"))).execute(&p).await?;
         let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
         // Site 2 : B1 231 porcs, B2 87 ; site 1 : B1 72 porcs (non compté pour une livraison au site 2).
         sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'A'),(2,2,'B'); \
@@ -1265,7 +1389,7 @@ mod tests {
     async fn aliment_finition_seulement_aux_bandes_en_finition() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
-        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), include_str!("../migrations/0049_facture_eau.sql"))).execute(&p).await?;
         let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
         // Livraison du 2026-10-27. B1 : 200 j (finition), 100 porcs ; B2 : 111 j (croissance), 300 porcs.
         sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'E'); \
@@ -1298,7 +1422,7 @@ mod tests {
         let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
         sqlx::raw_sql(include_str!("../migrations/0024_soupe.sql")).execute(&p).await?;
-        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), include_str!("../migrations/0049_facture_eau.sql"))).execute(&p).await?;
         let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
         // Site 1 (machine à soupe) : B1 200 j, 100 porcs case vannes 1-2 ;
         // B2 111 j, 300 porcs case vanne 3. Site 2 : une case vanne 3 (autre site).
@@ -1362,7 +1486,7 @@ mod tests {
     async fn truies_hors_bande_en_attente_puis_dans_leur_bande() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
-        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), include_str!("../migrations/0049_facture_eau.sql"))).execute(&p).await?;
         let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
         let j = |n: i64| (chrono::Local::now().date_naive() + chrono::Duration::days(n)).to_string();
         // B1 en gestation : 3 truies ; 1 truie hors bande sur le site ; 1 hors bande arrivée après la livraison.
@@ -1394,7 +1518,7 @@ mod tests {
     async fn aliment_truies_reparti_selon_les_truies_de_la_bande() -> anyhow::Result<()> {
         let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql")).execute(&p).await?;
-        sqlx::raw_sql(include_str!("../migrations/0041_part_attente.sql")).execute(&p).await?;
+        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), include_str!("../migrations/0049_facture_eau.sql"))).execute(&p).await?;
         let _ = sqlx::raw_sql("ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0").execute(&p).await;
         // B1 : 3 truies (dont une réformée avant, une entrée après) → 1 ; B2 : 3 truies, une à l'autre site → 2.
         sqlx::raw_sql("INSERT INTO site(id,code) VALUES(1,'S1'),(2,'S2'); INSERT INTO salle(id,site_id,nom) VALUES(1,1,'G'),(2,2,'G2'); \

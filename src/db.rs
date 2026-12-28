@@ -436,6 +436,9 @@ pub async fn etablir_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     ensure_column(pool, "affectationfacturebande", "attente", "INTEGER NOT NULL DEFAULT 0").await?;
+    sqlx::raw_sql(include_str!("../migrations/0049_facture_eau.sql"))
+        .execute(pool)
+        .await?;
     // (2.113) Inventaire tournant des produits de pharmacie.
     sqlx::raw_sql(include_str!("../migrations/0042_inventaire_tournant.sql"))
         .execute(pool)
@@ -657,6 +660,7 @@ async fn achever_init(pool: &SqlitePool) -> anyhow::Result<()> {
 /// verrouillée et ne sera jamais écrasée au prochain démarrage.
 pub async fn auto_assign_economic_invoices(pool: &SqlitePool) -> anyhow::Result<u64> {
     let mut changed = crate::affectation::boars(pool).await?;
+    crate::affectation::repartir_eau_toutes(pool).await?;
     for (category, table) in [("aliment", "livraisonaliment"), ("veto", "achatveto")] {
         let sql = format!("INSERT OR IGNORE INTO affectationfacturebande(categorie,facture_id,bande_id,automatique) SELECT '{category}',x.id,CAST(j.value AS INTEGER),0 FROM {table} x,json_each('['||x.bandes||']') j WHERE x.bandes IS NOT NULL AND NOT EXISTS(SELECT 1 FROM affectationfacturebande a WHERE a.categorie='{category}' AND a.facture_id=x.id) AND NOT EXISTS(SELECT 1 FROM affectationfacturecontrole c WHERE c.categorie='{category}' AND c.facture_id=x.id) AND json_valid('['||x.bandes||']') AND EXISTS(SELECT 1 FROM bande b WHERE b.id=CAST(j.value AS INTEGER))");
         changed += sqlx::query(&sql).execute(pool).await?.rows_affected();
@@ -907,7 +911,7 @@ mod economic_assignment_tests {
         sqlx::raw_sql(include_str!("../migrations/0001_schema.sql"))
             .execute(&pool)
             .await?;
-        sqlx::raw_sql(concat!(include_str!("../migrations/0041_part_attente.sql"), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
+        sqlx::raw_sql(concat!(concat!(include_str!("../migrations/0041_part_attente.sql"), include_str!("../migrations/0049_facture_eau.sql")), "ALTER TABLE affectationfacturebande ADD COLUMN attente INTEGER NOT NULL DEFAULT 0;"))
             .execute(&pool)
             .await?;
         let first =
