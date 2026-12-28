@@ -47,7 +47,7 @@ pub(super) async fn page(
         .1
         .as_deref()
         .and_then(parse_stored_date)
-        .map(|d| d + Duration::days(calendrier.weaning));
+        .map(|d| calendrier.date_sevrage(d));
     // Date proposée : le sevrage prévu s'il est passé, sinon aujourd'hui.
     let date_proposee = prevu.filter(|d| *d <= aujourd_hui).unwrap_or(aujourd_hui);
 

@@ -2688,6 +2688,9 @@ pub(crate) struct BandSchedule {
     pub(crate) transfer_finishing: i64,
     pub(crate) finishing_feed: i64,
     pub(crate) departure: i64,
+    /// Jour de la semaine où se font les sevrages (0 = lundi), ou `None` :
+    /// sevrage à l'âge réglé, quel que soit le jour.
+    pub(crate) jour_sevrage: Option<u32>,
 }
 
 impl Default for BandSchedule {
@@ -2700,6 +2703,7 @@ impl Default for BandSchedule {
             transfer_finishing: 71,
             finishing_feed: 140,
             departure: 215,
+            jour_sevrage: None,
         }
     }
 }
@@ -2707,6 +2711,23 @@ impl Default for BandSchedule {
 impl BandSchedule {
     pub(crate) fn gestation(self) -> i64 {
         self.gestation
+    }
+
+    /// Sevrage d'une bande : mise-bas + âge réglé, ramené au jour de semaine
+    /// choisi le plus proche (3 jours d'écart au plus).
+    pub(crate) fn date_sevrage(self, date_mb: NaiveDate) -> NaiveDate {
+        let date = date_mb + Duration::days(self.weaning);
+        let Some(jour) = self.jour_sevrage else {
+            return date;
+        };
+        let actuel = i64::from(chrono::Datelike::weekday(&date).num_days_from_monday());
+        date + Duration::days((i64::from(jour) - actuel + 10) % 7 - 3)
+    }
+
+    /// Calendrier propre à une bande : l'âge au sevrage suit son jour réel.
+    pub(crate) fn pour(mut self, date_mb: NaiveDate) -> Self {
+        self.weaning = (self.date_sevrage(date_mb) - date_mb).num_days();
+        self
     }
 
     fn stages(self) -> [(&'static str, i64); 9] {
@@ -2762,7 +2783,7 @@ impl BandSchedule {
 pub(crate) async fn load_band_schedule(pool: &SqlitePool) -> AppResult<BandSchedule> {
     let mut schedule = BandSchedule::default();
     for row in sqlx::query(
-        "SELECT cle,valeur FROM reglage WHERE cle IN ('gestation','echo_j','passage_maternite_j','sevrage','transfert_engr','aliment_finition','depart')",
+        "SELECT cle,valeur FROM reglage WHERE cle IN ('gestation','echo_j','passage_maternite_j','sevrage','transfert_engr','aliment_finition','depart','jour_sevrage')",
     )
     .fetch_all(pool)
     .await?
@@ -2776,6 +2797,10 @@ pub(crate) async fn load_band_schedule(pool: &SqlitePool) -> AppResult<BandSched
                 schedule.maternity_before_farrowing = value
             }
             "sevrage" if (14..=49).contains(&value) => schedule.weaning = value,
+            // 1 = lundi … 7 = dimanche ; 0 = à l'âge réglé.
+            "jour_sevrage" if (1..=7).contains(&value) => {
+                schedule.jour_sevrage = Some(value as u32 - 1)
+            }
             "transfert_engr" if (30..=140).contains(&value) => {
                 schedule.transfer_finishing = value
             }
@@ -2805,6 +2830,7 @@ fn band_view(
     let today = Local::now().date_naive();
     let date = band.date_mb.as_deref().and_then(parse_stored_date);
     let age = date.map(|date| (today - date).num_days());
+    let schedule = date.map_or(schedule, |date| schedule.pour(date));
     let (stade, default_next) = age
         .map(|age| schedule.stage(age))
         .unwrap_or(("À renseigner", "Renseigner la date de mise-bas"));
@@ -4201,7 +4227,7 @@ fn key_dates(date_mb: Option<&str>, schedule: BandSchedule) -> Vec<Value> {
 /// porte l'écart en jours avec aujourd'hui, et l'étape en cours son
 /// avancement jusqu'à la suivante (pour la barre du tableau « Dates clés »).
 fn key_dates_au(date: NaiveDate, schedule: BandSchedule, today: NaiveDate) -> Vec<Value> {
-    let stages = schedule.stages();
+    let stages = schedule.pour(date).stages();
     let mut prochaine_vue = false;
     stages
         .iter()
@@ -7712,7 +7738,7 @@ async fn productivite(
             .and_then(Value::as_i64)
             .unwrap_or_default();
         *stage_counts
-            .entry(schedule.stage(age).0.to_string())
+            .entry(schedule.pour(date).stage(age).0.to_string())
             .or_default() += count;
     }
     let unassigned: i64 = sqlx::query_scalar(
@@ -17183,6 +17209,25 @@ mod gttt_tests {
     }
 
     #[test]
+    fn le_sevrage_tombe_le_jour_choisi() {
+        let d = |a, m, j| chrono::NaiveDate::from_ymd_opt(a, m, j).unwrap();
+        let mut c = BandSchedule::default();
+        // Sans jour choisi : à l'âge réglé.
+        assert_eq!(c.date_sevrage(d(2026, 12, 4)), d(2027, 1, 1));
+        c.jour_sevrage = Some(1); // mardi
+        assert_eq!(c.date_sevrage(d(2026, 12, 4)), d(2026, 12, 29));
+        assert_eq!(c.pour(d(2026, 12, 4)).weaning, 25);
+        assert_eq!(c.pour(d(2026, 12, 4)).pour(d(2026, 12, 4)).weaning, 25);
+        // Toujours le mardi le plus proche, d'un côté ou de l'autre.
+        for decalage in 0..7 {
+            let mb = d(2026, 12, 1) + chrono::Duration::days(decalage);
+            let age = c.pour(mb).weaning;
+            assert!((25..=31).contains(&age), "{mb} {age}");
+            assert_eq!(chrono::Datelike::weekday(&c.date_sevrage(mb)), chrono::Weekday::Tue);
+        }
+    }
+
+    #[test]
     fn calendrier_bande_utilise_les_reglages() {
         let schedule = BandSchedule {
             gestation: 114,
@@ -17192,6 +17237,7 @@ mod gttt_tests {
             transfer_finishing: 68,
             finishing_feed: 135,
             departure: 205,
+            jour_sevrage: None,
         };
         assert_eq!(
             schedule.stages().map(|(_, day)| day),

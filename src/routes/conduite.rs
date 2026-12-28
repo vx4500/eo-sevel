@@ -40,6 +40,9 @@ struct Etape {
     /// Soin placé par rapport à l'IA : affiché sous le code de la bande
     /// sevrée qui a donné cette IA (comme « IA des truies sevrées »).
     bande_ia: bool,
+    /// Étape placée par rapport au sevrage : elle suit le jour de sevrage
+    /// de la bande.
+    sevrage: Option<BandSchedule>,
 }
 
 impl Etape {
@@ -54,11 +57,13 @@ impl Etape {
             acte_id: None,
             lundi_suivant: false,
             bande_ia: false,
+            sevrage: None,
         }
     }
 
     fn date(&self, date_mb: NaiveDate) -> NaiveDate {
-        let date = date_mb + Duration::days(self.jour);
+        let decalage = self.sevrage.map_or(0, |c| c.pour(date_mb).weaning - c.weaning);
+        let date = date_mb + Duration::days(self.jour + decalage);
         if self.lundi_suivant {
             lundi(date) + Duration::days(7)
         } else {
@@ -77,7 +82,7 @@ fn etapes(c: BandSchedule) -> Vec<Etape> {
         true,
     );
     ia_retour.lundi_suivant = true;
-    vec![
+    let mut liste = vec![
         Etape::fixe("ia", "Inséminations", "IA", -c.gestation, 1.0, true),
         Etape::fixe("retour", "Contrôle des retours en chaleur", "Retours", -c.gestation + 21, 0.3, true),
         Etape::fixe("echo", "Échographies", "Écho", -c.gestation + c.echo_after_ia, 0.3, true),
@@ -89,7 +94,13 @@ fn etapes(c: BandSchedule) -> Vec<Etape> {
         ia_retour,
         Etape::fixe("transfert", "Transfert en engraissement", "Transfert", c.transfer_finishing, 0.05, false),
         Etape::fixe("depart", "Départs abattoir", "Départ", c.departure, 0.05, false),
-    ]
+    ];
+    for etape in &mut liste {
+        if ["sevrage", "verraterie", "ia_retour"].contains(&etape.code.as_str()) {
+            etape.sevrage = Some(c);
+        }
+    }
+    liste
 }
 
 /// Étapes fixes, plus les vaccins et traitements des protocoles sanitaires
@@ -127,6 +138,7 @@ async fn toutes_etapes(pool: &SqlitePool, c: BandSchedule) -> AppResult<Vec<Etap
             acte_id: Some(id),
             lundi_suivant: false,
             bande_ia,
+            sevrage: (reference == "sevrage").then_some(c),
         });
     }
     liste.sort_by_key(|e| e.jour);
@@ -485,6 +497,7 @@ fn occupation(
             continue;
         };
         let age = (jour - date_mb).num_days();
+        let c = c.pour(date_mb);
         if age >= c.echo_after_ia - c.gestation && age < -c.maternity_before_farrowing {
             // Truies confirmées gestantes (après l'échographie), jusqu'à
             // l'entrée en maternité.
@@ -1424,6 +1437,7 @@ pub(super) async fn flux(
             continue;
         };
         let age = (aujourd_hui - date_mb).num_days();
+        let calendrier = calendrier.pour(date_mb);
         if age < calendrier.weaning - 7 {
             continue;
         }
@@ -1467,7 +1481,7 @@ pub(super) async fn flux(
         let Some(date_mb) = bande.date_mb else {
             continue;
         };
-        let date = date_mb + Duration::days(calendrier.weaning);
+        let date = calendrier.date_sevrage(date_mb);
         if date < aujourd_hui - Duration::days(7) {
             continue;
         }
@@ -1490,6 +1504,7 @@ pub(super) async fn flux(
             continue;
         };
         let age = (aujourd_hui - date_mb).num_days();
+        let calendrier = calendrier.pour(date_mb);
         let depart = date_mb + Duration::days(calendrier.departure);
         let porcs = bande.porcs(r);
         // Pertes encore à venir : la part restante de la période sevrage → départ.

@@ -645,7 +645,7 @@ async fn appeler(state: &AppState, nom: &str, a: &Value) -> Result<String, Strin
             for (code, mb) in bandes {
                 let Ok(mb) = chrono::NaiveDate::parse_from_str(&mb, "%Y-%m-%d") else { continue };
                 let ia = mb - chrono::Duration::days(c.gestation);
-                let sevrage = mb + chrono::Duration::days(c.weaning);
+                let sevrage = c.date_sevrage(mb);
                 let ia_sevrees = sevrage + chrono::Duration::days(7 - sevrage.weekday().num_days_from_monday() as i64);
                 sortie.push(json!({"bande": code, "mise_bas": mb.to_string(), "ia_de_la_bande": ia.to_string(),
                                    "sevrage": sevrage.to_string(), "ia_des_sevrees": ia_sevrees.to_string(),
