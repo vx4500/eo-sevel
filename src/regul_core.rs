@@ -284,6 +284,9 @@ pub fn calculer(
     // Correction d'humidité : elle ne peut que *renforcer* la ventilation, et
     // seulement au-dessus de la cible. Un air sec ne justifie pas de fermer en
     // dessous du minimum d'hygiène, qui existe pour évacuer l'ammoniac.
+    // Une salle qui a froid ne doit pas être refroidie pour sécher l'air : le
+    // supplément est entier à la consigne et s'efface à 1 °C en dessous (la
+    // pente évite les à-coups quand la température tourne autour).
     let mut note = None;
     if let (Some(cible), true) = (reglages.hygro_cible, reglages.hygro_influence > 0.0) {
         if mesure_valide(
@@ -294,8 +297,11 @@ pub fn calculer(
         ) {
             let humide = humidite.valeur.unwrap_or(cible);
             if humide > cible {
-                let bonus = borner((humide - cible) * reglages.hygro_influence, 0.0, 20.0);
-                if bonus > 0.0 {
+                let chaleur = borner(mesure - consigne + 1.0, 0.0, 1.0);
+                let bonus = borner((humide - cible) * reglages.hygro_influence, 0.0, 20.0) * chaleur;
+                if chaleur == 0.0 {
+                    note = Some("hygrométrie sans effet : salle sous la consigne".to_string());
+                } else if bonus >= 0.5 {
                     ventil += bonus;
                     note = Some(format!("+{bonus:.0} % hygrométrie"));
                 }
@@ -774,6 +780,22 @@ mod tests {
         );
         assert!((sec.ventil - reglages.ventil_min).abs() < 1e-9);
         assert!(humide.ventil > sec.ventil);
+    }
+
+    #[test]
+    fn une_salle_froide_n_est_pas_ventilee_pour_l_humidite() {
+        let reglages = Reglages {
+            hygro_cible: Some(40.0),
+            hygro_influence: 1.0,
+            ventil_min: 40.0,
+            ventil_max: 60.0,
+            ..Reglages::default()
+        };
+        let a = |t: f64| calculer(&reglages, 21.0, Lecture::neuve(t), Lecture::neuve(82.0), 0.0).ventil;
+        assert_eq!(a(17.0), 40.0, "4 °C sous la consigne : ventilation mini");
+        assert_eq!(a(20.0), 40.0);
+        assert_eq!(a(20.5), 50.0, "à mi-pente : la moitié du supplément");
+        assert_eq!(a(21.0), 60.0);
     }
 
     #[test]

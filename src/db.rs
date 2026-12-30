@@ -997,6 +997,17 @@ pub async fn colonnes_detection_camera(pool: &SqlitePool) -> Result<(), sqlx::Er
         .execute(pool)
         .await?;
     }
+    // Heures où un passage envoie un SMS (« HH:MM ») ; vides : à toute heure.
+    // `masque` : rectangles de l'image où rien n'est détecté.
+    for colonne in ["sms_debut", "sms_fin", "masque"] {
+        let existe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('camera') WHERE name=?")
+            .bind(colonne)
+            .fetch_one(pool)
+            .await?;
+        if existe == 0 {
+            sqlx::query(&format!("ALTER TABLE camera ADD COLUMN {colonne} TEXT")).execute(pool).await?;
+        }
+    }
     Ok(())
 }
 

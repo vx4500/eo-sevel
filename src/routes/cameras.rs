@@ -400,7 +400,7 @@ pub(super) async fn page(
         pool,
         "SELECT c.id, c.nom, c.url, c.identifiant, \
          (c.mot_de_passe IS NOT NULL AND c.mot_de_passe<>'') AS mdp, c.salle_id, c.actif, s.nom AS salle, \
-         c.detection, c.detection_sms, c.detection_vehicules, c.detection_animaux, c.coupure_plages, \
+         c.detection, c.detection_sms, c.detection_vehicules, c.detection_animaux, c.coupure_plages, c.sms_debut, c.sms_fin, c.masque, \
          (SELECT COUNT(*) FROM camera_passage p WHERE p.camera_id=c.id AND p.importee=0 AND p.quand >= date('now','localtime')) AS passages_jour, \
          (SELECT MAX(p.quand) FROM camera_passage p WHERE p.camera_id=c.id AND p.importee=0) AS dernier_passage \
          FROM camera c LEFT JOIN salle s ON s.id=c.salle_id ORDER BY s.ordre, s.nom, c.nom",
@@ -479,10 +479,15 @@ pub(super) async fn enregistrer(
     let detection_vehicules = i64::from(form.contains_key("detection_vehicules"));
     let detection_animaux = i64::from(form.contains_key("detection_animaux"));
     let coupure_plages = plages_texte(&plages_du_formulaire(&form));
+    let heure_sms = |cle: &str| heure_valide(form.get(cle).map(String::as_str)).map(|h| h.format("%H:%M").to_string());
+    // Les deux heures ou aucune : une seule ne dit pas quand prévenir.
+    let (sms_debut, sms_fin) = heure_sms("sms_debut").zip(heure_sms("sms_fin")).unzip();
+    // Absent (formulaire d'ajout) : le masque enregistré n'est pas touché.
+    let masque = form.get("masque").map(|m| masque_texte(&masque_de(m)));
     let id = form.get("id").and_then(|v| v.parse::<i64>().ok());
     let id = match id {
         Some(id) => {
-            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=?, detection=?, detection_sms=?, detection_vehicules=?, detection_animaux=?, coupure_plages=? WHERE id=?")
+            sqlx::query("UPDATE camera SET nom=?, url=?, identifiant=?, mot_de_passe=COALESCE(?, mot_de_passe), salle_id=?, actif=?, detection=?, detection_sms=?, detection_vehicules=?, detection_animaux=?, coupure_plages=?, sms_debut=?, sms_fin=?, masque=COALESCE(?, masque) WHERE id=?")
                 .bind(&nom)
                 .bind(&url)
                 .bind(&user)
@@ -494,12 +499,15 @@ pub(super) async fn enregistrer(
                 .bind(detection_vehicules)
                 .bind(detection_animaux)
                 .bind(&coupure_plages)
+                .bind(&sms_debut)
+                .bind(&sms_fin)
+                .bind(&masque)
                 .bind(id)
                 .execute(pool)
                 .await?;
             id
         }
-        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif, detection, detection_sms, detection_vehicules, detection_animaux, coupure_plages) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+        None => sqlx::query("INSERT INTO camera (nom, url, identifiant, mot_de_passe, salle_id, actif, detection, detection_sms, detection_vehicules, detection_animaux, coupure_plages, sms_debut, sms_fin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(&nom)
             .bind(&url)
             .bind(&user)
@@ -511,6 +519,8 @@ pub(super) async fn enregistrer(
             .bind(detection_vehicules)
             .bind(detection_animaux)
             .bind(&coupure_plages)
+            .bind(&sms_debut)
+            .bind(&sms_fin)
             .execute(pool)
             .await?
             .last_insert_rowid(),
@@ -566,8 +576,65 @@ const PAUSE_ANALYSE_MOUVEMENT: StdDuration = StdDuration::from_secs(2);
 const PAUSE_ANALYSE_FLUX: StdDuration = StdDuration::from_secs(5);
 /// Une photo gardée au plus toutes les 30 s par caméra.
 const PAUSE_PHOTO: StdDuration = StdDuration::from_secs(30);
-/// Un SMS au plus toutes les 10 min par caméra.
-const PAUSE_SMS: StdDuration = StdDuration::from_secs(600);
+/// Un SMS au plus toutes les 30 min par caméra.
+const PAUSE_SMS: StdDuration = StdDuration::from_secs(1800);
+/// Confiance demandée pour envoyer un SMS. La photo, elle, est gardée dès
+/// `detection::SEUIL` : les formes douteuses restent visibles sans déranger.
+const SEUIL_SMS: f32 = 0.65;
+
+/// Rectangles masqués au plus par caméra.
+const MASQUES_MAX: usize = 12;
+/// Part d'une boîte dans le masque à partir de laquelle l'objet est ignoré.
+const PART_MASQUEE: f32 = 0.6;
+
+/// Masque d'une caméra, écrit « x,y,l,h;x,y,l,h » en fractions de l'image
+/// (cases à animaux, route voisine…). Les rectangles illisibles sont écartés.
+fn masque_de(texte: &str) -> Vec<[f32; 4]> {
+    texte
+        .split(';')
+        .filter_map(|rect| {
+            let v: Vec<f32> = rect.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            let [x, y, l, h] = <[f32; 4]>::try_from(v).ok()?;
+            let dans = |n: f32| (0.0..=1.0).contains(&n);
+            (dans(x) && dans(y) && dans(l) && dans(h) && l > 0.0 && h > 0.0).then_some([x, y, l, h])
+        })
+        .take(MASQUES_MAX)
+        .collect()
+}
+
+fn masque_texte(masque: &[[f32; 4]]) -> String {
+    masque.iter().map(|[x, y, l, h]| format!("{x:.3},{y:.3},{l:.3},{h:.3}")).collect::<Vec<_>>().join(";")
+}
+
+/// Retire les objets en grande partie dans le masque (compté sur 10 × 10
+/// points de la boîte : des rectangles qui se chevauchent ne comptent qu'une
+/// fois). Une personne debout devant les cases dépasse du masque et reste.
+fn sans_masque(objets: &mut Vec<crate::detection::Boite>, masque: &[[f32; 4]]) {
+    if masque.is_empty() {
+        return;
+    }
+    objets.retain(|o| {
+        let dedans = (0..100)
+            .filter(|i| {
+                let px = o.x + o.l * ((i % 10) as f32 + 0.5) / 10.0;
+                let py = o.y + o.h * ((i / 10) as f32 + 0.5) / 10.0;
+                masque.iter().any(|[x, y, l, h]| px >= *x && px <= x + l && py >= *y && py <= y + h)
+            })
+            .count();
+        (dedans as f32) < PART_MASQUEE * 100.0
+    });
+}
+
+/// Vrai si un SMS peut partir à cette heure. Sans les deux heures (ou avec
+/// deux heures égales) : à toute heure. La plage peut passer minuit.
+fn sms_permis(heures: Option<(chrono::NaiveTime, chrono::NaiveTime)>, heure: chrono::NaiveTime) -> bool {
+    match heures {
+        None => true,
+        Some((debut, fin)) if debut == fin => true,
+        Some((debut, fin)) if debut < fin => heure >= debut && heure < fin,
+        Some((debut, fin)) => heure >= debut || heure < fin,
+    }
+}
 /// Au-delà de ce recouvrement, un véhicule ou un animal est « le même,
 /// toujours au même endroit » que celui de l'analyse précédente.
 const MEME_PLACE: f32 = 0.6;
@@ -746,10 +813,14 @@ struct Surveillee {
     identifiant: Option<String>,
     mot_de_passe: Option<String>,
     sms: bool,
+    /// Plage où le SMS est permis ; `None` : à toute heure.
+    sms_heures: Option<(chrono::NaiveTime, chrono::NaiveTime)>,
     genres: Vec<crate::detection::Genre>,
     coupures: Vec<Plage>,
     /// Endroits « À ignorer » de cette caméra (voir ignorer_endroit).
     zones: Vec<crate::detection::Boite>,
+    /// Rectangles où rien n'est détecté, dessinés sur la page Caméras.
+    masque: Vec<[f32; 4]>,
 }
 
 enum Source {
@@ -793,12 +864,12 @@ impl Suivi {
     }
 }
 
-type LigneSurveillee = (i64, String, String, Option<String>, Option<String>, i64, i64, i64, i64, Option<String>);
+type LigneSurveillee = (i64, String, String, Option<String>, Option<String>, i64, i64, i64, i64, Option<String>, Option<String>, Option<String>, Option<String>);
 
 async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
     use crate::detection::Genre;
     let lignes: Vec<LigneSurveillee> = sqlx::query_as(
-        "SELECT id, nom, url, identifiant, mot_de_passe, detection_sms, detection, detection_vehicules, detection_animaux, coupure_plages \
+        "SELECT id, nom, url, identifiant, mot_de_passe, detection_sms, detection, detection_vehicules, detection_animaux, coupure_plages, sms_debut, sms_fin, masque \
          FROM camera WHERE actif=1 AND (detection=1 OR detection_vehicules=1 OR detection_animaux=1) ORDER BY id",
     )
     .fetch_all(pool)
@@ -807,7 +878,7 @@ async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
     let zones = zones_ignorees(pool).await;
     lignes
         .into_iter()
-        .map(|(id, nom, url, identifiant, mot_de_passe, sms, personnes, vehicules, animaux, plages)| {
+        .map(|(id, nom, url, identifiant, mot_de_passe, sms, personnes, vehicules, animaux, plages, sms_debut, sms_fin, masque)| {
             let genres = [(personnes, Genre::Personne), (vehicules, Genre::Vehicule), (animaux, Genre::Animal)]
                 .into_iter()
                 .filter(|(coche, _)| *coche == 1)
@@ -815,7 +886,9 @@ async fn cameras_surveillees(pool: &SqlitePool) -> Vec<Surveillee> {
                 .collect();
             let coupures = plages_de(plages.as_deref());
             let zones = zones.iter().filter(|(c, _)| *c == id).map(|(_, b)| *b).collect();
-            Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1, genres, coupures, zones }
+            let sms_heures = heure_valide(sms_debut.as_deref()).zip(heure_valide(sms_fin.as_deref()));
+            let masque = masque_de(masque.as_deref().unwrap_or(""));
+            Surveillee { id, nom, url, identifiant, mot_de_passe, sms: sms == 1, sms_heures, genres, coupures, zones, masque }
         })
         .collect()
 }
@@ -1164,6 +1237,7 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
     let (mut objets, nuit) = crate::detection::objets_et_nuit(&jpeg).await?;
     objets.retain(|o| suivi.camera.genres.contains(&o.genre));
     sans_zones_ignorees(&mut objets, &suivi.camera.zones);
+    sans_masque(&mut objets, &suivi.camera.masque);
     sans_personnes_immobiles(&mut objets, &mut suivi.personnes_fixes, Instant::now());
     // Caméra extérieure (qui surveille les véhicules) : la nuit, les taches
     // collées à l'objectif ne comptent pas.
@@ -1191,7 +1265,11 @@ async fn surveiller(pool: &SqlitePool, client: &reqwest::Client, dossier: &std::
     let maintenant = Local::now();
     enregistrer_passage(pool, dossier, suivi.camera.id, &maintenant, jpeg, &objets).await?;
     let personnes: Vec<_> = objets.iter().filter(|o| o.genre == crate::detection::Genre::Personne).collect();
-    if !personnes.is_empty() && suivi.camera.sms && suivi.dernier_sms.is_none_or(|t| t.elapsed() > PAUSE_SMS) {
+    if personnes.iter().any(|o| o.score >= SEUIL_SMS)
+        && suivi.camera.sms
+        && sms_permis(suivi.camera.sms_heures, maintenant.time())
+        && suivi.dernier_sms.is_none_or(|t| t.elapsed() > PAUSE_SMS)
+    {
         suivi.dernier_sms = Some(Instant::now());
         let texte = format!(
             "EO_Sevel : {} vue{} par la caméra {} le {} à {}.",
@@ -1977,6 +2055,36 @@ mod tests {
     }
 
     #[test]
+    fn le_masque_retire_ce_qui_est_dans_les_cases() {
+        use crate::detection::{Boite, Genre};
+        let boite = |x, y, l, h| Boite { x, y, l, h, score: 0.7, genre: Genre::Personne, nom: "personne" };
+        // Deux rectangles qui se chevauchent couvrent la moitié basse.
+        let masque = masque_de("0,0.5,0.7,0.5;0.5,0.5,0.5,0.5");
+        let dans_les_cases = boite(0.55, 0.6, 0.15, 0.3);
+        let debout_devant = boite(0.2, 0.1, 0.15, 0.6);
+        let mut objets = vec![dans_les_cases, debout_devant];
+        sans_masque(&mut objets, &masque);
+        assert_eq!(objets, vec![debout_devant], "un tiers dans le masque : gardée");
+        sans_masque(&mut objets, &[]);
+        assert_eq!(objets.len(), 1, "sans masque, rien n'est retiré");
+    }
+
+    #[test]
+    fn heures_des_sms_avec_ou_sans_minuit() {
+        let h = |h, m| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        assert!(sms_permis(None, h(10, 0)), "sans heures : à toute heure");
+        let nuit = Some((h(21, 0), h(6, 0)));
+        assert!(sms_permis(nuit, h(21, 0)));
+        assert!(sms_permis(nuit, h(2, 30)));
+        assert!(!sms_permis(nuit, h(6, 0)));
+        assert!(!sms_permis(nuit, h(10, 0)));
+        let jour = Some((h(8, 0), h(18, 0)));
+        assert!(sms_permis(jour, h(12, 0)));
+        assert!(!sms_permis(jour, h(19, 0)));
+        assert!(sms_permis(Some((h(0, 0), h(0, 0))), h(12, 0)));
+    }
+
+    #[test]
     fn trois_toiles_en_deux_heures_demandent_un_nettoyage() {
         let t0 = Instant::now();
         let mut reflets = Vec::new();
@@ -2001,9 +2109,11 @@ mod tests {
             identifiant: None,
             mot_de_passe: None,
             sms: false,
+            sms_heures: None,
             genres: vec![],
             coupures: vec![],
             zones: vec![],
+            masque: vec![],
         };
         demander_nettoyage(&state.pool, &camera).await.unwrap();
         demander_nettoyage(&state.pool, &camera).await.unwrap();
@@ -2076,12 +2186,17 @@ mod tests {
         enregistrer(State(state.clone()), Extension(session.clone()), Form(formulaire(&[("csrf_token", "test"), ("id", "4"), ("nom", "Ext Nord"), ("url", "rtsp://192.168.1.104/x"), ("actif", "on"), ("detection", "on"),
             ("coupure_0_debut", "22:00"), ("coupure_0_fin", "06:00"), ("coupure_0_jour_1", "on"), ("coupure_0_jour_2", "on"), ("coupure_0_jour_3", "on"), ("coupure_0_jour_4", "on"), ("coupure_0_jour_5", "on"),
             ("coupure_1_debut", "08:00"), ("coupure_1_fin", "12:00"), ("coupure_1_jour_6", "on"),
-            ("coupure_2_debut", "10:00"), ("coupure_2_fin", "11:00")])))
+            ("coupure_2_debut", "10:00"), ("coupure_2_fin", "11:00"), ("sms_debut", "21:00"), ("sms_fin", "06:00"), ("masque", "0.1,0.2,0.3,0.4;n'importe quoi;2,0,1,1")])))
             .await
             .unwrap();
         let plages: Option<String> = sqlx::query_scalar("SELECT coupure_plages FROM camera WHERE id=4").fetch_one(&state.pool).await.unwrap();
         assert_eq!(plages.as_deref(), Some("12345 22:00-06:00;6 08:00-12:00"), "la plage sans jour cochée est ignorée");
         assert_eq!(cameras_surveillees(&state.pool).await[0].coupures, plages_de(plages.as_deref()));
+        assert_eq!(cameras_surveillees(&state.pool).await[0].sms_heures, heure_valide(Some("21:00")).zip(heure_valide(Some("06:00"))));
+        assert_eq!(cameras_surveillees(&state.pool).await[0].masque, vec![[0.1, 0.2, 0.3, 0.4]], "rectangles illisibles écartés");
+        let Html(html) = page(State(state.clone()), Extension(session.clone()), Query(HashMap::new())).await.unwrap();
+        assert!(html.contains(r#"name="sms_debut" value="21:00""#), "heures des SMS reprises sur la page");
+        assert!(html.contains(r#"name="masque" value="0.100,0.200,0.300,0.400""#), "masque repris sur la page");
         pause(State(state.clone()), Extension(session.clone()), Form(formulaire(&[("csrf_token", "test"), ("couper", "1")]))).await.unwrap();
         assert!(pause_generale(&state.pool).await);
         let Html(html) = page(State(state.clone()), Extension(session.clone()), Query(HashMap::new())).await.unwrap();
