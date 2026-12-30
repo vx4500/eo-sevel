@@ -1,0 +1,17 @@
+<style>
+.periode{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:0}
+.periode .choix{display:flex;flex-wrap:wrap;gap:6px}
+.rust-main .periode a{display:inline-flex;align-items:center;justify-content:center;min-height:40px;min-width:40px;padding:0 14px;border-radius:10px;border:1px solid rgba(120,135,125,.45);text-decoration:none;font-weight:600;color:inherit}
+.rust-main .periode a.actif{background:#1f4d3a;border-color:#1f4d3a;color:#fff}
+.periode .titre{display:flex;align-items:center;gap:8px;font-weight:700}
+.periode form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 0 auto}
+.periode label{display:flex;align-items:center;gap:6px;margin:0;font-weight:600}
+.periode input[type=date]{width:auto;min-height:40px;margin:0}
+.periode button{min-height:40px;margin:0}
+@media (max-width:700px){.periode form{margin-left:0}}
+</style>
+<nav class="periode" aria-label="Période des chiffres">
+<div class="choix"><a href="?periode=semaine{{ ancre }}"{% if periode.code == 'semaine' %} class="actif" aria-current="true"{% endif %}>Semaine</a><a href="?periode=mois{{ ancre }}"{% if periode.code == 'mois' %} class="actif" aria-current="true"{% endif %}>Mois</a><a href="?periode=annee{{ ancre }}"{% if periode.code == 'annee' %} class="actif" aria-current="true"{% endif %}>Année</a><a href="?periode=tout{{ ancre }}"{% if periode.code == 'tout' %} class="actif" aria-current="true"{% endif %}>Tout</a></div>
+<div class="titre">{% if periode.precedent %}<a href="?periode={{ periode.code }}&amp;ref={{ periode.precedent }}{{ ancre }}" aria-label="Période précédente">‹</a>{% endif %}<span>{{ periode.titre }}</span>{% if periode.suivant %}<a href="?periode={{ periode.code }}&amp;ref={{ periode.suivant }}{{ ancre }}" aria-label="Période suivante">›</a>{% endif %}</div>
+<form method="get" action="{{ ancre }}"><input type="hidden" name="periode" value="dates"><label>Du <input type="date" name="du" value="{{ periode.du or '' }}"></label><label>au <input type="date" name="au" value="{{ periode.au or '' }}"></label><button type="submit">Voir</button></form>
+</nav>

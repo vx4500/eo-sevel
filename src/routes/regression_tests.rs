@@ -367,7 +367,7 @@ async fn tableau_de_bord_delai_depuis_fin_traitement() -> anyhow::Result<()> {
         .execute(&state.pool)
         .await?;
     sqlx::raw_sql("INSERT INTO truie(id,num_travail) VALUES(1,'T1'); INSERT INTO evenement(type,date,date_fin,truie_id,produit,delai_attente) VALUES('traitement',date('now','localtime','-20 days'),date('now','localtime','-1 day'),1,'ALERTE_FIN_TRAITEMENT',5)").execute(&state.pool).await?;
-    let response = dashboard(State(state), Extension(session())).await?;
+    let response = dashboard(State(state), Extension(session()), Query(Default::default())).await?;
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
     let html = String::from_utf8(body.to_vec())?;
     assert!(html.contains("ALERTE_FIN_TRAITEMENT"));
@@ -378,6 +378,24 @@ async fn tableau_de_bord_delai_depuis_fin_traitement() -> anyhow::Result<()> {
         html.replace("&#x2f;", "/").contains(&end),
         "Date attendue : {end}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tableau_de_bord_suit_la_periode_choisie() -> anyhow::Result<()> {
+    let state = state().await;
+    sqlx::raw_sql(include_str!("../../migrations/0003_portee_effectif.sql"))
+        .execute(&state.pool)
+        .await?;
+    sqlx::raw_sql("INSERT INTO venteapport(date,nb_porcs,poids_total,montant_ht) VALUES('2025-03-10',111,10000,15000),('2026-03-10',222,20000,34000); INSERT INTO declarationmort(date,nombre) VALUES('2025-03-11',7),('2026-03-11',13)").execute(&state.pool).await?;
+    for (debut, fin, porcs, morts) in [("2025-01-01", "2025-12-31", "111", "7"), ("2026-03-01", "2026-03-31", "222", "13")] {
+        let q = HashMap::from([("periode".to_string(), "dates".to_string()), ("du".to_string(), debut.to_string()), ("au".to_string(), fin.to_string())]);
+        let response = dashboard(State(state.clone()), Extension(session()), Query(q)).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let html = String::from_utf8(axum::body::to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(html.contains(&format!("<b>{porcs}</b><small>Porcs vendus sur la période</small>")), "{porcs}");
+        assert!(html.contains(&format!("<b>{morts}</b><small>Pertes déclarées sur la période</small>")), "{morts}");
+    }
     Ok(())
 }
 

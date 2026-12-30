@@ -3171,10 +3171,12 @@ async fn band_flow_summary(pool: &SqlitePool, band: &Bande) -> AppResult<Value> 
 async fn dashboard(
     State(state): State<AppState>,
     Extension(session): Extension<SessionData>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Response> {
     if session.role == "engraisseur" {
         return Ok(Redirect::to("/engraissement").into_response());
     }
+    let periode = accueil::periode(&query, Local::now().date_naive());
     let bands = sqlx::query_as::<_, Bande>(BAND_SELECT_ACTIVE)
         .fetch_all(&state.pool)
         .await?;
@@ -3216,42 +3218,35 @@ async fn dashboard(
         sqlx::query_scalar("SELECT COALESCE(SUM(nb_sevres),0) FROM evenement WHERE type='sevrage'")
             .fetch_one(&state.pool)
             .await?;
-    let vente: f64 =
-        sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM venteapport")
-            .fetch_one(&state.pool)
-            .await?;
-    let aliment: f64 = sqlx::query_scalar(
-        "SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM livraisonaliment",
+    // Chiffres de la période choisie. « Depuis le début » (du vide) reprend
+    // aussi les factures sans date.
+    let marge: f64 = sqlx::query_scalar(
+        "SELECT CAST(\
+         (SELECT COALESCE(SUM(montant_ht),0) FROM venteapport WHERE COALESCE(date,'') BETWEEN ?1 AND ?2)\
+         -(SELECT COALESCE(SUM(montant_ht),0) FROM livraisonaliment WHERE COALESCE(NULLIF(trim(date_reference),''),date,'') BETWEEN ?1 AND ?2)\
+         -(SELECT COALESCE(SUM(montant_ht),0) FROM achatveto WHERE COALESCE(NULLIF(trim(date_reference),''),date,'') BETWEEN ?1 AND ?2)\
+         -(SELECT COALESCE(SUM(montant_ht),0) FROM achatsemence WHERE COALESCE(date,'') BETWEEN ?1 AND ?2)\
+         -(SELECT COALESCE(SUM(montant_ht),0) FROM achatgenetique WHERE COALESCE(date,'') BETWEEN ?1 AND ?2)\
+         -(SELECT COALESCE(SUM(montant_ht),0) FROM achateau WHERE COALESCE(date,'') BETWEEN ?1 AND ?2)\
+         AS REAL)",
     )
+    .bind(&periode.du)
+    .bind(&periode.au)
     .fetch_one(&state.pool)
     .await?;
-    let veto: f64 =
-        sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achatveto")
-            .fetch_one(&state.pool)
-            .await?;
-    let semence: f64 =
-        sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achatsemence")
-            .fetch_one(&state.pool)
-            .await?;
-    let genetique: f64 =
-        sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achatgenetique")
-            .fetch_one(&state.pool)
-            .await?;
-    let eau: f64 =
-        sqlx::query_scalar("SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM achateau")
-            .fetch_one(&state.pool)
-            .await?;
     let year = Local::now().format("%Y").to_string();
-    let year_sales = sqlx::query_as::<_, (i64, f64, f64)>(
-        "SELECT CAST(COALESCE(SUM(nb_porcs),0) AS INTEGER),CAST(COALESCE(SUM(poids_total),0) AS REAL),CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM venteapport WHERE substr(date,1,4)=?",
+    let ventes_periode = sqlx::query_as::<_, (i64, f64, f64)>(
+        "SELECT CAST(COALESCE(SUM(nb_porcs),0) AS INTEGER),CAST(COALESCE(SUM(poids_total),0) AS REAL),CAST(COALESCE(SUM(montant_ht),0) AS REAL) FROM venteapport WHERE COALESCE(date,'') BETWEEN ?1 AND ?2",
     )
-    .bind(&year)
+    .bind(&periode.du)
+    .bind(&periode.au)
     .fetch_one(&state.pool)
     .await?;
-    let year_deaths: i64 = sqlx::query_scalar(
-        "SELECT CAST(COALESCE(SUM(nombre),0) AS INTEGER) FROM declarationmort WHERE substr(date,1,4)=?",
+    let morts_periode: i64 = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(nombre),0) AS INTEGER) FROM declarationmort WHERE COALESCE(date,'') BETWEEN ?1 AND ?2",
     )
-    .bind(&year)
+    .bind(&periode.du)
+    .bind(&periode.au)
     .fetch_one(&state.pool)
     .await?;
     let price_trend = generic_rows(
@@ -3265,8 +3260,9 @@ async fn dashboard(
     )
     .await?;
     let latest_average = sqlx::query_as::<_, (f64, f64)>(
-        "SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL),CAST(COALESCE(SUM(poids_total),0) AS REAL) FROM (SELECT montant_ht,poids_total FROM venteapport WHERE poids_total>0 AND montant_ht IS NOT NULL ORDER BY date DESC,id DESC LIMIT 5)",
+        "SELECT CAST(COALESCE(SUM(montant_ht),0) AS REAL),CAST(COALESCE(SUM(poids_total),0) AS REAL) FROM (SELECT montant_ht,poids_total FROM venteapport WHERE poids_total>0 AND montant_ht IS NOT NULL AND COALESCE(date,'')<=?1 ORDER BY date DESC,id DESC LIMIT 5)",
     )
+    .bind(&periode.au)
     .fetch_one(&state.pool)
     .await?;
     let taches = generic_rows(
@@ -3326,6 +3322,7 @@ async fn dashboard(
     ctx.insert("prix_tendance".into(), Value::Array(price_trend));
     ctx.insert("dernieres_ventes".into(), Value::Array(latest_sales));
     ctx.insert("annee".into(), json!(year));
+    ctx.insert("periode".into(), periode.vue);
     ctx.insert("aujourd_hui".into(), json!(today_iso()));
     ctx.insert("capacites".into(), Value::Array(capacites));
     ctx.insert(
@@ -3339,7 +3336,7 @@ async fn dashboard(
     );
     ctx.insert(
         "stats".into(),
-        json!({"band_configured": bandes_configurees, "band_active": bands.len(), "truies": truies, "sevres": sevres, "marge": vente-aliment-veto-semence-genetique-eau,"porcs_vendus_annee":year_sales.0,"prix_ht_kg":if year_sales.1>0.0{Some(year_sales.2/year_sales.1)}else{None},"prix_dernieres_ventes":if latest_average.1>0.0{Some(latest_average.0/latest_average.1)}else{None},"morts_annee":year_deaths}),
+        json!({"band_configured": bandes_configurees, "band_active": bands.len(), "truies": truies, "sevres": sevres, "marge": marge,"porcs_vendus_annee":ventes_periode.0,"prix_ht_kg":if ventes_periode.1>0.0{Some(ventes_periode.2/ventes_periode.1)}else{None},"prix_dernieres_ventes":if latest_average.1>0.0{Some(latest_average.0/latest_average.1)}else{None},"morts_annee":morts_periode}),
     );
     let style_accueil = accueil::style(&state.pool).await?;
     if style_accueil != "classique" {

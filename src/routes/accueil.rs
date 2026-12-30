@@ -22,6 +22,92 @@ pub(super) async fn style(pool: &SqlitePool) -> AppResult<String> {
     Ok(v.filter(|v| STYLES.iter().any(|(c, _)| c == v)).unwrap_or_else(|| "classique".into()))
 }
 
+/// Période des chiffres de l'accueil : semaine, mois, année (par défaut),
+/// depuis le début, ou entre deux dates. `du` et `au` bornent les requêtes
+/// (dates au format AAAA-MM-JJ, `du` vide = sans début).
+pub(super) struct Periode {
+    pub du: String,
+    pub au: String,
+    pub vue: Value,
+}
+
+pub(super) fn periode(q: &HashMap<String, String>, aujourd_hui: NaiveDate) -> Periode {
+    const MOIS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+    let jour = |cle: &str| {
+        q.get(cle)
+            .and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
+            .filter(|d| (2000..=2100).contains(&d.year()))
+    };
+    let iso = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+    let court = |d: NaiveDate| d.format("%d/%m/%Y").to_string();
+    let repere = jour("ref").unwrap_or(aujourd_hui).min(aujourd_hui);
+    let mut code = q.get("periode").map(String::as_str).unwrap_or("annee");
+    let (mut du, mut au) = (jour("du"), jour("au"));
+    if !["semaine", "mois", "tout", "dates"].contains(&code) || (code == "dates" && du.is_none() && au.is_none()) {
+        code = "annee";
+    }
+    let (mut precedent, mut suivant) = (None, None);
+    let (libelle, titre) = match code {
+        "semaine" => {
+            let lundi = repere - Duration::days(i64::from(repere.weekday().num_days_from_monday()));
+            (du, au) = (Some(lundi), Some(lundi + Duration::days(6)));
+            precedent = Some(lundi - Duration::days(7));
+            suivant = Some(lundi + Duration::days(7));
+            let nom = format!("sem. {}", lundi.iso_week().week());
+            (nom.clone(), format!("{nom} · {} au {}", lundi.format("%d/%m"), court(lundi + Duration::days(6))))
+        }
+        "mois" => {
+            let premier = repere.with_day(1).unwrap_or(repere);
+            let apres = premier.checked_add_months(chrono::Months::new(1)).unwrap_or(premier);
+            (du, au) = (Some(premier), apres.pred_opt());
+            precedent = premier.checked_sub_months(chrono::Months::new(1));
+            suivant = Some(apres);
+            let nom = format!("{} {}", MOIS[premier.month0() as usize], premier.year());
+            (nom.clone(), nom)
+        }
+        "tout" => {
+            (du, au) = (None, None);
+            ("au total".to_string(), "Depuis le début".to_string())
+        }
+        "dates" => {
+            if let (Some(a), Some(b)) = (du, au) {
+                if a > b {
+                    (du, au) = (Some(b), Some(a));
+                }
+            }
+            let titre = match (du, au) {
+                (Some(a), Some(b)) => format!("Du {} au {}", court(a), court(b)),
+                (Some(a), None) => format!("Depuis le {}", court(a)),
+                (None, Some(b)) => format!("Jusqu’au {}", court(b)),
+                (None, None) => unreachable!("sans date, la période retombe sur l’année"),
+            };
+            ("sur la période".to_string(), titre)
+        }
+        _ => {
+            let an = repere.year();
+            du = NaiveDate::from_ymd_opt(an, 1, 1);
+            au = NaiveDate::from_ymd_opt(an, 12, 31);
+            precedent = NaiveDate::from_ymd_opt(an - 1, 1, 1);
+            suivant = NaiveDate::from_ymd_opt(an + 1, 1, 1);
+            (an.to_string(), an.to_string())
+        }
+    };
+    let vue = json!({
+        "code": code,
+        "court": libelle,
+        "titre": titre,
+        "du": du.map(iso),
+        "au": au.map(iso),
+        "precedent": precedent.map(iso),
+        "suivant": suivant.filter(|d| *d <= aujourd_hui).map(iso),
+    });
+    Periode {
+        du: du.map(iso).unwrap_or_default(),
+        au: au.map(iso).unwrap_or_else(|| "9999-99-99".into()),
+        vue,
+    }
+}
+
 fn date(v: &Value) -> Option<NaiveDate> {
     v.as_str().and_then(parse_stored_date)
 }
@@ -396,6 +482,37 @@ mod tests {
         assert!((total - 100.0).abs() < 0.5);
     }
 
+    #[test]
+    fn periodes_des_chiffres() {
+        let jour = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let p = |paires: &[(&str, &str)]| {
+            let q = paires.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let p = periode(&q, jour);
+            (p.du, p.au, p.vue)
+        };
+        let (du, au, vue) = p(&[]);
+        assert_eq!((du.as_str(), au.as_str()), ("2026-01-01", "2026-12-31"));
+        assert_eq!(vue["precedent"], "2025-01-01");
+        assert!(vue["suivant"].is_null());
+        let (du, au, vue) = p(&[("periode", "semaine")]);
+        assert_eq!((du.as_str(), au.as_str()), ("2026-12-28", "2027-01-03"));
+        assert_eq!(vue["court"], "sem. 53");
+        let (du, au, vue) = p(&[("periode", "mois"), ("ref", "2026-02-15")]);
+        assert_eq!((du.as_str(), au.as_str()), ("2026-02-01", "2026-02-28"));
+        assert_eq!(vue["court"], "février 2026");
+        assert_eq!(vue["suivant"], "2026-03-01");
+        let (du, au, _) = p(&[("periode", "tout")]);
+        assert_eq!((du.as_str(), au.as_str()), ("", "9999-99-99"));
+        let (du, au, vue) = p(&[("periode", "dates"), ("du", "2026-12-15"), ("au", "2026-12-01")]);
+        assert_eq!((du.as_str(), au.as_str()), ("2026-12-01", "2026-12-15"));
+        assert_eq!(vue["titre"], "Du 01/12/2026 au 15/12/2026");
+        let (du, au, _) = p(&[("periode", "dates"), ("du", "2026-12-01"), ("au", "")]);
+        assert_eq!((du.as_str(), au.as_str()), ("2026-12-01", "9999-99-99"));
+        // Saisie inutilisable : on retombe sur l'année en cours.
+        assert_eq!(p(&[("periode", "dates"), ("du", "n'importe")]).2["code"], "annee");
+        assert_eq!(p(&[("periode", "xx"), ("ref", "2999-01-01")]).0, "2026-01-01");
+    }
+
     /// Rend les quatre accueils sur une copie de la base réelle et les écrit
     /// dans le dossier de la copie (accueil_<style>.html) :
     /// `EO_TEST_BASE=/var/tmp/copie/elevage.db cargo test -- --ignored accueils_sur_copie`.
@@ -415,7 +532,7 @@ mod tests {
         for (code, _) in STYLES {
             sqlx::query("INSERT INTO parametre(cle,valeur) VALUES('accueil_style',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur")
                 .bind(code).execute(&state.pool).await?;
-            let r = dashboard(State(state.clone()), Extension(super::super::documents::tests::session())).await?;
+            let r = dashboard(State(state.clone()), Extension(super::super::documents::tests::session()), Query(Default::default())).await?;
             assert_eq!(r.status(), StatusCode::OK, "{code}");
             let html = String::from_utf8(axum::body::to_bytes(r.into_body(), usize::MAX).await?.to_vec())?;
             std::fs::write(dossier.join(format!("accueil_{code}.html")), &html)?;
