@@ -4270,10 +4270,12 @@ async fn bande_archiver(
 ) -> AppResult<Response> {
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
-    sqlx::query("UPDATE bande SET active=0,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+    let code: String = sqlx::query_scalar("UPDATE bande SET active=0,updated_at=CURRENT_TIMESTAMP WHERE id=? RETURNING code")
         .bind(id)
-        .execute(&state.pool)
-        .await?;
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    db::journal(&state.pool, &session.nom, "archiver", "bande", &code, &format!("/bande/{id}")).await;
     Ok(Redirect::to("/bandes").into_response())
 }
 
@@ -4285,10 +4287,12 @@ async fn bande_desarchiver(
 ) -> AppResult<Response> {
     require_writer(&session)?;
     verify_csrf(&session, &form)?;
-    sqlx::query("UPDATE bande SET active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+    let code: String = sqlx::query_scalar("UPDATE bande SET active=1,updated_at=CURRENT_TIMESTAMP WHERE id=? RETURNING code")
         .bind(id)
-        .execute(&state.pool)
-        .await?;
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    db::journal(&state.pool, &session.nom, "désarchiver", "bande", &code, &format!("/bande/{id}")).await;
     Ok(Redirect::to(&format!("/bande/{id}")).into_response())
 }
 

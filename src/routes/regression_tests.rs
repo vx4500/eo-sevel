@@ -400,6 +400,28 @@ async fn tableau_de_bord_suit_la_periode_choisie() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn une_bande_s_archive_depuis_son_menu() -> anyhow::Result<()> {
+    let state = farm().await;
+    sqlx::raw_sql(include_str!("../../migrations/0003_portee_effectif.sql")).execute(&state.pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/0019_prestataires.sql")).execute(&state.pool).await?;
+    sqlx::raw_sql("INSERT INTO bande(id,code,active) VALUES(90,'B9.09',1)").execute(&state.pool).await?;
+    let formulaire = HashMap::from([("csrf_token".to_string(), "test".to_string())]);
+    for (actif, attendu) in [(1, "/bande/90/archiver"), (0, "/bande/90/desarchiver")] {
+        let page = bande_detail(State(state.clone()), Extension(session()), Path(90)).await?.into_response();
+        let html = String::from_utf8(axum::body::to_bytes(page.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(html.replace("&#x2f;", "/").contains(attendu), "{attendu}");
+        if actif == 1 {
+            bande_archiver(State(state.clone()), Extension(session()), Path(90), Form(formulaire.clone())).await?;
+        } else {
+            bande_desarchiver(State(state.clone()), Extension(session()), Path(90), Form(formulaire.clone())).await?;
+        }
+        let apres: i64 = sqlx::query_scalar("SELECT active FROM bande WHERE id=90").fetch_one(&state.pool).await?;
+        assert_eq!(apres, 1 - actif);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn supprimer_une_case_occupee_envoie_tout_vers_la_case_choisie() -> anyhow::Result<()> {
     let state = farm().await;
     sqlx::raw_sql(include_str!("../../migrations/0012_observation_comportement.sql")).execute(&state.pool).await?;
